@@ -1,7 +1,7 @@
 //! One disposable projection revision per owned root. Atomic replacement of
 //! a bounded standalone file; no second SQLite database or cross-file commit.
 use super::Db;
-use crate::{DiskPolicy, Error, Library, Result, history::Scope, mixed_journal::ShadowReplay};
+use crate::{DiskPolicy, Error, Result, history::Scope, mixed_journal::ShadowReplay};
 use std::{
     fs::{self, File},
     io::{Read, Write},
@@ -111,27 +111,10 @@ impl Db {
     }
 }
 
-impl Library {
-    /// Explicit diagnostic rebuild. Replaces one disposable root-wide
-    /// revision; requesting a different scope does not retain both copies.
-    /// No current reads, authoring, admission, backups or ACK depend on it.
-    pub fn rebuild_projection_revision(&self, scope: Scope) -> Result<u64> {
-        self.db.rebuild_projection_revision(scope, &self.root, self.disk_policy)
-    }
-
-    /// Verify every byte against a fresh replay of the actual checked source.
-    /// Missing, stale, invalid or corrupt revision is an error. For explicit
-    /// diagnostic fallback use begin_shadow_replay(scope), then optionally
-    /// rebuild. There is no fast cold start or automatic recovery on open.
-    pub fn verify_projection_revision(&self, scope: Scope) -> Result<ShadowReplay> {
-        self.db.verify_projection_revision(scope, &self.root)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{history::{Event, OpId, Operation, PositionKind, RunKind, TextSpace, OP_SCHEMA},
+    use crate::{Library, history::{Event, OpId, Operation, PositionKind, RunKind, TextSpace, OP_SCHEMA},
         mixed_journal::encode_mixed};
     use std::collections::BTreeMap;
     use uuid::Uuid;
