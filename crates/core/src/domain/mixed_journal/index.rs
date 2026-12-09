@@ -52,6 +52,7 @@ impl IndexedFact{
                     Event::PositionRecorded{run_start,..}=>(2,*run_start,None),
                     Event::TraversalRecorded{run_start,..}=>(3,*run_start,None),
                     Event::ResumeChosen{run_start,..}=>(4,*run_start,None),
+                    Event::SharedResumeChosen{runs,..}=>(5,*runs.first().expect("validated shared class"),None),
                 };
                 (tag,None,Some(run),run_uuid,h.event.semantic_dependencies().collect::<BTreeSet<_>>(),&h.delivery)
             }
