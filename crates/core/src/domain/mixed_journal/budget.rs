@@ -41,3 +41,32 @@ impl ReplayBudget{
         Ok(())
     }
 }
+
+#[cfg(all(test,feature="long-lived-journal"))]
+mod tests{
+    use super::*;
+    use crate::{catalog::{CatalogEvent,CatalogFact,EntityId,EntityKind,Field,Value},
+        history::{Event,OpId,Operation,RunKind,TextSpace,OP_SCHEMA}};
+    use std::collections::BTreeMap;
+    use uuid::Uuid;
+    fn u(n:u128)->Uuid{Uuid::from_u128(n)}
+    #[test]
+    fn expanded_history_capacity_does_not_expand_catalog_fact_budget(){
+        let scope=Scope{library:u(1),epoch:u(2)};
+        let mut budget=ReplayBudget::default();
+        let create=|seq:u64|MixedOperation::Catalog(CatalogEnvelope{
+            schema:CATALOG_ENVELOPE_SCHEMA,delivery:BTreeMap::new(),
+            fact:CatalogFact{scope,id:OpId{origin:u(99),seq},
+                event:CatalogEvent::Create{entity:EntityId{kind:EntityKind::Work,id:u(1000+seq as u128)},
+                    parent:None,fields:BTreeMap::from([(Field::Title,Value::Text("book".into()))])}}});
+        for seq in 1..=MAX_CATALOG_FACTS as u64{
+            budget.include(scope,&create(seq)).unwrap();
+        }
+        let history:MixedOperation=Operation{scope,id:OpId{origin:u(98),seq:1},schema:OP_SCHEMA,
+            delivery:BTreeMap::new(),event:Event::RunStarted{profile:u(10),run:u(11),kind:RunKind::Initial,
+                space:TextSpace{edition:u(12),resource_hash:[1;32],byte_len:100}}}.into();
+        budget.include(scope,&history).unwrap();
+        assert_eq!(budget.totals().0,MAX_CATALOG_FACTS+1);
+        assert!(matches!(budget.include(scope,&create(MAX_CATALOG_FACTS as u64+1)),Err(MixedError::Capacity)));
+    }
+}
