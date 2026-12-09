@@ -412,3 +412,88 @@ fn shadow_batch_parity_checks_removed_run_and_surviving_choice_on_collision(){
     assert_eq!(shadow.history(other),mix(&ops).history(other));
     assert_eq!(shadow.history(other).unwrap().recommendation,Recommendation::Incomplete);
 }
+
+
+fn exact_run(id: OpId, edition: u128, profile: u128, kind: RunKind, text: &[u8]) -> Operation {
+    use sha2::{Digest,Sha256};
+    Operation { scope: scope(), id, schema: OP_SCHEMA, delivery: BTreeMap::new(),
+        event: Event::RunStarted { profile: u(profile), run: id.origin, kind,
+            space: TextSpace { edition: u(edition), resource_hash: Sha256::digest(text).into(),
+                byte_len: text.len() as u64 } } }
+}
+
+#[test]
+fn shared_initial_mixed_stream_preserves_exact_run_provenance_without_false_gaps() {
+    let text = "абвг".as_bytes();
+    let a=key(10,2);let b=key(20,1);let p=key(10,3);let q=key(20,2);
+    let r=key(30,1);
+    let facts=vec![
+        create(key(10,1),work(50)),
+        exact_run(a,100,200,RunKind::Initial,text).into(),
+        pos(p,a,2,None).into(),
+        exact_run(b,101,200,RunKind::Initial,text).into(),
+        pos(q,b,4,None).into(),
+        exact_run(r,102,201,RunKind::Initial,text).into(),
+        exact_run(key(40,1),103,200,RunKind::Reread,text).into(),
+    ];
+    let state=mix(&facts);
+    assert!(state.is_complete());
+    let shared=state.verified_initial(a,text).unwrap();
+    assert_eq!(shared.runs,BTreeSet::from([a,b]));
+    assert_eq!(shared.candidate_runs,BTreeMap::from([(p,a),(q,b)]));
+    assert!(matches!(shared.recommendation,Recommendation::Ambiguous{..}));
+    assert_eq!(state.verified_initial(b,text).unwrap(),shared);
+    assert_eq!(mix(&facts.iter().rev().cloned().chain([facts[0].clone()]).collect::<Vec<_>>())
+        .verified_initial(a,text).unwrap(),shared);
+    assert!(matches!(state.verified_initial(key(10,1),text),Err(SharedHistoryError::History(HistoryError::NotRun(_)))));
+    assert!(matches!(state.verified_initial(a,b"abcdefgh"),Err(SharedHistoryError::CoordinateMismatch)));
+    assert_eq!(state.verified_initial(key(40,1),text),Err(SharedHistoryError::NotInitial));
+    let filtered=facts.iter().filter_map(|op|match op{MixedOperation::History(h)=>Some(h.clone()),_=>None});
+    assert!(project_verified_initial(scope(),filtered,a,text).is_err());
+}
+
+#[test]
+fn shared_initial_matches_history_reference_and_rejects_superseded_invalid_boundary() {
+    let text="абвг".as_bytes();let a=key(10,1);let b=key(20,1);
+    let facts=vec![exact_run(a,100,200,RunKind::Initial,text),
+        exact_run(b,101,200,RunKind::Initial,text),pos(key(10,2),a,2,None),pos(key(20,2),b,4,None)];
+    let expected=project_verified_initial(scope(),facts.clone(),a,text).unwrap();
+    let state=replay_mixed(scope(),facts.clone().into_iter().map(MixedOperation::from)).unwrap();
+    assert_eq!(state.verified_initial(a,text).unwrap(),expected);
+    let mut invalid=facts;invalid.push(pos(key(10,3),a,3,Some(key(10,2))));
+    invalid.push(pos(key(10,4),a,6,Some(key(10,3))));
+    let state=replay_mixed(scope(),invalid.into_iter().map(MixedOperation::from)).unwrap();
+    assert!(state.is_complete());
+    assert_eq!(state.verified_initial(a,text),Err(SharedHistoryError::InvalidBoundary(key(10,3))));
+}
+
+#[test]
+fn shared_initial_global_pending_rejection_and_collision_disable_auto() {
+    let text=b"abcdefgh";let a=key(10,1);let p=key(10,2);let entity=work(50);
+    let mut facts=vec![exact_run(a,100,200,RunKind::Initial,text).into(),
+        pos(p,a,4,None).into(),create(key(20,1),entity)];
+    assert!(matches!(mix(&facts).verified_initial(a,text).unwrap().recommendation,Recommendation::Auto{..}));
+    let mut pending=facts.clone();pending.push(create(key(30,2),work(51)));
+    assert_eq!(mix(&pending).verified_initial(a,text).unwrap().recommendation,Recommendation::Incomplete);
+    let mut rejected=facts.clone();rejected.push(pos(key(30,1),a,99,None).into());
+    assert_eq!(mix(&rejected).verified_initial(a,text).unwrap().recommendation,Recommendation::Incomplete);
+    facts.push(create(key(40,1),entity));
+    let state=mix(&facts);
+    assert!(state.collision_report().is_some());
+    let shared=state.verified_initial(a,text).unwrap();
+    assert_eq!(shared.recommendation,Recommendation::Incomplete);
+    assert_eq!(shared.candidate_runs,BTreeMap::from([(p,a)]));
+}
+
+#[test]
+fn shared_initial_mixed_class_capacity_is_not_silently_truncated() {
+    let text=b"abcdefgh";
+    let mut facts=vec![create(key(99,1),work(50))];
+    for i in 1..=MAX_SHARED_RUNS {
+        facts.push(exact_run(key(1000+i as u128,1),2000+i as u128,200,RunKind::Initial,text).into());
+    }
+    let anchor=key(1001,1);
+    assert_eq!(mix(&facts).verified_initial(anchor,text).unwrap().runs.len(),MAX_SHARED_RUNS);
+    facts.push(exact_run(key(9999,1),9999,200,RunKind::Initial,text).into());
+    assert_eq!(mix(&facts).verified_initial(anchor,text),Err(SharedHistoryError::Capacity));
+}
