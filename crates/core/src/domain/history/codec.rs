@@ -67,6 +67,11 @@ pub fn encode_operation(op:&Operation)->Result<Vec<u8>,CodecError>{
             out.push(4);key(&mut out,*run_start);out.extend(policy.to_be_bytes());
             keys(&mut out,candidates);key(&mut out,*selected);keys(&mut out,supersedes_choices);
         }
+        Event::SharedResumeChosen{policy,runs,candidates,local_choices,selected,supersedes_choices}=>{
+            out.push(5);out.extend(policy.to_be_bytes());
+            keys(&mut out,runs);keys(&mut out,candidates);keys(&mut out,local_choices);
+            key(&mut out,*selected);keys(&mut out,supersedes_choices);
+        }
     }
     if out.len()>MAX_OPERATION_BYTES{return Err(CodecError::Capacity);}
     Ok(out)
@@ -129,6 +134,8 @@ impl Reader<'_>{
                 interval:Interval{start:self.u64()?,end:self.u64()?},supersedes:self.optional()?},
             4=>Event::ResumeChosen{run_start:self.key()?,policy:self.u16()?,
                 candidates:self.keys()?,selected:self.key()?,supersedes_choices:self.keys()?},
+            5=>Event::SharedResumeChosen{policy:self.u16()?,runs:self.keys()?,
+                candidates:self.keys()?,local_choices:self.keys()?,selected:self.key()?,supersedes_choices:self.keys()?},
             _=>return Err(CodecError::NonCanonical),
         })
     }
