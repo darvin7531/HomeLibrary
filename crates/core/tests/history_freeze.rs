@@ -135,3 +135,61 @@ fn v8_pending_draft_survives_migration_and_can_freeze(){
     let snapshot=fs::read_dir(root.join(".migration-backups")).unwrap().next().unwrap().unwrap().path();
     Library::verify_backup(snapshot).unwrap();
 }
+
+#[test]
+fn accepted_remote_supersession_changes_local_freeze_predecessor(){
+    let dir=tempdir().unwrap();
+    let (mut lib,mut w)=setup(&dir.path().join("live"),&dir.path().join("book.txt"));
+    let first=lib.save_history_checkpoint(&w).unwrap();
+    let old=lib.freeze_history_draft(&freeze(first,2,None)).unwrap();
+    let remote=Operation{scope:w.scope,id:OpId{origin:u(300),seq:1},schema:OP_SCHEMA,
+        delivery:Default::default(),event:Event::PositionRecorded{run_start:w.run_start,
+            session:w.session,byte_offset:6,kind:PositionKind::Active,supersedes:Some(old.id)}};
+    lib.history_store(w.scope,&[encode_operation(&remote).unwrap()]).unwrap();
+    w.expected_revision=1;w.byte_offset=7;
+    let next=lib.save_history_checkpoint(&w).unwrap();
+    assert!(lib.freeze_history_draft(&freeze(next.clone(),3,Some(old.id))).is_err());
+    assert_eq!(lib.history_draft(w.scope,w.edition).unwrap(),Some(next.clone()));
+    let fresh=lib.freeze_history_draft(&freeze(next,3,None)).unwrap();
+    let view=project_history(w.scope,lib.history_replay(w.scope).unwrap().accepted.into_values(),w.run_start).unwrap();
+    assert_eq!(view.candidates.len(),2);
+    assert!(view.candidates.iter().any(|c|c.id==remote.id));
+    assert!(view.candidates.iter().any(|c|c.id==fresh.id));
+}
+
+#[test]
+fn pending_remote_supersession_does_not_change_accepted_predecessor(){
+    let dir=tempdir().unwrap();
+    let (mut lib,mut w)=setup(&dir.path().join("live"),&dir.path().join("book.txt"));
+    let first=lib.save_history_checkpoint(&w).unwrap();
+    let old=lib.freeze_history_draft(&freeze(first,2,None)).unwrap();
+    let remote=Operation{scope:w.scope,id:OpId{origin:u(300),seq:2},schema:OP_SCHEMA,
+        delivery:Default::default(),event:Event::PositionRecorded{run_start:w.run_start,
+            session:w.session,byte_offset:6,kind:PositionKind::Active,supersedes:Some(old.id)}};
+    lib.history_store(w.scope,&[encode_operation(&remote).unwrap()]).unwrap();
+    assert!(lib.history_replay(w.scope).unwrap().pending.contains_key(&remote.id));
+    w.expected_revision=1;w.byte_offset=7;
+    let next=lib.save_history_checkpoint(&w).unwrap();
+    assert!(lib.freeze_history_draft(&freeze(next.clone(),3,None)).is_err());
+    let fresh=lib.freeze_history_draft(&freeze(next,3,Some(old.id))).unwrap();
+    let state=lib.history_replay(w.scope).unwrap();
+    assert!(state.accepted.contains_key(&fresh.id));
+    assert!(state.pending.contains_key(&remote.id));
+}
+
+#[test]
+fn post_delete_journal_validation_still_rolls_back_corruption(){
+    let dir=tempdir().unwrap();let root=dir.path().join("live");
+    let (mut lib,w)=setup(&root,&dir.path().join("book.txt"));
+    let draft=lib.save_history_checkpoint(&w).unwrap();
+    let db=Connection::open(root.join("library.db")).unwrap();
+    db.execute_batch("CREATE TRIGGER damage_after_delete AFTER DELETE ON history_draft
+        BEGIN UPDATE history_operation SET digest=zeroblob(32); END;").unwrap();drop(db);
+    let cmd=freeze(draft.clone(),2,None);
+    assert!(lib.freeze_history_draft(&cmd).is_err());
+    assert_eq!(lib.history_draft(w.scope,w.edition).unwrap(),Some(draft));
+    assert_eq!(lib.history_replay(w.scope).unwrap().accepted.len(),1);
+    let db=Connection::open(root.join("library.db")).unwrap();
+    db.execute_batch("DROP TRIGGER damage_after_delete").unwrap();drop(db);
+    assert_eq!(lib.freeze_history_draft(&cmd).unwrap().id.seq,2);
+}
