@@ -121,7 +121,7 @@ pub(super) fn choose(candidates:&[Candidate],incomplete:bool)->Recommendation{
     }
 }
 
-pub(super) fn from_replay(state:&Replay,run_start:OpId)->Result<HistoryView,HistoryError>{
+pub(crate) fn from_replay(state:&Replay,run_start:OpId)->Result<HistoryView,HistoryError>{
     match state.accepted.get(&run_start){
         Some(op) if matches!(op.event,Event::RunStarted{..})=>{},
         Some(_)=>return Err(HistoryError::NotRun(run_start)),

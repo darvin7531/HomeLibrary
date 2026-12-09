@@ -51,7 +51,9 @@ fn decoded(scope:Scope,origin:&[u8],seq:i64,record:&[u8],digest:&[u8])->Result<O
     Ok(op)
 }
 
-fn records(conn:&Connection,scope:Scope)->Result<Vec<Vec<u8>>>{
+// Both callers share the exact same bounded row validation. Typed consumers
+// keep the already decoded operation instead of decoding canonical bytes twice.
+fn read_records<T>(conn:&Connection,scope:Scope,mut map:impl FnMut(Vec<u8>,Operation)->T)->Result<Vec<T>>{
     let mut stmt=conn.prepare("SELECT origin,seq,record,digest FROM history_operation
         WHERE library=?1 AND epoch=?2 ORDER BY origin,seq LIMIT ?3")?;
     let mut rows=stmt.query(params![scope.library.as_bytes().as_slice(),scope.epoch.as_bytes().as_slice(),(MAX_JOURNAL_RECORDS+1) as i64])?;
@@ -60,10 +62,14 @@ fn records(conn:&Connection,scope:Scope)->Result<Vec<Vec<u8>>>{
         if result.len()>=MAX_JOURNAL_RECORDS{return Err(Error::Integrity("journal record capacity exceeded".into()));}
         let origin:Vec<u8>=row.get(0)?;let seq:i64=row.get(1)?;
         let record:Vec<u8>=row.get(2)?;let digest:Vec<u8>=row.get(3)?;
-        decoded(scope,&origin,seq,&record,&digest)?;
-        result.push(record);
+        let op=decoded(scope,&origin,seq,&record,&digest)?;
+        result.push(map(record,op));
     }
     Ok(result)
+}
+
+fn records(conn:&Connection,scope:Scope)->Result<Vec<Vec<u8>>>{
+    read_records(conn,scope,|record,_|record)
 }
 
 impl Db {

@@ -1,4 +1,4 @@
-use super::{count,decoded,records,parse_uuid};
+use super::{count,decoded,read_records,parse_uuid};
 use crate::{Error,Result,history::*};
 use crate::storage::sqlite::Db;
 use rusqlite::{Connection,OptionalExtension,TransactionBehavior,params};
@@ -12,8 +12,7 @@ pub(super) fn identity_uuid(value:&str)->Result<Uuid>{
 }
 
 pub(super) fn load_ops(conn:&Connection,scope:Scope)->Result<Vec<Operation>>{
-    records(conn,scope)?.iter().map(|b|decode_operation(scope,b)
-        .map_err(|e|Error::Integrity(format!("stored history: {e}")))).collect()
+    read_records(conn,scope,|_,op|op)
 }
 
 fn validate_profile(event:&Event,state:&Replay,profile:Uuid)->Result<()>{

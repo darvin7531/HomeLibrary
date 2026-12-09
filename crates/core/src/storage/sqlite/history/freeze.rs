@@ -24,8 +24,8 @@ fn receipt(conn:&Connection,scope:Scope,request:Uuid)->Result<Option<Receipt>>{
     }).transpose()
 }
 
-fn validate_predecessor(scope:Scope,ops:Vec<Operation>,draft:&ProgressDraft,origin:Uuid,expected:Option<OpId>)->Result<()>{
-    let view=project_history(scope,ops,draft.run_start)
+fn validate_predecessor(state:&Replay,draft:&ProgressDraft,origin:Uuid,expected:Option<OpId>)->Result<()>{
+    let view=project_history_from_replay(state,draft.run_start)
         .map_err(|e|Error::Integrity(format!("freeze history: {e}")))?;
     let heads:Vec<_>=view.candidates.iter().filter(|c|
         c.id.origin==origin&&c.session==draft.session&&c.kind==PositionKind::Active).map(|c|c.id).collect();
@@ -72,9 +72,12 @@ impl Db {
             return Err(Error::Invalid("draft changed; refresh before freezing".into()));
         }
         let ops=load_ops(&tx,scope)?;
-        let state=replay(scope,ops.clone()).map_err(|e|Error::Integrity(format!("freeze replay: {e}")))?;
+        let state=replay(scope,ops).map_err(|e|Error::Integrity(format!("freeze replay: {e}")))?;
         validate_run(&state,d,&book,Some(profile))?;
-        validate_predecessor(scope,ops,d,origin,freeze.supersedes)?;
+        validate_predecessor(&state,d,origin,freeze.supersedes)?;
+        // Do not retain or reuse this pre-delete replay for prepare_append:
+        // that path independently validates the journal after draft deletion.
+        drop(state);
         // Delete only the exact validated draft inside this transaction.
         // prepare_append's ordinary pending-draft guard stays in force
         // for every other caller. Rollback restores the draft on any error.
