@@ -1,4 +1,4 @@
-use super::{parse_uuid,draft::{read_draft,validate_run},local::identity_uuid,replay::load_state};
+use super::{parse_uuid,draft::{read_draft,validate_run,validate_snapshot_run},local::identity_uuid,replay::load_state};
 use crate::{Checkpoint,Error,Result,history::*};
 use crate::storage::sqlite::Db;
 use rusqlite::{Connection,OptionalExtension,TransactionBehavior,params};
@@ -74,11 +74,12 @@ impl Db {
         Ok(ProducerLease{scope,edition:claim.edition,run_start:claim.run_start,session:claim.session,generation})
     }
 
-    pub(in crate::storage::sqlite) fn verify_producers(&self)->Result<()>{
+    pub(in crate::storage::sqlite) fn verify_producers(&self)->Result<usize>{
         let total:i64=self.conn.query_row("SELECT count(*) FROM history_producer",[],|r|r.get(0))?;
         if total>MAX_HISTORY_PRODUCERS as i64{return Err(Error::Integrity("producer capacity exceeded".into()));}
         let profile=identity_uuid(&self.identity()?.profile_id)?;
         let mut seen=0;
+        let mut quarantined=0;
         for entry in self.checked_scopes()?{
             let scope=entry.scope;
             let mut stmt=self.conn.prepare("SELECT edition_id FROM history_producer WHERE library=?1 AND epoch=?2 ORDER BY edition_id")?;
@@ -90,8 +91,8 @@ impl Db {
                 let edition=identity_uuid(&id)?;
                 let lease=read_lease(&self.conn,scope,edition)?.ok_or_else(||Error::Integrity("producer missing".into()))?;
                 let book=self.get(&id)?;
-                validate_run(&state,&ProgressDraft{scope,edition,run_start:lease.run_start,
-                    session:lease.session,checkpoint:Checkpoint{byte_offset:0,revision:0}},&book,entry.active.then_some(profile))?;
+                if validate_snapshot_run(&self.conn,&state,&ProgressDraft{scope,edition,run_start:lease.run_start,
+                    session:lease.session,checkpoint:Checkpoint{byte_offset:0,revision:0}},&book,entry.active.then_some(profile))?{quarantined+=1;}
                 if let Some(d)=read_draft(&self.conn,scope,edition)?
                     && (d.run_start!=lease.run_start||d.session!=lease.session){
                     return Err(Error::Integrity("producer/draft mismatch".into()));
@@ -100,6 +101,6 @@ impl Db {
             }
         }
         if seen!=total{return Err(Error::Integrity("producer inventory mismatch".into()));}
-        Ok(())
+        Ok(quarantined)
     }
 }

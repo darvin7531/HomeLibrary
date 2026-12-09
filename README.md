@@ -133,3 +133,5 @@ E1.19 adds durable local catalog commands and full-intent receipts (SQLite v12) 
 E1.20 adds bounded local mixed evidence ingestion, atomic dedup/conflict handling and restart/restore tests. No network or trust admission. See docs/e1.md.
 
 E1.21 aligns mixed replay and storage budgets and adds a release mixed workload. Older over-budget evidence remains readable/exportable; no silent truncation. See docs/e1.md.
+
+E1.22a isolates competing catalog creation facts and reports blocked dependencies; verified backups preserve quarantined draft/producer evidence. Current catalog stays withheld until explicit recovery; no winner or authority transition. See docs/e1.md.

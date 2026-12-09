@@ -7,6 +7,8 @@ use uuid::Uuid;
 pub(crate) struct SnapshotContents {
     pub books: Vec<Book>,
     pub unfinished_imports: usize,
+    pub quarantined_drafts:usize,
+    pub quarantined_producers:usize,
 }
 
 impl Db {
@@ -51,9 +53,9 @@ impl Db {
         db.identity()?;
         if version>=6 {db.verify_history(version)?;}
         if version>=7 {db.verify_local_requests()?;}
-        if version>=8 {db.verify_drafts()?;}
+        let quarantined_drafts=if version>=8 {db.verify_drafts()?}else{0};
         if version>=9 {db.verify_freezes()?;}
-        if version>=10 {db.verify_producers()?;}
+        let quarantined_producers=if version>=10 {db.verify_producers()?}else{0};
         if version>=12 {db.verify_catalog_requests()?;}
         let mut unfinished: i64 = db.conn.query_row("SELECT count(*) FROM import_job WHERE state!='completed'", [], |r|r.get(0))?;
         if version >= 3 {
@@ -64,6 +66,7 @@ impl Db {
         }
         Ok(SnapshotContents {
             books: db.list()?,
+            quarantined_drafts,quarantined_producers,
             unfinished_imports: usize::try_from(unfinished).map_err(|_| Error::Integrity("invalid job count".into()))?,
         })
     }

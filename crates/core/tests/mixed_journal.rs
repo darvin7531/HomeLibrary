@@ -136,11 +136,17 @@ fn history_only_replay_and_projection_match_legacy() {
 }
 
 #[test]
-fn competing_creation_fails_closed_even_when_one_is_pending_and_order_changes() {
+fn competing_creation_quarantines_all_even_when_one_is_pending_and_order_changes() {
     let a=create(key(10,1),work(50));let b=create(key(20,2),work(50));
-    let err=MixedError::CompetingCreation(work(50),key(10,1),key(20,2));
-    assert_eq!(replay_mixed(scope(),[a.clone(),b.clone()]),Err(err.clone()));
-    assert_eq!(replay_mixed(scope(),[b,a]),Err(err));
+    let state=mix(&[a.clone(),b.clone()]);
+    assert_eq!(state,mix(&[b,a]));
+    let report=state.collision_report().unwrap();
+    let roots=BTreeSet::from([key(10,1),key(20,2)]);
+    assert_eq!(report.creations()[&work(50)],roots);
+    assert_eq!(report.blocked(),&roots);
+    assert_eq!(state.rejected()[&key(10,1)],MixedRejection::CompetingCreation(work(50)));
+    assert_eq!(state.pending()[&key(20,2)],BTreeSet::from([key(20,1)]));
+    assert!(state.frontier().is_empty()&&state.catalog().is_none());
 }
 
 #[test]

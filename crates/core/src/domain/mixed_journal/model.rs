@@ -61,6 +61,7 @@ pub enum MixedError {
     InvalidCatalog(OpId, &'static str),
     #[error("conflicting immutable operation {0:?}")]
     Equivocation(OpId),
+    /// Retained for source compatibility; mixed replay now reports groups.
     #[error("competing entity creation for {0:?}: {1:?} and {2:?}")]
     CompetingCreation(EntityId, OpId, OpId),
     #[error("mixed replay capacity exceeded")]
@@ -72,6 +73,20 @@ pub enum MixedRejection {
     History(Rejection),
     Catalog(CatalogError),
     CrossDomainReference,
+    CompetingCreation(EntityId),
+}
+
+/// Read-only collision evidence. Blocked is the union of the roots and
+/// their transitive transport/semantic dependents; it is not a claim that
+/// removing a root would make every blocked fact valid or accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollisionReport {
+    pub(super) creations: BTreeMap<EntityId, BTreeSet<OpId>>,
+    pub(super) blocked: BTreeSet<OpId>,
+}
+impl CollisionReport {
+    pub fn creations(&self)->&BTreeMap<EntityId,BTreeSet<OpId>>{&self.creations}
+    pub fn blocked(&self)->&BTreeSet<OpId>{&self.blocked}
 }
 
 /// The accepted prefix is semantic, in-memory evidence only. A partial
@@ -83,6 +98,7 @@ pub struct MixedReplay {
     pub(super) rejected: BTreeMap<OpId, MixedRejection>,
     pub(super) pending: BTreeMap<OpId, BTreeSet<OpId>>,
     pub(super) catalog: CatalogView,
+    pub(super) collisions: Option<CollisionReport>,
 }
 
 impl MixedReplay {
@@ -90,7 +106,12 @@ impl MixedReplay {
     pub fn frontier(&self) -> &BTreeMap<Uuid, u64> { &self.frontier }
     pub fn rejected(&self) -> &BTreeMap<OpId, MixedRejection> { &self.rejected }
     pub fn pending(&self) -> &BTreeMap<OpId, BTreeSet<OpId>> { &self.pending }
-    pub fn is_complete(&self) -> bool { self.pending.is_empty() && self.rejected.is_empty() }
+    pub fn is_complete(&self) -> bool { self.pending.is_empty() && self.rejected.is_empty() && self.collisions.is_none() }
+    pub fn collision_report(&self)->Option<&CollisionReport>{self.collisions.as_ref()}
+    /// A possibly incomplete accepted-prefix view for recovery review only.
+    /// Missing or stale fields/entities are possible. Never use as current
+    /// catalog, local command preconditions, or automatic merge input.
+    pub fn diagnostic_catalog(&self)->&CatalogView{&self.catalog}
     pub fn catalog(&self) -> Option<&CatalogView> { self.is_complete().then_some(&self.catalog) }
 
     /// The history projection consumes only accepted history facts, without
