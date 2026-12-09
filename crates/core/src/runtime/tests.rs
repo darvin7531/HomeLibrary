@@ -504,7 +504,7 @@ fn received_shared_choice_survives_reopen_and_derived_rebuild_but_local_bypass_r
     let old_index=lib.rebuild_journal_index(scope).unwrap();
     let decision=OpId{origin:u(100),seq:3};
     let bytes=encode_operation(&op(decision,intent.event())).unwrap();
-    lib.mixed_store(scope,&[bytes.clone()]).unwrap();
+    lib.mixed_store(scope,std::slice::from_ref(&bytes)).unwrap();
     let update=lib.update_journal_index(scope).unwrap();
     assert_eq!(update.inserted,1);
     assert_eq!(update.report.records,old_index.records+1);
@@ -522,4 +522,95 @@ fn received_shared_choice_survives_reopen_and_derived_rebuild_but_local_bypass_r
     assert_eq!(lib.mixed_records(scope).unwrap(),inventory);
     assert!(inventory.contains(&bytes));
     assert_eq!(lib.catalog_shared_reading_state(scope,space.edition,anchor.id).unwrap(),view);
+}
+
+
+#[test]
+fn shared_choice_local_commit_is_atomic_and_retry_survives_stale_context_and_missing_asset(){
+    use crate::{history::*,mixed_journal::CatalogSharedChoice};
+    use sha2::{Digest,Sha256};
+    use uuid::Uuid;
+    let u=Uuid::from_u128;
+    let dir=tempdir().unwrap();let root=dir.path().join("live");let source=dir.path().join("book.txt");
+    let text="Hello, мир!";
+    std::fs::write(&source,text).unwrap();
+    let mut lib=Library::open(&root).unwrap();let book=lib.import_txt(&source).unwrap();let scope=lib.init_history().unwrap();
+    let space=TextSpace{edition:Uuid::parse_str(&book.edition_id).unwrap(),
+        resource_hash:Sha256::digest(text.as_bytes()).into(),byte_len:book.bytes as u64};
+    lib.publish_txt_catalog(scope,&space,u(1),u(2)).unwrap();
+    let anchor=lib.start_catalog_run(scope,u(3),&space,u(4),RunKind::Initial).unwrap();
+    let p=lib.history_append(scope,u(5),&LocalHistoryCommand::Record(Event::PositionRecorded{
+        run_start:anchor.id,session:u(6),byte_offset:7,kind:PositionKind::Active,supersedes:None})).unwrap();
+    let q=lib.history_append(scope,u(7),&LocalHistoryCommand::Record(Event::PositionRecorded{
+        run_start:anchor.id,session:u(8),byte_offset:9,kind:PositionKind::Active,supersedes:None})).unwrap();
+    let view=lib.catalog_shared_reading_state(scope,space.edition,anchor.id).unwrap();
+    let intent=view.prepare_shared_choice(&view.history.choice_context(),p.id).unwrap();
+    let command=CatalogSharedChoice{request:u(10),edition:space.edition,anchor:anchor.id,intent};
+    let before=lib.mixed_records(scope).unwrap();
+    let db=rusqlite::Connection::open(root.join("library.db")).unwrap();
+    db.execute_batch("CREATE TRIGGER shared_choice_test_abort BEFORE INSERT ON history_local_request
+        BEGIN SELECT RAISE(ABORT,'test receipt failure'); END;").unwrap();
+    assert!(lib.choose_catalog_shared_resume(&command).is_err());
+    assert_eq!(lib.mixed_records(scope).unwrap(),before);
+    db.execute_batch("DROP TRIGGER shared_choice_test_abort;").unwrap();drop(db);
+    let op=lib.choose_catalog_shared_resume(&command).unwrap();
+    assert_eq!(op.event,command.intent.event());
+    assert_eq!(op.id.seq,q.id.seq+1);
+    let current=lib.catalog_shared_reading_state(scope,space.edition,anchor.id).unwrap();
+    assert_eq!(current.history.recommendation,Recommendation::Auto{candidate:p.id,byte_offset:7,reason:ResumeReason::ExplicitChoice});
+    assert_eq!(current.history.candidates,view.history.candidates);
+    let mut stale=command.clone();stale.request=u(11);
+    assert!(lib.choose_catalog_shared_resume(&stale).is_err());
+    let mut reused=command.clone();reused.intent.selected=q.id;
+    assert!(lib.choose_catalog_shared_resume(&reused).is_err());
+    let inventory=lib.mixed_records(scope).unwrap();assert_eq!(inventory.len(),before.len()+1);
+    drop(lib);
+    let object=root.join("objects").join(&book.hash);
+    std::fs::remove_file(&object).unwrap();
+    let mut lib=Library::open(&root).unwrap();
+    assert_eq!(lib.choose_catalog_shared_resume(&command).unwrap(),op);
+    assert!(lib.choose_catalog_shared_resume(&stale).is_err());
+    assert_eq!(lib.mixed_records(scope).unwrap(),inventory);
+    drop(lib);
+    std::fs::write(object,text).unwrap();
+    let rt=Runtime::start(&root,RuntimeConfig::default()).unwrap();
+    assert_eq!(rt.handle().choose_catalog_shared_resume(command).unwrap().wait().unwrap(),op);
+    rt.shutdown().unwrap();
+}
+
+#[test]
+fn shared_choice_runtime_rejects_draft_arriving_during_verified_file_phase(){
+    use super::io::IoPhase;
+    use crate::{history::*,mixed_journal::CatalogSharedChoice};
+    use sha2::{Digest,Sha256};
+    use uuid::Uuid;
+    let u=Uuid::from_u128;
+    let dir=tempdir().unwrap();let root=dir.path().join("live");let source=dir.path().join("book.txt");
+    let text="Hello, мир!";
+    std::fs::write(&source,text).unwrap();
+    let mut lib=Library::open(&root).unwrap();let book=lib.import_txt(&source).unwrap();let scope=lib.init_history().unwrap();
+    let space=TextSpace{edition:Uuid::parse_str(&book.edition_id).unwrap(),
+        resource_hash:Sha256::digest(text.as_bytes()).into(),byte_len:book.bytes as u64};
+    lib.publish_txt_catalog(scope,&space,u(1),u(2)).unwrap();
+    let anchor=lib.start_catalog_run(scope,u(3),&space,u(4),RunKind::Initial).unwrap();
+    let p=lib.history_append(scope,u(5),&LocalHistoryCommand::Record(Event::PositionRecorded{
+        run_start:anchor.id,session:u(6),byte_offset:7,kind:PositionKind::Active,supersedes:None})).unwrap();
+    let view=lib.catalog_shared_reading_state(scope,space.edition,anchor.id).unwrap();
+    let command=CatalogSharedChoice{request:u(10),edition:space.edition,anchor:anchor.id,
+        intent:view.prepare_shared_choice(&view.history.choice_context(),p.id).unwrap()};
+    let lease=lib.claim_history_producer(&ProducerClaim{scope,edition:space.edition,run_start:anchor.id,
+        session:u(6),expected_generation:0}).unwrap();
+    let before=lib.mixed_records(scope).unwrap();drop(lib);
+    let (phase_tx,phase_rx)=mpsc::channel();let (release_tx,release_rx)=mpsc::channel();
+    let rt=Runtime::start_inner(&root,RuntimeConfig::default(),move |phase|{
+        if phase==IoPhase::Read{phase_tx.send(()).unwrap();release_rx.recv_timeout(TIMEOUT).unwrap();}
+    }).unwrap();let h=rt.handle();
+    let choose=h.choose_catalog_shared_resume(command).unwrap();
+    phase_rx.recv_timeout(TIMEOUT).unwrap();
+    let draft=h.save_fenced_checkpoint(lease,DraftWrite{scope,edition:space.edition,run_start:anchor.id,
+        session:u(6),byte_offset:9,expected_revision:0}).unwrap().wait().unwrap();
+    release_tx.send(()).unwrap();assert!(choose.wait().is_err());
+    assert_eq!(h.history_draft(scope,space.edition).unwrap().wait().unwrap(),Some(draft));
+    assert_eq!(h.mixed_records(scope).unwrap().wait().unwrap(),before);
+    rt.shutdown().unwrap();
 }
