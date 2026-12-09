@@ -109,3 +109,6 @@ pub mod history;
 
 // E1 catalog reference model; no persistence or network admission.
 pub mod catalog;
+
+// E1 shared stream reference model, not durable storage.
+pub mod mixed_journal;

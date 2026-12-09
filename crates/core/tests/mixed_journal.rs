@@ -1,0 +1,181 @@
+use homelibrary_core::{catalog::*, history::*, mixed_journal::*};
+use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
+
+fn u(n: u128) -> Uuid { Uuid::from_u128(n) }
+fn key(origin: u128, seq: u64) -> OpId { OpId { origin: u(origin), seq } }
+fn scope() -> Scope { Scope { library: u(1), epoch: u(2) } }
+fn work(n: u128) -> EntityId { EntityId { kind: EntityKind::Work, id: u(n) } }
+fn title(s: &str) -> Fields { BTreeMap::from([(Field::Title, Value::Text(s.into()))]) }
+fn catalog(id: OpId, event: CatalogEvent) -> MixedOperation {
+    MixedOperation::Catalog(CatalogEnvelope { schema: CATALOG_ENVELOPE_SCHEMA,
+        fact: CatalogFact { scope: scope(), id, event }, delivery: BTreeMap::new() })
+}
+fn create(id: OpId, e: EntityId) -> MixedOperation {
+    catalog(id, CatalogEvent::Create { entity: e, parent: None, fields: title("old") })
+}
+fn patch(id: OpId, e: EntityId, generation: OpId, fields: BTreeMap<Field, FieldPatch>) -> MixedOperation {
+    catalog(id, CatalogEvent::Patch { entity: e, generation, fields })
+}
+fn field(value: &str, observed: &[OpId]) -> FieldPatch {
+    FieldPatch { value: Some(Value::Text(value.into())), observed: observed.iter().copied().collect() }
+}
+fn run(id: OpId) -> Operation {
+    Operation { scope: scope(), id, schema: OP_SCHEMA, delivery: BTreeMap::new(),
+        event: Event::RunStarted { profile: u(100), run: u(101), kind: RunKind::Initial,
+            space: TextSpace { edition: u(102), resource_hash: [1;32], byte_len: 100 } } }
+}
+fn pos(id: OpId, run_start: OpId, offset: u64, supersedes: Option<OpId>) -> Operation {
+    Operation { scope: scope(), id, schema: OP_SCHEMA, delivery: BTreeMap::new(),
+        event: Event::PositionRecorded { run_start, session: u(103), byte_offset: offset,
+            kind: PositionKind::Active, supersedes } }
+}
+fn mix(ops: &[MixedOperation]) -> MixedReplay {
+    replay_mixed(scope(), ops.iter().cloned()).unwrap()
+}
+fn permutations(ops: &mut [MixedOperation], at: usize, expected: &MixedReplay) {
+    if at == ops.len() {
+        assert_eq!(&replay_mixed(scope(), ops.iter().cloned().chain(ops.first().cloned())).unwrap(), expected);
+        return;
+    }
+    for i in at..ops.len() {
+        ops.swap(at,i); permutations(ops,at+1,expected); ops.swap(at,i);
+    }
+}
+
+#[test]
+fn one_origin_stream_interleaves_catalog_and_history_without_false_gaps() {
+    let a = key(10,1); let b = key(10,2); let c = key(10,3); let d = key(10,4); let e = key(10,5);
+    let entity = work(50);
+    let mut ops = vec![create(a,entity), run(b).into(),
+        patch(c,entity,a,BTreeMap::from([(Field::Title,field("new",&[a]))])),
+        pos(d,b,40,None).into(), pos(e,b,55,Some(d)).into()];
+    let result = mix(&ops);
+    assert!(result.is_complete());
+    assert_eq!(result.frontier()[&u(10)],5);
+    assert_eq!(result.accepted().len(),5);
+    assert_eq!(result.catalog().unwrap().entities[&entity].generations[&a].fields[&Field::Title].version_ids(),BTreeSet::from([c]));
+    assert_eq!(result.history(b).unwrap().recommendation,Recommendation::Auto{candidate:e,byte_offset:55,reason:ResumeReason::SingleActive});
+    permutations(&mut ops,0,&result);
+    let filtered = ops.iter().filter_map(|op| match op { MixedOperation::History(h) => Some(h.clone()), _=>None });
+    assert!(replay(scope(),filtered).unwrap().accepted.is_empty());
+}
+
+#[test]
+fn missing_cross_domain_predecessor_blocks_both_domains_then_recovers() {
+    let a=key(10,1); let b=key(10,2); let c=key(10,3); let d=key(10,4);
+    let mut ops=vec![run(a).into(),pos(c,a,20,None).into(),create(d,work(51))];
+    let partial=mix(&ops);
+    assert_eq!(partial.frontier()[&u(10)],1);
+    assert_eq!(partial.pending()[&c],BTreeSet::from([b]));
+    assert_eq!(partial.pending()[&d],BTreeSet::from([c]));
+    assert!(partial.catalog().is_none());
+    assert_eq!(partial.history(a).unwrap().recommendation,Recommendation::Incomplete);
+    ops.push(create(b,work(50)));
+    assert_eq!(mix(&ops).frontier()[&u(10)],4);
+}
+
+#[test]
+fn transport_delivery_may_cross_domains_without_becoming_semantic_reference() {
+    let a=key(10,1); let b=key(20,1); let c=key(30,1);
+    let mut h=run(b);h.delivery.insert(a.origin,a.seq);
+    let mut cat=create(c,work(51));
+    if let MixedOperation::Catalog(op)=&mut cat { op.delivery.insert(b.origin,b.seq); }
+    let ops=vec![cat,h.into(),create(a,work(50))];
+    assert!(mix(&ops).is_complete());
+    assert_eq!(mix(&ops).catalog().unwrap().entities.len(),2);
+}
+
+#[test]
+fn semantic_cross_domain_references_reject_without_panicking() {
+    let a=key(10,1);let b=key(20,1);let c=key(20,2);let d=key(30,1);
+    let ops=vec![create(a,work(50)),pos(b,a,20,None).into(),run(c).into(),
+        catalog(d,CatalogEvent::Delete{entity:work(50),generation:b})];
+    // d depends on rejected b, and therefore stays pending rather than
+    // treating mere existence of its referenced envelope as acceptance.
+    let result=mix(&ops);
+    assert_eq!(result.rejected()[&b],MixedRejection::CrossDomainReference);
+    assert_eq!(result.pending()[&c],BTreeSet::from([b]));
+    assert_eq!(result.pending()[&d],BTreeSet::from([b]));
+    let r=key(40,1);let p=key(50,1);
+    let result=mix(&[run(r).into(),catalog(p,CatalogEvent::Delete{entity:work(50),generation:r})]);
+    assert_eq!(result.rejected()[&p],MixedRejection::CrossDomainReference);
+}
+
+#[test]
+fn invalid_multi_field_catalog_fact_is_atomic_and_does_not_release_waiters() {
+    let a=key(10,1);let b=key(20,1);let c=key(20,2);let d=key(30,1);
+    let e=work(50);
+    let mut fields=BTreeMap::from([(Field::Title,field("bad",&[a]))]);
+    fields.insert(Field::Author,field("invalid author reference",&[a]));
+    let ops=vec![create(a,e),patch(b,e,a,fields),run(c).into(),run(d).into()];
+    let result=mix(&ops);
+    assert!(matches!(result.rejected()[&b],MixedRejection::Catalog(CatalogError::Invalid(..))));
+    assert!(result.pending().contains_key(&c));
+    assert!(result.accepted().contains_key(&d));
+    assert!(result.catalog().is_none());
+    // An independent patch that references the rejected version cannot
+    // become accepted. Valid independent field edits still can.
+    let mut ops=ops;
+    let f=key(40,1);
+    ops.push(patch(f,e,a,BTreeMap::from([(Field::Title,field("valid",&[a]))])));
+    assert!(mix(&ops).accepted().contains_key(&f));
+}
+
+#[test]
+fn history_only_replay_and_projection_match_legacy() {
+    let a=key(10,1);let b=key(10,2);let c=key(10,3);let d=key(20,1);
+    let ops=vec![run(a),pos(b,a,15,None),pos(c,a,200,Some(b)),pos(d,a,30,None)];
+    let legacy=replay(scope(),ops.clone()).unwrap();
+    let mixed=replay_mixed(scope(),ops.clone().into_iter().map(MixedOperation::from)).unwrap();
+    assert_eq!(mixed.frontier(),&legacy.frontier);
+    assert_eq!(mixed.pending(),&legacy.pending);
+    assert_eq!(mixed.accepted().len(),legacy.accepted.len());
+    for (id, reason) in legacy.rejected { assert_eq!(mixed.rejected()[&id],MixedRejection::History(reason)); }
+    assert_eq!(mixed.history(a).unwrap(),project_history(scope(),ops,a).unwrap());
+}
+
+#[test]
+fn competing_creation_fails_closed_even_when_one_is_pending_and_order_changes() {
+    let a=create(key(10,1),work(50));let b=create(key(20,2),work(50));
+    let err=MixedError::CompetingCreation(work(50),key(10,1),key(20,2));
+    assert_eq!(replay_mixed(scope(),[a.clone(),b.clone()]),Err(err.clone()));
+    assert_eq!(replay_mixed(scope(),[b,a]),Err(err));
+}
+
+#[test]
+fn cross_domain_identity_collision_and_envelope_errors_fail_closed() {
+    let a=key(10,1);
+    assert_eq!(replay_mixed(scope(),[create(a,work(50)),run(a).into()]),Err(MixedError::Equivocation(a)));
+    let mut op=create(a,work(50));
+    if let MixedOperation::Catalog(c)=&mut op { c.schema=99; }
+    assert_eq!(replay_mixed(scope(),[op]),Err(MixedError::UnsupportedCatalog(a,99)));
+    let mut op=create(a,work(50));
+    if let MixedOperation::Catalog(c)=&mut op { c.delivery.insert(a.origin,a.seq); }
+    assert!(matches!(replay_mixed(scope(),[op]),Err(MixedError::InvalidCatalog(..))));
+    let op=create(a,work(50));
+    assert_eq!(replay_mixed(scope(),std::iter::repeat_n(op,MAX_MIXED_INPUT+1)),Err(MixedError::Capacity));
+}
+
+#[test]
+fn catalog_only_complete_projection_matches_reference() {
+    let e=work(50);let a=key(10,1);let b=key(10,2);let c=key(20,1);
+    let ops=vec![create(a,e),patch(b,e,a,BTreeMap::from([(Field::Title,field("pc",&[a]))])),
+        catalog(c,CatalogEvent::Delete{entity:e,generation:a})];
+    let standalone=project_catalog(scope(),ops.iter().filter_map(|op|match op {
+        MixedOperation::Catalog(c)=>Some(c.fact.clone()),_=>None})).unwrap();
+    assert_eq!(mix(&ops).catalog(),Some(&standalone));
+}
+
+#[test]
+fn cross_domain_delivery_cycle_stays_pending_without_fake_frontier() {
+    let a=key(10,1);let b=key(20,1);
+    let mut h=run(a);h.delivery.insert(b.origin,b.seq);
+    let mut c=create(b,work(50));
+    if let MixedOperation::Catalog(c)=&mut c { c.delivery.insert(a.origin,a.seq); }
+    let r=mix(&[h.into(),c]);
+    assert!(r.accepted().is_empty() && r.frontier().is_empty());
+    assert_eq!(r.pending()[&a],BTreeSet::from([b]));
+    assert_eq!(r.pending()[&b],BTreeSet::from([a]));
+    assert!(r.catalog().is_none());
+}

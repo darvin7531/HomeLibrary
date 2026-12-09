@@ -19,7 +19,7 @@ fn value_size(field: Field, value: &Value, id: OpId) -> Result<usize> {
     }
 }
 
-fn validate(scope: Scope, fact: &CatalogFact) -> Result<usize> {
+pub(crate) fn validate(scope: Scope, fact: &CatalogFact) -> Result<usize> {
     let id = fact.id;
     let invalid = |why| CatalogError::Invalid(id, why);
     if fact.scope != scope { return Err(CatalogError::ForeignScope(id)); }
@@ -105,7 +105,7 @@ struct Entity {
 }
 
 #[derive(Default)]
-struct Reducer {
+pub(crate) struct Reducer {
     entities: BTreeMap<EntityId, Entity>,
     creations: BTreeMap<OpId, EntityId>,
     generations: BTreeMap<OpId, Generation>,
@@ -113,7 +113,7 @@ struct Reducer {
 }
 
 impl Reducer {
-    fn apply(&mut self, fact: CatalogFact) -> Result<()> {
+    pub(crate) fn apply(&mut self, fact: CatalogFact) -> Result<()> {
         let id = fact.id;
         let invalid = |why| CatalogError::Invalid(id, why);
         let entity = fact.event.entity();
@@ -135,11 +135,16 @@ impl Reducer {
             CatalogEvent::Patch { generation, fields, .. } => {
                 let target = self.generations.get_mut(&generation).filter(|g| g.entity == entity)
                     .ok_or_else(|| invalid("patch target is not a generation of this entity"))?;
-                for (field, patch) in fields {
-                    let state = target.fields.entry(field).or_default();
-                    if patch.observed.iter().any(|v| !state.versions.contains_key(v)) {
+                // Validate every field before touching any. Mixed replay can
+                // reject this fact and continue an unrelated origin.
+                for (field, patch) in &fields {
+                    if patch.observed.iter().any(|v| !target.fields.get(field)
+                        .is_some_and(|state| state.versions.contains_key(v))) {
                         return Err(invalid("observed version is not in this field and generation"));
                     }
+                }
+                for (field, patch) in fields {
+                    let state = target.fields.entry(field).or_default();
                     state.superseded.extend(patch.observed);
                     state.versions.insert(id, patch.value);
                 }
@@ -169,7 +174,7 @@ impl Reducer {
         Ok(())
     }
 
-    fn finish(mut self) -> CatalogView {
+    pub(crate) fn finish(mut self) -> CatalogView {
         let mut entities = BTreeMap::new();
         for (key, entity) in self.entities {
             let heads: BTreeSet<_> = entity.generations.difference(&entity.superseded).copied().collect();

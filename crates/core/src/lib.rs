@@ -18,3 +18,6 @@ pub use domain::history;
 
 /// Experimental E1 catalog projection from complete, effective typed facts.
 pub use domain::catalog;
+
+/// Experimental common stream replay for catalog and reading history.
+pub use domain::mixed_journal;
