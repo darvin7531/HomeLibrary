@@ -1,4 +1,4 @@
-use super::{usage,check_room,load_mixed,parse_uuid,
+use super::{usage,check_room,load_mixed,parse_uuid,decoded_mixed,
     local::{identity_uuid,local_prefix,next_sequence,insert_local},catalog_local::{binding,retry}};
 use crate::{Error,Result,catalog::{EntityId,EntityKind,Field,Value,Fields,CatalogEvent,CatalogFact},
     history::{Scope,TextSpace,OpId,MAX_JOURNAL_RECORDS},
@@ -138,7 +138,10 @@ impl Db{
     }
     pub(crate) fn txt_catalog_link(&self,scope:Scope,edition:Uuid)->Result<Option<TxtCatalogLink>>{
         self.check_read_scope(scope)?;
-        let Some(s)=stored(&self.conn,scope,edition)? else{return Ok(None)};
+        let Some(s)=stored(&self.conn,scope,edition)? else{
+            verify_publication_pairs(&self.conn,Some((scope,edition)))?;
+            return Ok(None)
+        };
         let p=physical(&self.conn,edition)?;
         Ok(Some(checked_link(&self.conn,scope,&p,&s)?))
     }
@@ -165,7 +168,7 @@ impl Db{
             let s=stored(&self.conn,scope,edition)?.ok_or_else(||Error::Integrity("TXT link missing".into()))?;
             checked_link(&self.conn,scope,&physical(&self.conn,edition)?,&s)?;
         }
-        Ok(())
+        verify_publication_pairs(&self.conn,None)
     }
 }
 
@@ -185,11 +188,67 @@ fn validate_visible(link:&TxtCatalogLink,state:&crate::mixed_journal::MixedRepla
 // or exact coordinate guard. Old committed retries are handled earlier.
 pub(super) fn guard_linked_start(conn:&Connection,scope:Scope,space:&TextSpace,
     state:&super::replay::JournalState)->Result<()>{
-    let Some(s)=stored(conn,scope,space.edition)? else{return Ok(())};
+    let Some(s)=stored(conn,scope,space.edition)? else{
+        // A missing attachment must not silently turn a published edition
+        // back into an unrestricted legacy run.
+        return verify_publication_pairs(conn,Some((scope,space.edition)))
+    };
     let link=checked_link(conn,scope,&physical(conn,space.edition)?,&s)?;
     if link.space!=*space{return Err(Error::Invalid("run does not match linked TXT coordinate".into()));}
     let super::replay::JournalState::Mixed(state)=state else{
         return Err(Error::Integrity("TXT link lacks mixed journal".into()));
     };
     validate_visible(&link,state)
+}
+
+// Existing v13 publication fingerprints are reconstructible from the two
+// consecutive creation receipts and the immutable physical coordinate.
+// Never infer a link from coincident UUIDs alone. An ordinary Create or
+// portable recovery uses different domain-separated fingerprints.
+fn verify_publication_pairs(conn:&Connection,filter:Option<(Scope,Uuid)>)->Result<()>{
+    let mut stmt=conn.prepare("SELECT a.library,a.epoch,a.origin,a.seq,a.record,a.digest,
+        b.seq,b.record,b.digest,ra.request,rb.request,ca.command_digest,cb.command_digest
+        FROM history_operation a JOIN history_operation b
+            ON b.library=a.library AND b.epoch=a.epoch AND b.origin=a.origin AND b.seq=a.seq+1
+        JOIN history_local_request ra ON ra.library=a.library AND ra.epoch=a.epoch AND ra.origin=a.origin AND ra.seq=a.seq
+        JOIN history_local_request rb ON rb.library=b.library AND rb.epoch=b.epoch AND rb.origin=b.origin AND rb.seq=b.seq
+        JOIN catalog_local_request ca ON ca.library=ra.library AND ca.epoch=ra.epoch AND ca.request=ra.request
+        JOIN catalog_local_request cb ON cb.library=rb.library AND cb.epoch=rb.epoch AND cb.request=rb.request
+        WHERE substr(a.record,1,4)=X'484C4331' AND substr(b.record,1,4)=X'484C4331'
+          AND (?1 IS NULL OR (a.library=?1 AND a.epoch=?2)) LIMIT ?3")?;
+    let library=filter.map(|(scope,_)|scope.library);let epoch=filter.map(|(scope,_)|scope.epoch);
+    let mut rows=stmt.query(params![library.as_ref().map(|id|id.as_bytes().as_slice()),
+        epoch.as_ref().map(|id|id.as_bytes().as_slice()),(MAX_JOURNAL_RECORDS+1) as i64])?;
+    let mut seen=0;
+    while let Some(row)=rows.next()?{
+        seen+=1;
+        if seen>MAX_JOURNAL_RECORDS{return Err(Error::Integrity("publication receipt capacity exceeded".into()));}
+        let lib:Vec<u8>=row.get(0)?;let epoch:Vec<u8>=row.get(1)?;let origin:Vec<u8>=row.get(2)?;
+        let scope=Scope{library:parse_uuid(&lib)?,epoch:parse_uuid(&epoch)?};
+        let seq:i64=row.get(3)?;let record:Vec<u8>=row.get(4)?;let digest:Vec<u8>=row.get(5)?;
+        let seq2:i64=row.get(6)?;let record2:Vec<u8>=row.get(7)?;let digest2:Vec<u8>=row.get(8)?;
+        let MixedOperation::Catalog(a)=decoded_mixed(scope,&origin,seq,&record,&digest)? else{continue};
+        let MixedOperation::Catalog(b)=decoded_mixed(scope,&origin,seq2,&record2,&digest2)? else{continue};
+        let CatalogEvent::Create{entity:work,parent:None,..}=&a.fact.event else{continue};
+        let CatalogEvent::Create{entity:edition,parent:Some(parent),..}=&b.fact.event else{continue};
+        if work.kind!=EntityKind::Work||edition.kind!=EntityKind::Edition||*parent!=a.fact.id||
+            filter.is_some_and(|(_,id)|id!=edition.id){continue;}
+        let p=match physical(conn,edition.id){
+            Ok(p)=>p,Err(Error::NotFound(_))=>continue,Err(e)=>return Err(e),
+        };
+        if p.work!=work.id{continue;}
+        let req1:Vec<u8>=row.get(9)?;let req2:Vec<u8>=row.get(10)?;
+        let requests=[parse_uuid(&req1)?,parse_uuid(&req2)?];
+        let expected=fingerprints(scope,&p,requests);
+        let fp1:Vec<u8>=row.get(11)?;let fp2:Vec<u8>=row.get(12)?;
+        let match1=fp1.as_slice()==expected[0];let match2=fp2.as_slice()==expected[1];
+        if !match1&&!match2{continue;}
+        if !match1||!match2{return Err(Error::Integrity("partial TXT publication fingerprint".into()));}
+        let s=stored(conn,scope,edition.id)?.ok_or_else(||Error::Integrity("TXT publication receipts missing link".into()))?;
+        if s.requests!=requests||s.origin!=a.fact.id.origin{
+            return Err(Error::Integrity("TXT publication link does not match receipt pair".into()));
+        }
+        checked_link(conn,scope,&p,&s)?;
+    }
+    Ok(())
 }

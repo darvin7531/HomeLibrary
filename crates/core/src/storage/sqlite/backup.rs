@@ -56,7 +56,7 @@ impl Db {
         let quarantined_drafts=if version>=8 {db.verify_drafts()?}else{0};
         if version>=9 {db.verify_freezes()?;}
         let quarantined_producers=if version>=10 {db.verify_producers()?}else{0};
-        if version>=12 {db.verify_catalog_requests()?;}
+        if version>=12 {db.verify_catalog_requests()?;db.verify_catalog_author_inventory()?;}
         if version>=13 {db.verify_txt_links()?;}
         let mut unfinished: i64 = db.conn.query_row("SELECT count(*) FROM import_job WHERE state!='completed'", [], |r|r.get(0))?;
         if version >= 3 {
