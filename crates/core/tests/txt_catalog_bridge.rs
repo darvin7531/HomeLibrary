@@ -136,7 +136,7 @@ fn runtime_and_v12_upgrade_do_not_automatically_publish(){
     let dir=tempdir().unwrap();let (mut lib,scope,book,s)=fixture(dir.path());
     let saved=lib.save_checkpoint(&book.edition_id,7,0).unwrap();drop(lib);
     let root=dir.path().join("live");let db=Connection::open(root.join("library.db")).unwrap();
-    db.execute_batch("BEGIN; DROP TABLE txt_catalog_link; DELETE FROM migration WHERE version=13; PRAGMA user_version=12; COMMIT;").unwrap();drop(db);
+    db.execute_batch("BEGIN; DROP TABLE IF EXISTS journal_capacity_profile; DROP TABLE txt_catalog_link; DELETE FROM migration WHERE version>=13; PRAGMA user_version=12; COMMIT;").unwrap();drop(db);
     let rt=Runtime::start(&root,RuntimeConfig::default()).unwrap();let h=rt.handle();
     assert!(h.txt_catalog_link(scope,s.edition).unwrap().wait().unwrap().is_none());
     assert!(h.mixed_records(scope).unwrap().wait().unwrap().is_empty());
