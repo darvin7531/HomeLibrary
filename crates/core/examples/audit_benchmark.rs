@@ -216,10 +216,47 @@ fn aggregate(root:&Path)->Result{
     }
     Ok(())
 }
+fn shadow(root:&Path)->Result{
+    let mut lib=Library::open(root.join("shadow"))?;let scope=lib.init_history()?;let mut batch=Vec::new();
+    for i in 0..1000u128{
+        let origin=100+i;let entity=work(10000+i);let a=id(origin,1);
+        let create=cat(scope,a,CatalogEvent::Create{entity,parent:None,fields:seed(64)});
+        let run=Operation{scope,id:id(origin,2),schema:OP_SCHEMA,delivery:BTreeMap::new(),
+            event:Event::RunStarted{profile:u(20),run:u(2000+i),kind:RunKind::Initial,
+                space:TextSpace{edition:u(4000+i),resource_hash:[7;32],byte_len:100}}};
+        let position=Operation{scope,id:id(origin,3),schema:OP_SCHEMA,delivery:BTreeMap::new(),
+            event:Event::PositionRecorded{run_start:run.id,session:u(21),byte_offset:50,kind:PositionKind::Active,supersedes:None}};
+        let patch=cat(scope,id(origin,4),CatalogEvent::Patch{entity,generation:a,
+            fields:BTreeMap::from([(Field::Title,FieldPatch{value:Some(Value::Text("edited".into())),
+                observed:BTreeSet::from([a])})])});
+        for op in [create,run.into(),position.into(),patch]{push(&mut lib,scope,&mut batch,bytes(op)?)?;}
+    }
+    flush(&mut lib,scope,&mut batch)?;lib.rebuild_journal_index(scope)?;
+    let t=Instant::now();let mut shadow=lib.begin_shadow_replay(scope)?;metric("shadow_bootstrap_4000",t);
+    assert_eq!(shadow.state().accepted().len(),4000);
+    let late=cat(scope,id(50,1),CatalogEvent::Patch{entity:work(10001),generation:id(101,1),
+        fields:BTreeMap::from([(Field::Title,FieldPatch{value:None,observed:BTreeSet::from([id(101,4)])})])});
+    lib.mixed_store(scope,&[bytes(late)?])?;
+    let t=Instant::now();let index=lib.update_journal_index(scope)?;metric("shadow_index_patch",t);
+    let t=Instant::now();let update=lib.refresh_shadow_replay(&mut shadow,&index)?;metric("shadow_refresh_patch_with_reference",t);
+    assert_eq!(update.affected.len(),1);assert_eq!(update.evaluated,1);assert!(update.retracted.is_empty());
+    println!("AUDIT_SHADOW patch affected={} evaluated={} reseeded_catalog={} retracted={}",
+        update.affected.len(),update.evaluated,update.reseeded_catalog,update.retracted.len());
+    let t=Instant::now();assert_eq!(shadow.state(),&lib.mixed_replay(scope)?);metric("shadow_full_reference_patch",t);
+    let rival=cat(scope,id(5,1),CatalogEvent::Create{entity:work(10000),parent:None,fields:seed(64)});
+    lib.mixed_store(scope,&[bytes(rival)?])?;
+    let t=Instant::now();let index=lib.update_journal_index(scope)?;metric("shadow_index_collision",t);
+    let t=Instant::now();let update=lib.refresh_shadow_replay(&mut shadow,&index)?;metric("shadow_refresh_collision_with_reference",t);
+    assert_eq!(update.affected.len(),5);assert_eq!(update.evaluated,2);assert_eq!(update.retracted.len(),4);
+    println!("AUDIT_SHADOW collision affected={} evaluated={} reseeded_catalog={} retracted={}",
+        update.affected.len(),update.evaluated,update.reseeded_catalog,update.retracted.len());
+    let t=Instant::now();assert_eq!(shadow.state(),&lib.mixed_replay(scope)?);metric("shadow_full_reference_collision",t);
+    assert!(shadow.state().catalog().is_none());rss("shadow");Ok(())
+}
 fn main()->Result{
     let dir=tempdir()?;let mode=std::env::args().nth(1).unwrap_or_else(||"dense".into());
     println!("AUDIT_ENV mode={mode} os={} arch={} sqlite={}",std::env::consts::OS,std::env::consts::ARCH,rusqlite::version());
     match mode.as_str(){"dense"=>dense(dir.path())?,"prefix"=>prefix(dir.path())?,"graph"=>graph(dir.path())?,
-        "aggregate"=>aggregate(dir.path())?,_=>panic!("expected dense, prefix, graph or aggregate")}
+        "aggregate"=>aggregate(dir.path())?,"shadow"=>shadow(dir.path())?,_=>panic!("expected dense, prefix, graph, aggregate or shadow")}
     println!("AUDIT_RESULT {mode} ok");Ok(())
 }
