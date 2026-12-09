@@ -6,8 +6,11 @@ use uuid::Uuid;
 
 impl Db {
     pub(crate) fn snapshot_size_estimate(&self) -> Result<u64> {
-        let pages: u64 = self.conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
-        let size: u64 = self.conn.pragma_query_value(None, "page_size", |r| r.get(0))?;
+        let pages: i64 = self.conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
+        let size: i64 = self.conn.pragma_query_value(None, "page_size", |r| r.get(0))?;
+        let pages = u64::try_from(pages).map_err(|_| Error::Integrity("negative page count".into()))?;
+        let size = u64::try_from(size).map_err(|_| Error::Integrity("negative page size".into()))?;
+        if size == 0 { return Err(Error::Integrity("zero page size".into())); }
         pages.checked_mul(size).ok_or_else(|| Error::Integrity("database size overflow".into()))
     }
 
