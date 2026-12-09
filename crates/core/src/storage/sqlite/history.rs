@@ -6,6 +6,7 @@ mod producer;
 mod replay;
 mod catalog_local;
 mod budget;
+mod recovery;
 use crate::{Error,Result,history::*,mixed_journal::{MixedOperation, MixedReplay, decode_mixed, replay_mixed, MAX_MIXED_RECORD_BYTES}};
 use rusqlite::{Connection,OptionalExtension,TransactionBehavior,params};
 use sha2::{Digest,Sha256};

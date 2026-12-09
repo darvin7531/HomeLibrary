@@ -3,6 +3,9 @@
 mod model;
 mod replay;
 mod budget;
+mod recovery;
+pub use recovery::{RecoveryPreview,RecoveryCandidate,RecoverySelection,RecoveryPlan,MAX_RECOVERY_SELECTIONS};
+pub(crate) use recovery::{preview_records,prepare_recovery,recovery_plan_digest};
 pub(crate) use budget::ReplayBudget;
 pub use model::*;
 pub use replay::replay_mixed;

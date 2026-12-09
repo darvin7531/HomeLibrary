@@ -59,6 +59,15 @@ impl RuntimeHandle {
     pub fn history_replay(&self,scope:Scope)->Result<Ticket<Replay>>{
         self.submit(Lane::Bulk,move |lib|lib.history_replay(scope))
     }
+    pub fn recovery_preview(&self,source:Scope)->Result<Ticket<crate::mixed_journal::RecoveryPreview>>{
+        self.submit(Lane::Bulk,move |lib|lib.recovery_preview(source))
+    }
+    pub fn recover_catalog(&self,plan:crate::mixed_journal::RecoveryPlan)
+        ->Result<Ticket<Vec<crate::mixed_journal::CatalogEnvelope>>>{
+        crate::mixed_journal::recovery_plan_digest(&plan)
+            .map_err(|e|crate::Error::Invalid(format!("recovery plan: {e}")))?;
+        self.submit(Lane::Bulk,move |lib|lib.recover_catalog(&plan))
+    }
     pub fn mixed_records(&self,scope:Scope)->Result<Ticket<Vec<Vec<u8>>>>{
         self.submit(Lane::Bulk,move |lib|lib.mixed_records(scope))
     }
