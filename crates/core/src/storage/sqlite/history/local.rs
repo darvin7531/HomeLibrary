@@ -31,7 +31,7 @@ fn validate_profile(event:&Event,state:&Replay,profile:Uuid)->Result<()>{
 // The operation table is the sequence source; receipts prove that local
 // origin records were created through this authoring path. No second counter.
 pub(super) fn prepare_append(conn:&Connection,scope:Scope,origin:Uuid,profile:Uuid,request:Uuid,
-    command:&LocalHistoryCommand)->Result<Operation>{
+    command:&LocalHistoryCommand,from_freeze:bool)->Result<Operation>{
     let intended=command.intended(scope)?;
     let lib=scope.library.as_bytes().as_slice();let epoch=scope.epoch.as_bytes().as_slice();
     let source=origin.as_bytes().as_slice();let req=request.as_bytes().as_slice();
@@ -79,6 +79,19 @@ pub(super) fn prepare_append(conn:&Connection,scope:Scope,origin:Uuid,profile:Uu
         return Err(Error::Integrity("local history prefix is not accepted".into()));
     }
     validate_profile(&intended,&state,profile)?;
+    // Position/traversal callbacks for a managed edition must use its
+    // fenced path. The private freeze transaction is the sole exception.
+    if !from_freeze {
+        let run=match &intended{
+            Event::PositionRecorded{run_start,..}|Event::TraversalRecorded{run_start,..}=>Some(*run_start),
+            _=>None,
+        };
+        if let Some(run)=run
+            && let Some(Operation{event:Event::RunStarted{space,..},..})=state.accepted.get(&run)
+            && super::producer::read_lease(conn,scope,space.edition)?.is_some(){
+            return Err(Error::Invalid("managed edition requires fenced progress".into()));
+        }
+    }
     let event=match command{
         LocalHistoryCommand::Record(_)=>intended,
         LocalHistoryCommand::Choose{expected,selected}=>prepare_choice(scope,ops.clone(),expected,*selected)
@@ -116,7 +129,7 @@ impl Db{
             WHERE library=?1 AND epoch=?2 AND request=?3)",
             params![scope.library.as_bytes().as_slice(),scope.epoch.as_bytes().as_slice(),request.as_bytes().as_slice()],|r|r.get(0))?;
         if is_freeze{return Err(Error::Invalid("request belongs to a draft freeze".into()));}
-        let op=prepare_append(&tx,scope,origin,profile,request,command)?;
+        let op=prepare_append(&tx,scope,origin,profile,request,command,false)?;
         tx.commit()?;
         Ok(op)
     }

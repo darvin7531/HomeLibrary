@@ -9,6 +9,7 @@ mod shared;
 mod codec;
 mod journal;
 mod draft;
+mod producer;
 
 pub use model::*;
 pub use replay::{Replay, ReplayError, Rejection, replay};
@@ -26,3 +27,5 @@ pub use journal::{JournalScope, JournalReceipt, LocalHistoryCommand, MAX_JOURNAL
 pub(crate) use journal::check_batch;
 
 pub use draft::{DraftWrite,ProgressDraft,FreezeDraft,MAX_HISTORY_DRAFTS};
+
+pub use producer::{ProducerClaim,ProducerLease,MAX_HISTORY_PRODUCERS};

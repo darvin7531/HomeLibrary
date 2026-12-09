@@ -1,7 +1,7 @@
 use super::{RuntimeHandle, Ticket, queue::{Lane, Work}};
 use crate::{BackupReport, Book, BookCursor, BookPage, Checkpoint, DurableJob, DurableJobPage, Identity, ImportStatus, RecoveryPage, RecoveryReport, Result, Verification};
 use std::path::Path;
-use crate::history::{Scope,JournalScope,JournalReceipt,Replay,LocalHistoryCommand,Operation,DraftWrite,ProgressDraft,FreezeDraft,check_batch};
+use crate::history::{Scope,JournalScope,JournalReceipt,Replay,LocalHistoryCommand,Operation,DraftWrite,ProgressDraft,FreezeDraft,ProducerClaim,ProducerLease,check_batch};
 
 impl RuntimeHandle {
     pub fn init_history(&self)->Result<Ticket<Scope>>{
@@ -25,6 +25,19 @@ impl RuntimeHandle {
     pub fn freeze_history_draft(&self,freeze:FreezeDraft)->Result<Ticket<Operation>>{
         freeze.event()?;
         self.submit(Lane::Bulk,move |lib|lib.freeze_history_draft(&freeze))
+    }
+    pub fn claim_history_producer(&self,claim:ProducerClaim)->Result<Ticket<ProducerLease>>{
+        self.submit(Lane::Control,move |lib|lib.claim_history_producer(&claim))
+    }
+    pub fn history_producer(&self,scope:Scope,edition:uuid::Uuid)->Result<Ticket<Option<ProducerLease>>>{
+        self.submit(Lane::Control,move |lib|lib.history_producer(scope,edition))
+    }
+    pub fn save_fenced_checkpoint(&self,lease:ProducerLease,write:DraftWrite)->Result<Ticket<ProgressDraft>>{
+        self.submit(Lane::Control,move |lib|lib.save_fenced_checkpoint(&lease,&write))
+    }
+    pub fn freeze_fenced_draft(&self,lease:ProducerLease,freeze:FreezeDraft)->Result<Ticket<Operation>>{
+        freeze.event()?;
+        self.submit(Lane::Bulk,move |lib|lib.freeze_fenced_draft(&lease,&freeze))
     }
     pub fn history_draft(&self,scope:Scope,edition:uuid::Uuid)->Result<Ticket<Option<ProgressDraft>>>{
         self.submit(Lane::Control,move |lib|lib.history_draft(scope,edition))

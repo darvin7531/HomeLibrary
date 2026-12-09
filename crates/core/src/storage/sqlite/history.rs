@@ -2,6 +2,7 @@ use super::Db;
 mod local;
 mod draft;
 mod freeze;
+mod producer;
 use crate::{Error,Result,history::*};
 use rusqlite::{Connection,OptionalExtension,TransactionBehavior,params};
 use sha2::{Digest,Sha256};

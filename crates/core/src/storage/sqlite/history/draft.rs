@@ -47,7 +47,7 @@ impl Db {
         read_draft(&self.conn,scope,edition)
     }
 
-    pub(crate) fn save_history_checkpoint(&mut self,write:&DraftWrite,book:&Book)->Result<ProgressDraft>{
+    pub(crate) fn save_history_checkpoint(&mut self,write:&DraftWrite,book:&Book,lease:Option<&ProducerLease>)->Result<ProgressDraft>{
         if write.session.is_nil()||write.edition.is_nil()||write.run_start.origin.is_nil()||
             !(1..=MAX_INTEGER).contains(&write.run_start.seq)||write.expected_revision<0||
             write.byte_offset<0||book.edition_id!=write.edition.to_string(){
@@ -59,6 +59,7 @@ impl Db {
         let profile=identity_uuid(&self.identity()?.profile_id)?;
         let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let scope=write.scope;
+        super::producer::guard(&tx,scope,write.edition,write.run_start,write.session,lease)?;
         let old=read_draft(&tx,scope,write.edition)?;
         if let Some(old)=&old {
             if old.run_start!=write.run_start||old.session!=write.session{

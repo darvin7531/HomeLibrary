@@ -53,6 +53,7 @@ impl Db {
         if version>=7 {db.verify_local_requests()?;}
         if version>=8 {db.verify_drafts()?;}
         if version>=9 {db.verify_freezes()?;}
+        if version>=10 {db.verify_producers()?;}
         let mut unfinished: i64 = db.conn.query_row("SELECT count(*) FROM import_job WHERE state!='completed'", [], |r|r.get(0))?;
         if version >= 3 {
             let waiting: i64 = db.conn.query_row(

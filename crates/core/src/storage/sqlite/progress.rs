@@ -18,6 +18,8 @@ impl Db {
             "SELECT EXISTS(SELECT 1 FROM history_draft d JOIN history_scope s USING(library,epoch)
                 WHERE s.active=1 AND d.edition_id=?1)",[id],|r|r.get(0))?;
         if draft{return Err(Error::Invalid("edition has an unpublished history draft".into()));}
+        let managed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM history_producer p JOIN history_scope s USING(library,epoch) WHERE s.active=1 AND p.edition_id=?1)",[id],|r|r.get(0))?;
+        if managed{return Err(Error::Invalid("edition requires fenced progress".into()));}
         let result=write_checkpoint(&tx,id,offset,expected)?;
         tx.commit()?;
         Ok(result)

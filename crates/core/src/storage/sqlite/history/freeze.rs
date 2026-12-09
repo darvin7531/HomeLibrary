@@ -39,7 +39,7 @@ fn validate_predecessor(scope:Scope,ops:Vec<Operation>,draft:&ProgressDraft,orig
 }
 
 impl Db {
-    pub(crate) fn freeze_history_draft(&mut self,freeze:&FreezeDraft)->Result<Operation>{
+    pub(crate) fn freeze_history_draft(&mut self,freeze:&FreezeDraft,lease:Option<&ProducerLease>)->Result<Operation>{
         let event=freeze.event()?;
         let d=&freeze.expected;
         let scope=d.scope;
@@ -52,6 +52,7 @@ impl Db {
         let book=self.get(&d.edition.to_string())?;
         let current=self.checkpoint(&book.edition_id)?;
         let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        super::producer::guard(&tx,scope,d.edition,d.run_start,d.session,lease)?;
         // A retry never consumes a newer draft, and need not validate the
         // current predecessor or revision after the original commit.
         if let Some(old)=receipt(&tx,scope,freeze.request)?{
@@ -79,7 +80,7 @@ impl Db {
         let changed=tx.execute("DELETE FROM history_draft WHERE library=?1 AND epoch=?2 AND edition_id=?3 AND revision=?4",
             params![scope.library.as_bytes().as_slice(),scope.epoch.as_bytes().as_slice(),&book.edition_id,d.checkpoint.revision])?;
         if changed!=1{return Err(Error::Integrity("freeze lost draft".into()));}
-        let op=prepare_append(&tx,scope,origin,profile,freeze.request,&LocalHistoryCommand::Record(event))?;
+        let op=prepare_append(&tx,scope,origin,profile,freeze.request,&LocalHistoryCommand::Record(event),true)?;
         tx.execute("INSERT INTO history_freeze(library,epoch,request,edition_id,revision) VALUES (?1,?2,?3,?4,?5)",
             params![scope.library.as_bytes().as_slice(),scope.epoch.as_bytes().as_slice(),freeze.request.as_bytes().as_slice(),
                 &book.edition_id,d.checkpoint.revision])?;

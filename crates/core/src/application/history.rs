@@ -23,13 +23,33 @@ impl Library {
         let id=write.edition.to_string();
         let book=self.db.get(&id)?;
         self.checkpoint_cache.validate(&self.cas,&book,write.byte_offset)?;
-        self.db.save_history_checkpoint(write,&book)
+        self.db.save_history_checkpoint(write,&book,None)
     }
 
     /// Atomically publish the exact draft version and retain a durable receipt.
     /// No reading coverage is inferred from a checkpoint.
     pub fn freeze_history_draft(&mut self,freeze:&FreezeDraft)->Result<Operation>{
-        self.db.freeze_history_draft(freeze)
+        self.db.freeze_history_draft(freeze,None)
+    }
+
+    /// Rotate a local producer fence via compare-and-swap. A coordinator
+    /// must explicitly claim again after recreating a producer.
+    pub fn claim_history_producer(&mut self,claim:&ProducerClaim)->Result<ProducerLease>{
+        self.db.claim_history_producer(claim)
+    }
+
+    pub fn history_producer(&self,scope:Scope,edition:uuid::Uuid)->Result<Option<ProducerLease>>{
+        self.db.history_producer(scope,edition)
+    }
+
+    pub fn save_fenced_checkpoint(&mut self,lease:&ProducerLease,write:&DraftWrite)->Result<ProgressDraft>{
+        let book=self.db.get(&write.edition.to_string())?;
+        self.checkpoint_cache.validate(&self.cas,&book,write.byte_offset)?;
+        self.db.save_history_checkpoint(write,&book,Some(lease))
+    }
+
+    pub fn freeze_fenced_draft(&mut self,lease:&ProducerLease,freeze:&FreezeDraft)->Result<Operation>{
+        self.db.freeze_history_draft(freeze,Some(lease))
     }
 
     /// Read the last unpublished position in an active or archived scope.
