@@ -105,7 +105,7 @@ jobs:
           path: audit-revision-*.txt
 
   long-lived-journal:
-    if: github.ref == 'refs/heads/e1/long-lived-capacity' || github.head_ref == 'e1/long-lived-capacity' || (github.event_name == 'workflow_dispatch' && inputs.heavy)
+    if: github.ref == 'refs/heads/e1/long-lived-capacity' || github.head_ref == 'e1/long-lived-capacity' || github.ref == 'refs/heads/e1/capacity-compatibility' || github.head_ref == 'e1/capacity-compatibility' || (github.event_name == 'workflow_dispatch' && inputs.heavy)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -128,3 +128,42 @@ jobs:
           name: e1-long-lived-journal
           path: long-lived.txt
           if-no-files-found: warn
+
+  capacity-compatibility:
+    if: github.ref == 'refs/heads/e1/capacity-compatibility' || github.head_ref == 'e1/capacity-compatibility' || (github.event_name == 'workflow_dispatch' && inputs.heavy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - uses: actions/checkout@v4
+        with:
+          ref: 288393da9fa2113bd25d39a9b07c90c1e293692f
+          path: legacy-v13
+      - name: Build actual previous v13 CLI
+        run: cargo +stable build --locked --manifest-path legacy-v13/Cargo.toml -p homelibrary-cli
+      - name: Upgrade verified v13 fixture and refuse downgrade
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          trap 'rm -rf "$fixture"' EXIT
+          legacy="$PWD/legacy-v13/target/debug/homelibrary-cli"
+          cargo +stable run --locked -p homelibrary-core --example capacity_compatibility -- seed "$fixture/live" "$fixture/book.txt"
+          "$legacy" --root "$fixture/live" list
+          cargo +stable run --locked -p homelibrary-core --features long-lived-journal --example capacity_compatibility -- upgrade "$fixture/live" "$fixture/backup"
+          sha256sum "$fixture/live/library.db" "$fixture/backup/library.db" "$fixture/backup.restored/library.db" > "$fixture/before.sha256"
+          refuse() {
+            if "$legacy" "$@" > "$fixture/refusal.txt" 2>&1; then
+              echo "Legacy CLI unexpectedly accepted v14: $*"
+              exit 1
+            fi
+            cat "$fixture/refusal.txt"
+            grep -F 'unknown user_version 14' "$fixture/refusal.txt"
+          }
+          refuse --root "$fixture/live" list
+          refuse --root "$fixture/unused" verify-backup "$fixture/backup"
+          refuse --root "$fixture/denied-restore" restore-backup "$fixture/backup"
+          test ! -e "$fixture/denied-restore"
+          refuse --root "$fixture/backup.restored" list
+          sha256sum -c "$fixture/before.sha256"
+          echo "CAPACITY_COMPAT historical_v13_refusal ok"
