@@ -58,9 +58,26 @@ fn equal_file(path: &Path, revision: &[u8]) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PublicationBoundary {
+    Written,
+    Synced,
+    Renamed,
+    DirectorySynced,
+}
+
 impl Db {
     pub(crate) fn rebuild_projection_revision(
         &self, scope: Scope, root: &Path, policy: DiskPolicy,
+    ) -> Result<u64> {
+        self.rebuild_projection_revision_with(scope, root, policy, |_| Ok(()))
+    }
+
+    // Private fault-injection seam, not a public API, environment switch,
+    // or production recovery mechanism. Normal callers use a no-op observer.
+    fn rebuild_projection_revision_with(
+        &self, scope: Scope, root: &Path, policy: DiskPolicy,
+        mut observe: impl FnMut(PublicationBoundary) -> Result<()>,
     ) -> Result<u64> {
         let stamp = self.read_stamp()?;
         super::super::usage(&self.conn)?;
@@ -77,8 +94,10 @@ impl Db {
         let mut temp = tempfile::Builder::new()
             .prefix(".projection-revision-build-").tempfile_in(root)?;
         temp.write_all(&revision)?;
+        observe(PublicationBoundary::Written)?;
         temp.as_file().sync_all()?;
         equal_file(temp.path(), &revision)?;
+        observe(PublicationBoundary::Synced)?;
         if self.read_stamp()? != stamp {
             return Err(invalid("source changed before publication; retry"));
         }
@@ -86,7 +105,9 @@ impl Db {
         // Commit boundary: prior complete file or new complete file.
         // Errors after rename do not imply that the old file survived.
         temp.persist(&path).map_err(|e| e.error)?;
+        observe(PublicationBoundary::Renamed)?;
         crate::storage::sync_dir(root)?;
+        observe(PublicationBoundary::DirectorySynced)?;
         equal_file(&path, &revision)?;
         if self.read_stamp()? != stamp {
             return Err(invalid("source changed during publication; rebuild required"));
@@ -110,6 +131,9 @@ impl Db {
         Ok(shadow)
     }
 }
+
+#[cfg(test)]
+mod crash_tests;
 
 #[cfg(test)]
 mod tests {
