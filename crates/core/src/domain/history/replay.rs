@@ -140,11 +140,14 @@ pub fn replay(scope:Scope,input:impl IntoIterator<Item=Operation>)->Result<Repla
         if remaining.len()>=MAX_REPLAY_OPERATIONS{return Err(ReplayError::Capacity);}
         remaining.insert(op.id,op);
     }
+    let mut edge_count=0usize;
     let mut pending=BTreeMap::<OpId,BTreeSet<OpId>>::new();
     let mut waiters=BTreeMap::<OpId,BTreeSet<OpId>>::new();
     let mut ready=BTreeSet::new();
     for (id,op) in &remaining{
         let deps:BTreeSet<_>=op.required().collect();
+        edge_count+=deps.len();
+        if edge_count>MAX_HISTORY_REQUIRED_EDGES{return Err(ReplayError::Capacity);}
         if deps.is_empty(){ready.insert(*id);}
         for dep in &deps{waiters.entry(*dep).or_default().insert(*id);}
         pending.insert(*id,deps);
