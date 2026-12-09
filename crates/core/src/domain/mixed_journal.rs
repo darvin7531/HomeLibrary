@@ -4,7 +4,7 @@ mod model;
 mod replay;
 mod budget;
 mod index;
-pub use index::JournalIndexReport;
+pub use index::{JournalIndexReport,JournalIndexUpdate};
 pub(crate) use index::IndexedFact;
 mod recovery;
 mod txt_bridge;

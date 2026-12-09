@@ -19,6 +19,16 @@ pub struct JournalIndexReport{
     pub index_bytes:u64,
 }
 
+/// Conservative invalidation candidates, NOT accepted facts or a new frontier.
+/// Includes all newly indexed facts, their existing competing creations,
+/// and the transitive reverse dependency closure of both.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct JournalIndexUpdate{
+    pub report:JournalIndexReport,
+    pub inserted:usize,
+    pub affected:BTreeSet<OpId>,
+}
+
 pub(crate) struct IndexedFact{
     pub id:OpId,
     // Stable derived format v1 tags, not wire schema tags.
@@ -63,7 +73,7 @@ impl IndexedFact{
         for dep in predecessor.into_iter().chain(delivery.iter().map(|(origin,seq)|OpId{origin:*origin,seq:*seq})){
             *edges.entry(dep).or_insert(0)|=2;
         }
-        if edges.keys().copied().ne(op.required().into_iter()){
+        if edges.keys().copied().ne(op.required()){
             return Err(MixedError::Capacity); // derivation/reference contract mismatch
         }
         Ok(Self{id,tag,entity,run,run_uuid,value_bytes,catalog_edges,edges})

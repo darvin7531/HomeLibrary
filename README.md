@@ -151,3 +151,5 @@ E1.24c reuses the already validated complete mixed catalog for local command pre
 E1.24d uses a short-lived, version-checked catalog observation to avoid a second full replay during unchanged TXT read/start/resume; any intervening mutation causes full revalidation.
 
 E1.25a introduces an explicit disposable on-disk journal fact/dependency index for reference verification only. Authoritative SQLite v13 and existing admission unchanged.
+
+E1.25b supports explicit incremental sidecar writes with full source parity and conservative reverse invalidation candidates. No change to authoritative acceptance.
