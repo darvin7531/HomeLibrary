@@ -137,3 +137,5 @@ E1.21 aligns mixed replay and storage budgets and adds a release mixed workload.
 E1.22a isolates competing catalog creation facts and reports blocked dependencies; verified backups preserve quarantined draft/producer evidence. Current catalog stays withheld until explicit recovery; no winner or authority transition. See docs/e1.md.
 
 E1.22b adds explicit archived metadata recovery preview and bounded atomic creation into an independent empty journal; original facts remain unchanged. See docs/e1.md.
+
+E1.23a publishes an existing verified TXT into the catalog atomically with a scoped local attachment (SQLite v13). Original assets and checkpoints unchanged; current catalog read checks visibility. See docs/e1.md.

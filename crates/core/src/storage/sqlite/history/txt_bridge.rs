@@ -1,0 +1,173 @@
+use super::{usage,check_room,load_mixed,parse_uuid,
+    local::{identity_uuid,local_prefix,next_sequence,insert_local},catalog_local::{binding,retry}};
+use crate::{Error,Result,catalog::{EntityId,EntityKind,Field,Value,Fields,CatalogEvent,CatalogFact},
+    history::{Scope,TextSpace,OpId,MAX_JOURNAL_RECORDS},
+    mixed_journal::{TxtCatalogLink,MixedOperation,CatalogEnvelope,CATALOG_ENVELOPE_SCHEMA,encode_mixed,replay_mixed}};
+use crate::storage::sqlite::Db;
+use rusqlite::{Connection,OptionalExtension,TransactionBehavior,params};
+use sha2::{Digest,Sha256};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+struct Physical{space:TextSpace,work:Uuid,title:String}
+fn physical(conn:&Connection,edition:Uuid)->Result<Physical>{
+    let (work,title,hash,len):(String,String,String,i64)=conn.query_row(
+        "SELECT w.id,w.title,a.hash,a.bytes FROM edition e JOIN work w ON w.id=e.work_id
+        JOIN asset a ON a.hash=e.asset_hash WHERE e.id=?1 AND e.format='txt'",
+        [edition.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))
+        .optional()?.ok_or_else(||Error::NotFound(edition.to_string()))?;
+    if hash.len()!=64||len<=0{return Err(Error::Integrity("invalid TXT coordinate".into()));}
+    let mut resource_hash=[0u8;32];
+    for (i,pair) in hash.as_bytes().chunks_exact(2).enumerate(){
+        let text=std::str::from_utf8(pair).map_err(|_|Error::Integrity("invalid asset hash".into()))?;
+        resource_hash[i]=u8::from_str_radix(text,16).map_err(|_|Error::Integrity("invalid asset hash".into()))?;
+    }
+    Ok(Physical{space:TextSpace{edition,resource_hash,byte_len:len as u64},work:identity_uuid(&work)?,title})
+}
+fn entity(kind:EntityKind,id:Uuid)->EntityId{EntityId{kind,id}}
+fn fingerprints(scope:Scope,p:&Physical,requests:[Uuid;2])->[[u8;32];2]{
+    let mut h=Sha256::new();h.update(b"HomeLibrary/txt-publication/v1");
+    h.update(scope.library.as_bytes());h.update(scope.epoch.as_bytes());
+    h.update(p.work.as_bytes());h.update(p.space.edition.as_bytes());
+    h.update(p.space.resource_hash);h.update(p.space.byte_len.to_be_bytes());
+    h.update((p.title.len() as u64).to_be_bytes());h.update(p.title.as_bytes());
+    for r in requests{h.update(r.as_bytes());}
+    let seed=h.finalize();
+    [0u8,1].map(|index|{let mut h=Sha256::new();h.update(seed);h.update([index]);h.finalize().into()})
+}
+struct Stored{work:Uuid,hash:[u8;32],len:u64,origin:Uuid,requests:[Uuid;2]}
+fn stored(conn:&Connection,scope:Scope,edition:Uuid)->Result<Option<Stored>>{
+    let row=conn.query_row("SELECT work_id,resource_hash,byte_len,origin,work_request,edition_request
+        FROM txt_catalog_link WHERE library=?1 AND epoch=?2 AND edition_id=?3",
+        params![scope.library.as_bytes().as_slice(),scope.epoch.as_bytes().as_slice(),edition.to_string()],
+        |r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?,r.get::<_,i64>(2)?,
+            r.get::<_,Vec<u8>>(3)?,r.get::<_,Vec<u8>>(4)?,r.get::<_,Vec<u8>>(5)?))).optional()?;
+    row.map(|(work,hash,len,origin,a,b)|Ok(Stored{
+        work:identity_uuid(&work)?,hash:hash.try_into().map_err(|_|Error::Integrity("invalid link hash".into()))?,
+        len:u64::try_from(len).map_err(|_|Error::Integrity("invalid link length".into()))?,
+        origin:parse_uuid(&origin)?,requests:[parse_uuid(&a)?,parse_uuid(&b)?]})).transpose()
+}
+fn work_fields(p:&Physical)->Fields{BTreeMap::from([(Field::Title,Value::Text(p.title.clone()))])}
+fn checked_link(conn:&Connection,scope:Scope,p:&Physical,s:&Stored)->Result<TxtCatalogLink>{
+    if s.work!=p.work||s.hash!=p.space.resource_hash||s.len!=p.space.byte_len||s.requests[0]==s.requests[1]{
+        return Err(Error::Integrity("TXT link coordinate or identity mismatch".into()));
+    }
+    let digests=fingerprints(scope,p,s.requests);
+    let work=retry(conn,scope,s.origin,s.requests[0],&digests[0])?
+        .ok_or_else(||Error::Integrity("TXT work receipt missing".into()))?;
+    let edition=retry(conn,scope,s.origin,s.requests[1],&digests[1])?
+        .ok_or_else(||Error::Integrity("TXT edition receipt missing".into()))?;
+    if work.fact.event!=(CatalogEvent::Create{entity:entity(EntityKind::Work,p.work),parent:None,fields:work_fields(p)})||
+        edition.fact.event!=(CatalogEvent::Create{entity:entity(EntityKind::Edition,p.space.edition),
+            parent:Some(work.fact.id),fields:Fields::new()})||
+        work.fact.id.seq.checked_add(1)!=Some(edition.fact.id.seq){
+        return Err(Error::Integrity("TXT link creation mismatch".into()));
+    }
+    Ok(TxtCatalogLink{scope,space:p.space.clone(),work:p.work,work_creation:work.fact.id,edition_creation:edition.fact.id})
+}
+
+impl Db{
+    pub(crate) fn publish_txt_catalog(&mut self,scope:Scope,space:&TextSpace,work_request:Uuid,edition_request:Uuid)->Result<TxtCatalogLink>{
+        if work_request.is_nil()||edition_request.is_nil()||work_request==edition_request{
+            return Err(Error::Invalid("TXT publication requires distinct request IDs".into()));
+        }
+        if !self.checked_scopes()?.iter().any(|s|s.active&&s.scope==scope){
+            return Err(Error::Invalid("TXT publication requires active scope".into()));
+        }
+        let origin=identity_uuid(&self.identity()?.origin_id)?;
+        self.draft_run_cache=None;
+        let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let p=physical(&tx,space.edition)?;
+        if p.space!=*space{return Err(Error::Invalid("stale TXT coordinate".into()));}
+        let requests=[work_request,edition_request];
+        if let Some(old)=stored(&tx,scope,space.edition)?{
+            if old.requests!=requests||old.origin!=origin{return Err(Error::Invalid("TXT publication already bound to another request".into()));}
+            return checked_link(&tx,scope,&p,&old);
+        }
+        let digests=fingerprints(scope,&p,requests);
+        for (request,digest) in requests.iter().zip(&digests){
+            if retry(&tx,scope,origin,*request,digest)?.is_some(){
+                return Err(Error::Integrity("TXT publication receipt without link".into()));
+            }
+        }
+        let (mut total,mut used)=usage(&tx)?;
+        let last=local_prefix(&tx,scope,origin)?;
+        let ops=load_mixed(&tx,scope)?;
+        let state=replay_mixed(scope,ops.iter().cloned()).map_err(|e|Error::Integrity(format!("mixed replay: {e}")))?;
+        if !state.is_complete()||state.frontier().get(&origin).copied().unwrap_or(0)!=last{
+            return Err(Error::Invalid("TXT publication requires complete accepted journal".into()));
+        }
+        let catalog=state.catalog().expect("complete");
+        let work_key=entity(EntityKind::Work,p.work);let edition_key=entity(EntityKind::Edition,space.edition);
+        if catalog.entities.contains_key(&work_key)||catalog.entities.contains_key(&edition_key){
+            return Err(Error::Invalid("existing catalog identity requires explicit future attachment".into()));
+        }
+        drop(state);
+        let work_id=OpId{origin,seq:next_sequence(last)?};
+        let edition_id=OpId{origin,seq:next_sequence(work_id.seq)?};
+        let envelope=|id,event|MixedOperation::Catalog(CatalogEnvelope{schema:CATALOG_ENVELOPE_SCHEMA,
+            fact:CatalogFact{scope,id,event},delivery:BTreeMap::new()});
+        let new=[envelope(work_id,CatalogEvent::Create{entity:work_key,parent:None,fields:work_fields(&p)}),
+            envelope(edition_id,CatalogEvent::Create{entity:edition_key,parent:Some(work_id),fields:Fields::new()})];
+        let state=replay_mixed(scope,ops.into_iter().chain(new.iter().cloned()))
+            .map_err(|e|Error::Invalid(format!("TXT publication replay: {e}")))?;
+        if !state.is_complete()||!state.accepted().contains_key(&edition_id){
+            return Err(Error::Invalid("TXT publication not accepted".into()));
+        }
+        drop(state);
+        for ((op,request),digest) in new.iter().zip(requests).zip(digests){
+            let record=encode_mixed(op).map_err(|e|Error::Invalid(format!("TXT publication record: {e}")))?;
+            check_room(total,used,record.len())?;
+            insert_local(&tx,scope,op.id(),request,&record)?;
+            let checksum=binding(scope,request,&digest,&record);
+            tx.execute("INSERT INTO catalog_local_request VALUES (?1,?2,?3,?4,?5)",
+                params![scope.library.as_bytes().as_slice(),scope.epoch.as_bytes().as_slice(),
+                    request.as_bytes().as_slice(),digest.as_slice(),checksum.as_slice()])?;
+            total+=1;used+=record.len();
+        }
+        tx.execute("INSERT INTO txt_catalog_link VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![scope.library.as_bytes().as_slice(),scope.epoch.as_bytes().as_slice(),
+                space.edition.to_string(),p.work.to_string(),space.resource_hash.as_slice(),space.byte_len as i64,
+                origin.as_bytes().as_slice(),work_request.as_bytes().as_slice(),edition_request.as_bytes().as_slice()])?;
+        let read=stored(&tx,scope,space.edition)?.ok_or_else(||Error::Integrity("TXT link missing".into()))?;
+        let result=checked_link(&tx,scope,&physical(&tx,space.edition)?,&read)?;
+        if result.space!=*space||result.work_creation!=work_id||result.edition_creation!=edition_id{
+            return Err(Error::Integrity("TXT publication changed before commit".into()));
+        }
+        tx.commit()?;Ok(result)
+    }
+    pub(crate) fn txt_catalog_link(&self,scope:Scope,edition:Uuid)->Result<Option<TxtCatalogLink>>{
+        self.check_read_scope(scope)?;
+        let Some(s)=stored(&self.conn,scope,edition)? else{return Ok(None)};
+        let p=physical(&self.conn,edition)?;
+        Ok(Some(checked_link(&self.conn,scope,&p,&s)?))
+    }
+    pub(crate) fn visible_txt_link(&self,scope:Scope,edition:Uuid)->Result<TxtCatalogLink>{
+        if !self.checked_scopes()?.iter().any(|s|s.active&&s.scope==scope){
+            return Err(Error::Invalid("TXT read requires active scope".into()));
+        }
+        let link=self.txt_catalog_link(scope,edition)?.ok_or_else(||Error::NotFound("TXT catalog link".into()))?;
+        let state=self.mixed_replay(scope)?;
+        let catalog=state.catalog().ok_or_else(||Error::Invalid("catalog is incomplete".into()))?;
+        let work=catalog.entities.get(&entity(EntityKind::Work,link.work));
+        let edition=catalog.entities.get(&entity(EntityKind::Edition,edition));
+        if !work.is_some_and(|v|v.creation==link.work_creation&&v.visible_generation().is_some())||
+            !edition.is_some_and(|v|v.creation==link.edition_creation&&v.parent==Some(entity(EntityKind::Work,link.work))&&v.visible_generation().is_some()){
+            return Err(Error::Invalid("TXT edition is not visible".into()));
+        }
+        Ok(link)
+    }
+    pub(in crate::storage::sqlite) fn verify_txt_links(&self)->Result<()>{
+        let mut stmt=self.conn.prepare("SELECT library,epoch,edition_id FROM txt_catalog_link LIMIT ?1")?;
+        let mut rows=stmt.query([(MAX_JOURNAL_RECORDS+1) as i64])?;let mut seen=0;
+        while let Some(row)=rows.next()?{
+            seen+=1;if seen>MAX_JOURNAL_RECORDS{return Err(Error::Integrity("TXT link capacity exceeded".into()));}
+            let library:Vec<u8>=row.get(0)?;let epoch:Vec<u8>=row.get(1)?;let edition:String=row.get(2)?;
+            let scope=Scope{library:parse_uuid(&library)?,epoch:parse_uuid(&epoch)?};
+            let edition=identity_uuid(&edition)?;
+            let s=stored(&self.conn,scope,edition)?.ok_or_else(||Error::Integrity("TXT link missing".into()))?;
+            checked_link(&self.conn,scope,&physical(&self.conn,edition)?,&s)?;
+        }
+        Ok(())
+    }
+}

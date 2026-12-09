@@ -1,7 +1,7 @@
 use super::{RuntimeHandle, Ticket, queue::{Lane, Work}};
 use crate::{BackupReport, Book, BookCursor, BookPage, Checkpoint, DurableJob, DurableJobPage, Identity, ImportStatus, RecoveryPage, RecoveryReport, Result, Verification};
 use std::path::Path;
-use crate::history::{Scope,JournalScope,JournalReceipt,Replay,LocalHistoryCommand,Operation,DraftWrite,ProgressDraft,FreezeDraft,ProducerClaim,ProducerLease,check_batch};
+use crate::history::{TextSpace,Scope,JournalScope,JournalReceipt,Replay,LocalHistoryCommand,Operation,DraftWrite,ProgressDraft,FreezeDraft,ProducerClaim,ProducerLease,check_batch};
 
 impl RuntimeHandle {
     pub fn init_history(&self)->Result<Ticket<Scope>>{
@@ -58,6 +58,16 @@ impl RuntimeHandle {
     }
     pub fn history_replay(&self,scope:Scope)->Result<Ticket<Replay>>{
         self.submit(Lane::Bulk,move |lib|lib.history_replay(scope))
+    }
+    pub fn publish_txt_catalog(&self,scope:Scope,space:TextSpace,work_request:uuid::Uuid,edition_request:uuid::Uuid)
+        ->Result<Ticket<crate::mixed_journal::TxtCatalogLink>>{
+        self.submit(Lane::Bulk,move |lib|lib.publish_txt_catalog(scope,&space,work_request,edition_request))
+    }
+    pub fn txt_catalog_link(&self,scope:Scope,edition:uuid::Uuid)->Result<Ticket<Option<crate::mixed_journal::TxtCatalogLink>>>{
+        self.submit(Lane::Bulk,move |lib|lib.txt_catalog_link(scope,edition))
+    }
+    pub fn read_catalog_txt(&self,scope:Scope,edition:uuid::Uuid)->Result<Ticket<String>>{
+        self.submit(Lane::Bulk,move |lib|lib.read_catalog_txt(scope,edition))
     }
     pub fn recovery_preview(&self,source:Scope)->Result<Ticket<crate::mixed_journal::RecoveryPreview>>{
         self.submit(Lane::Bulk,move |lib|lib.recovery_preview(source))

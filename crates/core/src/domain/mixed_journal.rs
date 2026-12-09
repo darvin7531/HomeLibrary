@@ -4,6 +4,8 @@ mod model;
 mod replay;
 mod budget;
 mod recovery;
+mod txt_bridge;
+pub use txt_bridge::TxtCatalogLink;
 pub use recovery::{RecoveryPreview,RecoveryCandidate,RecoverySelection,RecoveryPlan,MAX_RECOVERY_SELECTIONS};
 pub(crate) use recovery::{preview_records,prepare_recovery,recovery_plan_digest};
 pub(crate) use budget::ReplayBudget;
