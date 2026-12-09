@@ -29,11 +29,7 @@ impl FileStamp {
     }
 }
 
-pub(crate) struct Staged {
-    pub id: String,
-    pub hash: String,
-    pub bytes: i64,
-}
+use crate::application::ports::{ImportBlobStore, StagedText};
 
 #[derive(Clone)]
 pub(crate) struct Cas {
@@ -59,7 +55,7 @@ impl Cas {
         Ok(self.objects.join(hash))
     }
 
-    pub(crate) fn stage(&self, source: &Path) -> Result<Staged> {
+    pub(crate) fn stage(&self, source: &Path) -> Result<StagedText> {
         if !fs::metadata(source)?.is_file() {
             return Err(Error::Invalid("source must be a regular file".into()));
         }
@@ -102,7 +98,7 @@ impl Cas {
         let id = Uuid::new_v4().to_string();
         file.persist_noclobber(self.stage_path(&id)?).map_err(|e| e.error)?;
         super::sync_dir(&self.staging)?;
-        Ok(Staged { id, hash: format!("{:x}", hasher.finalize()), bytes: total as i64 })
+        Ok(StagedText { id, hash: format!("{:x}", hasher.finalize()), bytes: total as i64 })
     }
 
     fn stage_path(&self, id: &str) -> Result<PathBuf> {
@@ -192,4 +188,10 @@ impl crate::application::ports::VerifiedTextSource for Cas {
     fn read_verified(&self, book: &crate::Book) -> Result<String> {
         self.read_text(&book.hash,book.bytes)
     }
+}
+
+impl ImportBlobStore for Cas {
+    fn stage_text(&self,source:&Path)->Result<StagedText>{self.stage(source)}
+    fn publish_text(&self,stage_id:&str,hash:&str,bytes:i64)->Result<()>{self.publish(stage_id,hash,bytes)}
+    fn cleanup_text(&self,stage_id:&str,hash:&str,bytes:i64)->Result<()>{self.cleanup_stage(stage_id,hash,bytes)}
 }

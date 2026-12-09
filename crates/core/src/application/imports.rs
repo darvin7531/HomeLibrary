@@ -1,16 +1,17 @@
 use super::Library;
 use crate::{Book, DurableJob, Error, ImportStatus, RecoveryPage, RecoveryReport, Result, storage::cas::Cas};
-pub(crate) use crate::storage::sqlite::ImportIntent;
+pub(crate) use super::ports::ImportIntent;
+use super::ports::{ImportBlobStore, ImportRepository};
 use std::path::Path;
 use uuid::Uuid;
 
 // The file executor receives only this narrow capability, never SQLite or
 // the root lock. Its lifetime is bounded by the owner runtime.
-pub(crate) struct ImportFiles {
-    cas: Cas,
+pub(crate) struct ImportFiles<S = Cas> {
+    cas: S,
 }
 
-impl ImportFiles {
+impl<S: ImportBlobStore> ImportFiles<S> {
     pub(crate) fn stage(&self, source: &Path) -> Result<ImportIntent> {
         let title = text_title(source)?;
         self.stage_named(source, title)
@@ -24,7 +25,7 @@ impl ImportFiles {
     }
 
     fn stage_named(&self, source: &Path, title: &str) -> Result<ImportIntent> {
-        let staged = self.cas.stage(source)?;
+        let staged = self.cas.stage_text(source)?;
         Ok(ImportIntent {
             id: Uuid::new_v4().to_string(),
             hash: staged.hash, bytes: staged.bytes,
@@ -34,13 +35,13 @@ impl ImportFiles {
 
     pub(crate) fn publish(&self, intent: &ImportIntent) -> Result<()> {
         let stage = intent.stage_id.as_deref().ok_or_else(|| Error::Integrity("legacy import missing recovery data".into()))?;
-        self.cas.publish(stage, &intent.hash, intent.bytes)
+        self.cas.publish_text(stage, &intent.hash, intent.bytes)
     }
 
     pub(crate) fn cleanup(&self, intent: &ImportIntent) {
         if let Some(stage) = &intent.stage_id {
             // Commit already succeeded; a failed cleanup leaves retained bytes.
-            let _ = self.cas.cleanup_stage(stage, &intent.hash, intent.bytes);
+            let _ = self.cas.cleanup_text(stage, &intent.hash, intent.bytes);
         }
     }
 }
@@ -73,17 +74,11 @@ impl Library {
 
     pub(crate) fn record_import(&self, intent: &ImportIntent) -> Result<()> {
         // Keep staged bytes even if a database commit fails ambiguously.
-        self.db.begin_import(intent)
+        ImportRepository::record(&self.db, intent)
     }
 
     pub(crate) fn settle_import(&mut self, intent: &ImportIntent, published: Result<()>) -> Result<Book> {
-        match published.and_then(|()| self.db.finish_import(intent)) {
-            Ok(book) => Ok(book),
-            Err(error) => {
-                self.db.interrupt_import(&intent.id, &error.to_string())?;
-                Err(error)
-            }
-        }
+        settle(&mut self.db, intent, published)
     }
 
     pub(super) fn complete_import(&mut self, intent: &ImportIntent) -> Result<Book> {
@@ -102,9 +97,9 @@ impl Library {
     }
 
     pub(crate) fn prepare_retry(&self, id: &str) -> Result<ImportIntent> {
-        let intent = self.db.unfinished_import(id)?;
+        let intent = ImportRepository::unfinished(&self.db, id)?;
         if intent.title.is_none() || intent.stage_id.is_none() {
-            self.db.interrupt_import(id, "legacy intent: reimport source to retry")?;
+            ImportRepository::interrupt(&self.db, id, "legacy intent: reimport source to retry")?;
             return Err(Error::Invalid("legacy intent: reimport source to retry".into()));
         }
         Ok(intent)
@@ -136,5 +131,19 @@ impl Library {
     }
 }
 
+// Both synchronous and split-phase runtime imports use the same settlement.
+// A failed publication/commit must never grant permission to clean the stage.
+fn settle(repository: &mut impl ImportRepository, intent: &ImportIntent, published: Result<()>) -> Result<Book> {
+    match published.and_then(|()| repository.finish(intent)) {
+        Ok(book) => Ok(book),
+        Err(error) => {
+            repository.interrupt(&intent.id, &error.to_string())?;
+            Err(error)
+        }
+    }
+}
+
 #[cfg(test)]
 mod crash_tests;
+#[cfg(test)]
+mod port_tests;

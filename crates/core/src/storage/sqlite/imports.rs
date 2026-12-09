@@ -3,13 +3,7 @@ use crate::{Book, Error, Result, ImportStatus, RecoveryPage};
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
-pub(crate) struct ImportIntent {
-    pub id: String,
-    pub hash: String,
-    pub bytes: i64,
-    pub title: Option<String>,
-    pub stage_id: Option<String>,
-}
+use crate::application::ports::{ImportIntent, ImportRepository};
 
 impl Db {
     pub(crate) fn begin_import(&self, intent: &ImportIntent) -> Result<()> {
@@ -93,3 +87,10 @@ impl Db {
 
 #[cfg(test)]
 mod resource_tests;
+
+impl ImportRepository for Db {
+    fn record(&self,intent:&ImportIntent)->Result<()>{self.begin_import(intent)}
+    fn finish(&mut self,intent:&ImportIntent)->Result<Book>{self.finish_import(intent)}
+    fn interrupt(&self,id:&str,reason:&str)->Result<()>{self.interrupt_import(id,reason)}
+    fn unfinished(&self,id:&str)->Result<ImportIntent>{self.unfinished_import(id)}
+}

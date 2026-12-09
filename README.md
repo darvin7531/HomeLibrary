@@ -85,3 +85,7 @@ Migration 005 adds work(title,id) and edition(work_id,id) indexes. Page SQL uses
 ### Checkpoint storage boundaries
 
 The checkpoint use case now depends on application-owned CheckpointRepository and VerifiedTextSource contracts rather than concrete SQLite/CAS operations. The existing Library composes the adapters; other use cases still use concrete storage. No schema/API/dependency change. Tests cover a fake repository refusing writes, real SQLite transaction rejection and retry, process kill after a runtime-acknowledged checkpoint, and a test-only uncommitted SQLite update killed before commit. These are not physical power-loss or filesystem exhaustion tests.
+
+### Import and snapshot storage boundaries
+
+ImportIntent and staged receipts now belong to application ports. ImportBlobStore isolates stage/publish/cleanup, ImportRepository owns intent persistence and atomic catalogue completion, SnapshotSource isolates standalone DB capture. Snapshot inspection reads catalog and unfinished job count through one SQLite adapter connection. Existing storage and public API semantics unchanged. Tests inject catalogue transaction failure after publication, check stage retention and recovery without original, and reject partial snapshot capture. No physical ENOSPC or power-loss claim. The backup report counts unfinished jobs, not proof that missing source bytes can be recovered; E0 snapshots preserve available staging bytes.

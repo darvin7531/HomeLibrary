@@ -4,6 +4,11 @@ use rusqlite::{Connection, OpenFlags, params};
 use std::path::Path;
 use uuid::Uuid;
 
+pub(crate) struct SnapshotContents {
+    pub books: Vec<Book>,
+    pub unfinished_imports: usize,
+}
+
 impl Db {
     pub(crate) fn snapshot_size_estimate(&self) -> Result<u64> {
         let pages: i64 = self.conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
@@ -21,7 +26,7 @@ impl Db {
         Ok(())
     }
 
-    pub(crate) fn inspect_snapshot(path: &Path) -> Result<Vec<Book>> {
+    pub(crate) fn inspect_snapshot(path: &Path) -> Result<SnapshotContents> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         // Snapshots are standalone, not a copied live WAL database.
         let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
@@ -44,7 +49,17 @@ impl Db {
         }
         let db = Self { conn };
         db.identity()?;
-        db.list()
+        let mut unfinished: i64 = db.conn.query_row("SELECT count(*) FROM import_job WHERE state!='completed'", [], |r|r.get(0))?;
+        if version >= 3 {
+            let waiting: i64 = db.conn.query_row(
+                "SELECT count(*) FROM durable_job j WHERE cancelled=0 AND NOT EXISTS (SELECT 1 FROM import_job i WHERE i.id=j.id)",
+                [],|r|r.get(0))?;
+            unfinished = unfinished.checked_add(waiting).ok_or_else(|| Error::Integrity("job count overflow".into()))?;
+        }
+        Ok(SnapshotContents {
+            books: db.list()?,
+            unfinished_imports: usize::try_from(unfinished).map_err(|_| Error::Integrity("invalid job count".into()))?,
+        })
     }
 
     pub(crate) fn reset_snapshot_identity(path: &Path) -> Result<()> {
@@ -70,4 +85,9 @@ impl Db {
         std::fs::File::open(path)?.sync_all()?;
         Ok(())
     }
+}
+
+impl crate::application::ports::SnapshotSource for Db {
+    fn size_estimate(&self)->Result<u64>{self.snapshot_size_estimate()}
+    fn capture_database(&self,destination:&Path)->Result<()>{self.snapshot_database(destination)}
 }

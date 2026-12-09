@@ -41,7 +41,7 @@ impl crate::application::ports::CheckpointRepository for Db {
 #[cfg(test)]
 mod fault_tests {
     use super::*;
-    use crate::{DiskPolicy, storage::sqlite::ImportIntent};
+    use crate::{DiskPolicy, application::ports::ImportIntent};
     use tempfile::tempdir;
     use uuid::Uuid;
 

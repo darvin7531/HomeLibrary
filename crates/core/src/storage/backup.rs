@@ -1,6 +1,7 @@
 //! E0 standalone backup format. Trusted local paths, one exclusive root owner.
 //! Hash manifest is integrity evidence, not authentication.
 use crate::{BackupReport, DiskPolicy, Error, Result, storage::{budget::add_size, sqlite::Db}};
+use crate::application::ports::SnapshotSource;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs::{self, File, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}};
 
@@ -82,8 +83,8 @@ fn validate_contents(root: &Path, entries: &Inventory) -> Result<BackupReport> {
             return Err(Error::Integrity("unexpected snapshot entry".into()));
         }
     }
-    let books = Db::inspect_snapshot(&root.join("library.db"))?;
-    for book in &books {
+    let snapshot = Db::inspect_snapshot(&root.join("library.db"))?;
+    for book in &snapshot.books {
         if book.hash.len() != 64 || !book.hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
             return Err(Error::Integrity("invalid catalog hash".into()));
         }
@@ -97,19 +98,10 @@ fn validate_contents(root: &Path, entries: &Inventory) -> Result<BackupReport> {
         }
         fs::read_to_string(root.join("objects").join(&book.hash))?;
     }
-    let conn = rusqlite::Connection::open_with_flags(root.join("library.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut unfinished: i64 = conn.query_row("SELECT count(*) FROM import_job WHERE state!='completed'", [], |r| r.get(0))?;
-    let version: i64 = conn.pragma_query_value(None,"user_version",|r|r.get(0))?;
-    if version >= 3 {
-        let waiting: i64 = conn.query_row(
-            "SELECT count(*) FROM durable_job j WHERE cancelled=0 AND NOT EXISTS (SELECT 1 FROM import_job i WHERE i.id=j.id)",
-            [],|r|r.get(0))?;
-        unfinished = unfinished.checked_add(waiting).ok_or_else(|| Error::Integrity("job count overflow".into()))?;
-    }
     Ok(BackupReport {
-        books: books.len(), files: entries.len(),
+        books: snapshot.books.len(), files: entries.len(),
         bytes: entries.values().try_fold(0u64, |sum, (size, _)| sum.checked_add(*size)).ok_or_else(|| Error::Integrity("backup size overflow".into()))?,
-        unfinished_imports: usize::try_from(unfinished).map_err(|_| Error::Integrity("invalid job count".into()))?,
+        unfinished_imports: snapshot.unfinished_imports,
     })
 }
 
@@ -191,7 +183,7 @@ fn copy_file(source: &Path, target: &Path, expected: u64, volume: &Path, policy:
     Ok(())
 }
 
-pub(crate) fn create(db: &Db, source: &Path, target: &Path, policy: DiskPolicy) -> Result<BackupReport> {
+pub(crate) fn create(db: &impl SnapshotSource, source: &Path, target: &Path, policy: DiskPolicy) -> Result<BackupReport> {
     prepare(db, source, target, policy)?.finish()
 }
 
@@ -204,7 +196,7 @@ pub(crate) struct PreparedBackup {
     policy: DiskPolicy,
 }
 
-pub(crate) fn prepare(db: &Db, source: &Path, target: &Path, policy: DiskPolicy) -> Result<PreparedBackup> {
+pub(crate) fn prepare(db: &impl SnapshotSource, source: &Path, target: &Path, policy: DiskPolicy) -> Result<PreparedBackup> {
     let target = new_root(target, source)?;
     capture(db, source, &target, policy)?;
     Ok(PreparedBackup { source: source.to_path_buf(), target, policy })
@@ -218,7 +210,7 @@ impl PreparedBackup {
 
 // The only allowed nested destination is an application-owned migration
 // snapshot directory. It is not part of the CAS/staging inventory.
-pub(crate) fn before_migration(db: &Db, source: &Path, from: i64, to: i64, policy: DiskPolicy) -> Result<()> {
+pub(crate) fn before_migration(db: &impl SnapshotSource, source: &Path, from: i64, to: i64, policy: DiskPolicy) -> Result<()> {
     let source = source.canonicalize()?;
     let parent = source.join(".migration-backups");
     match fs::create_dir(&parent) {
@@ -236,12 +228,12 @@ pub(crate) fn before_migration(db: &Db, source: &Path, from: i64, to: i64, polic
     Ok(())
 }
 
-fn create_at(db: &Db, source: &Path, target: &Path, policy: DiskPolicy) -> Result<BackupReport> {
+fn create_at(db: &impl SnapshotSource, source: &Path, target: &Path, policy: DiskPolicy) -> Result<BackupReport> {
     capture(db, source, target, policy)?;
     finish_at(source, target, policy)
 }
 
-fn capture(db: &Db, source: &Path, target: &Path, policy: DiskPolicy) -> Result<()> {
+fn capture(db: &impl SnapshotSource, source: &Path, target: &Path, policy: DiskPolicy) -> Result<()> {
     // Permanent directory type marker: failed backups cannot be opened as
     // normal libraries, even if they already contain a valid database.
     let mut marker = OpenOptions::new().write(true).create_new(true).open(target.join(BACKUP_MARKER))?;
@@ -250,10 +242,10 @@ fn capture(db: &Db, source: &Path, target: &Path, policy: DiskPolicy) -> Result<
     super::sync_dir(target)?;
     // page_count includes freelist; a conservative estimate, not a bound
     // on all SQLite temporary storage.
-    let estimate = add_size(db.snapshot_size_estimate()?, CopyPlan::collect(source, false)?.bytes)?;
+    let estimate = add_size(db.size_estimate()?, CopyPlan::collect(source, false)?.bytes)?;
     policy.check_limit(estimate)?;
     policy.check_space(target, estimate)?;
-    db.snapshot_database(&target.join("library.db"))?;
+    db.capture_database(&target.join("library.db"))?;
     super::sync_dir(target)
 }
 
@@ -318,4 +310,34 @@ pub(crate) fn restore(source: &Path, target: &Path, policy: DiskPolicy) -> Resul
     fs::remove_file(marker)?;
     super::sync_dir(&target)?;
     Ok(report)
+}
+
+#[cfg(test)]
+mod capture_fault_tests {
+    use super::*;
+    struct FailingCapture;
+    impl SnapshotSource for FailingCapture {
+        fn size_estimate(&self)->Result<u64>{Ok(4096)}
+        fn capture_database(&self,destination:&Path)->Result<()>{
+            fs::write(destination,b"partial database")?;
+            Err(Error::Io(std::io::Error::other("injected capture failure")))
+        }
+    }
+
+    #[test]
+    fn failed_capture_is_not_a_completed_snapshot(){
+        let dir=tempfile::tempdir().unwrap();
+        let source=dir.path().join("live");
+        let target=dir.path().join("snapshot");
+        let lib=crate::Library::open(&source).unwrap();
+        let policy=DiskPolicy{min_free_bytes:0,max_payload_bytes:None};
+        assert!(create(&FailingCapture,&source,&target,policy).is_err());
+        assert!(target.join(BACKUP_MARKER).exists());
+        assert!(target.join("library.db").exists());
+        assert!(!target.join(MANIFEST).exists());
+        assert!(!target.join("objects").exists());
+        assert!(verify(&target).is_err());
+        assert!(crate::Library::open(&target).is_err());
+        assert!(lib.list().unwrap().is_empty());
+    }
 }
