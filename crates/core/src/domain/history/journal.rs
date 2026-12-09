@@ -41,6 +41,7 @@ impl LocalHistoryCommand {
     pub(crate) fn intended(&self,scope:Scope)->crate::Result<super::Event>{
         use super::{Event, MAX_CHOICE_REFERENCES, RESUME_POLICY};
         match self {
+            Self::Record(Event::SharedResumeChosen{..})=>Err(crate::Error::Invalid("shared choice requires future guarded authoring command".into())),
             Self::Record(Event::ResumeChosen{..})=>Err(crate::Error::Invalid("use Choose for local resume choice".into())),
             Self::Record(event)=>Ok(event.clone()),
             Self::Choose{expected,selected}=>{
