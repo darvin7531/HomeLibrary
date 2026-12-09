@@ -43,7 +43,8 @@ fn valid_key(id:OpId)->bool {
     !id.origin.is_nil() && (1..=MAX_INTEGER).contains(&id.seq)
 }
 
-fn validate(scope:Scope,op:&Operation)->Result<(),ReplayError>{
+pub(super) fn validate(scope:Scope,op:&Operation)->Result<(),ReplayError>{
+    if scope.library.is_nil()||scope.epoch.is_nil(){return Err(ReplayError::InvalidScope);}
     let id=op.id;
     let invalid=|reason|ReplayError::Invalid{id,reason};
     if op.scope!=scope{return Err(ReplayError::ForeignScope(id));}
