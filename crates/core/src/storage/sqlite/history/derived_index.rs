@@ -19,8 +19,10 @@ fn regular(path:&Path)->Result<()>{
     Ok(())
 }
 fn check_size(conn:&Connection)->Result<u64>{
-    let pages:u64=conn.pragma_query_value(None,"page_count",|r|r.get(0))?;
-    let size:u64=conn.pragma_query_value(None,"page_size",|r|r.get(0))?;
+    let pages:i64=conn.pragma_query_value(None,"page_count",|r|r.get(0))?;
+    let size:i64=conn.pragma_query_value(None,"page_size",|r|r.get(0))?;
+    let pages=u64::try_from(pages).map_err(|_|invalid("negative page count"))?;
+    let size=u64::try_from(size).map_err(|_|invalid("negative page size"))?;
     let bytes=pages.checked_mul(size).ok_or_else(||invalid("size overflow"))?;
     if size!=PAGE_SIZE||bytes>MAX_INDEX_BYTES{return Err(invalid("size limit"));}
     Ok(bytes)
