@@ -4,6 +4,12 @@ use std::path::Path;
 use crate::history::{TextSpace,Scope,JournalScope,JournalReceipt,Replay,LocalHistoryCommand,Operation,DraftWrite,ProgressDraft,FreezeDraft,ProducerClaim,ProducerLease,check_batch};
 
 impl RuntimeHandle {
+    pub fn replay_archive_checkpoint(&self,plan:crate::mixed_journal::ArchiveCheckpointPlan)
+        ->Result<Ticket<crate::mixed_journal::ArchiveCheckpointReplay>>{
+        plan.frontier()?;
+        self.submit(Lane::Bulk,move |lib|lib.replay_archive_checkpoint(plan))
+    }
+
     pub fn publish_archive_segment(&self,range:crate::mixed_journal::ArchiveRange)
         ->Result<Ticket<crate::mixed_journal::ArchiveSegmentManifest>>{
         range.record_count().map_err(|e|crate::Error::Invalid(e.to_string()))?;
