@@ -319,7 +319,7 @@ fn revision_audit(root:&Path,mode:&str)->Result{
         let record=bytes(op)?;encoded+=record.len();push(lib,scope,&mut batch,record)
     };
     let (records,accepted,pending,run_key)=match mode{
-        "revision-values"=>{
+        "revision-values"|"revision-values-build"|"revision-values-session"=>{
             // Exactly 16 MiB metadata and 4096 facts; 1024 independent
             // histories. One origin's contiguous prefix stays admissible.
             for i in 0..1024u64{
@@ -373,6 +373,32 @@ fn revision_audit(root:&Path,mode:&str)->Result{
     println!("AUDIT_REVISION fixture={mode} records={records} encoded_bytes={encoded} accepted={accepted} pending={pending}");
     drop(lib);rss("revision_after_ingest");
     let lib=Library::open(&live)?;
+    // Isolate peak measurement before running any overlapping parity or
+    // extra reference. Separate processes use identical density fixtures.
+    // The session-only comparison excludes publication I/O; it is not an
+    // old-vs-new end-to-end wall-clock benchmark.
+    if mode=="revision-values-build" || mode=="revision-values-session"{
+        rss("revision_isolated_before");
+        let t=Instant::now();
+        if mode=="revision-values-build"{
+            let size=lib.rebuild_projection_revision(scope)?;
+            metric("revision_isolated_durable_build",t);
+            assert_eq!(size,98529);
+            rss("revision_isolated_after");
+            assert_eq!(fs::metadata(&path)?.len(),size);
+            let verified=lib.verify_projection_revision(scope)?;
+            assert_eq!(verified.state().accepted().len(),4096);
+            assert!(verified.state().is_complete());
+        }else{
+            let shadow=lib.begin_shadow_replay(scope)?;
+            let revision=shadow.projection_revision()?;
+            metric("revision_isolated_session_encode",t);
+            assert_eq!(revision.len(),98529);
+            rss("revision_isolated_after");
+            assert_eq!(shadow.state().accepted().len(),4096);
+        }
+        return Ok(());
+    }
     let t=Instant::now();let reference=lib.mixed_replay(scope)?;metric("revision_reference_replay",t);
     assert_eq!(reference.accepted().len(),accepted);assert_eq!(reference.pending().len(),pending);
     assert_eq!(reference.is_complete(),pending==0);
@@ -429,7 +455,7 @@ fn main()->Result{
     println!("AUDIT_ENV mode={mode} os={} arch={} sqlite={}",std::env::consts::OS,std::env::consts::ARCH,rusqlite::version());
     match mode.as_str(){"dense"=>dense(dir.path())?,"prefix"=>prefix(dir.path())?,"graph"=>graph(dir.path())?,
         "aggregate"=>aggregate(dir.path())?,"shadow"=>shadow(dir.path())?,"shadow-batch"=>shadow_batch(dir.path())?,
-        "revision-values"|"revision-graph"|"revision-long"=>revision_audit(dir.path(),&mode)?,
-        _=>panic!("expected dense, prefix, graph, aggregate, shadow, shadow-batch or revision-values/graph/long")}
+        "revision-values"|"revision-graph"|"revision-long"|"revision-values-build"|"revision-values-session"=>revision_audit(dir.path(),&mode)?,
+        _=>panic!("expected dense, prefix, graph, aggregate, shadow, shadow-batch or revision-values/graph/long/values-build/values-session")}
     println!("AUDIT_RESULT {mode} ok");Ok(())
 }
