@@ -553,3 +553,119 @@ fn shared_choice_preflight_refuses_oversized_context_without_truncating_heads(){
     assert_eq!(context.candidates.len(),MAX_CHOICE_REFERENCES+1);
     assert_eq!(view.prepare_shared_choice(&context,key(1001,1)),Err(SharedChoiceError::Capacity));
 }
+
+
+fn shared_event(id:OpId,intent:&SharedChoiceIntent)->MixedOperation{
+    Operation{scope:scope(),id,schema:OP_SCHEMA,delivery:BTreeMap::new(),event:intent.event()}.into()
+}
+
+#[test]
+fn shared_choices_converge_and_late_heads_invalidate_applicability_not_history(){
+    let text=b"abcdefgh";
+    let a=key(10,2);let b=key(20,1);let p=key(10,3);let q=key(20,2);
+    let mut facts=vec![create(key(10,1),work(50)),
+        exact_run(a,100,200,RunKind::Initial,text).into(),pos(p,a,2,None).into(),
+        exact_run(b,101,200,RunKind::Initial,text).into(),pos(q,b,4,None).into()];
+    let initial=mix(&facts).verified_initial(a,text).unwrap();
+    let context=initial.choice_context();
+    let left=initial.prepare_shared_choice(&context,p).unwrap();
+    let right=initial.prepare_shared_choice(&context,q).unwrap();
+    let l=key(30,1);let r=key(40,1);let agree=key(50,1);let resolve=key(60,1);
+    facts.push(shared_event(l,&left));
+    let state=mix(&facts);
+    assert_eq!(state.verified_initial(b,text).unwrap().recommendation,
+        Recommendation::Auto{candidate:p,byte_offset:2,reason:ResumeReason::ExplicitChoice});
+    // Exact-run views never treat shared selection as position supersession.
+    assert_eq!(state.history(b).unwrap().recommendation,
+        Recommendation::Auto{candidate:q,byte_offset:4,reason:ResumeReason::SingleActive});
+    facts.push(shared_event(agree,&left));
+    let state=mix(&facts);let view=state.verified_initial(a,text).unwrap();
+    assert_eq!(view.shared_choices,BTreeSet::from([l,agree]));
+    assert_eq!(view.recommendation,Recommendation::Auto{candidate:p,byte_offset:2,reason:ResumeReason::ExplicitChoice});
+    facts.push(shared_event(r,&right));
+    let state=mix(&facts);let conflict=state.verified_initial(a,text).unwrap();
+    assert_eq!(conflict.shared_choices,BTreeSet::from([l,r,agree]));
+    assert!(matches!(conflict.recommendation,Recommendation::Ambiguous{..}));
+    let intent=conflict.prepare_shared_choice(&conflict.choice_context(),q).unwrap();
+    facts.push(shared_event(resolve,&intent));
+    let state=mix(&facts);let resolved=state.verified_initial(a,text).unwrap();
+    assert_eq!(resolved.shared_choices,BTreeSet::from([resolve]));
+    assert_eq!(resolved.recommendation,Recommendation::Auto{candidate:q,byte_offset:4,reason:ResumeReason::ExplicitChoice});
+    assert_eq!(resolved.candidate_runs,initial.candidate_runs);
+    assert_eq!(resolved.coverage,initial.coverage);
+    let mut reversed=facts.clone();reversed.reverse();reversed.push(facts[0].clone());
+    assert_eq!(mix(&reversed),state);
+    assert_eq!(mix(&reversed).verified_initial(b,text).unwrap(),resolved);
+    let mut shadow=ShadowReplay::bootstrap(scope(),facts[..5].to_vec()).unwrap();
+    shadow.refresh(facts.clone()).unwrap();
+    assert_eq!(shadow.state(),&state);
+    // A concurrent decision not observed by resolution reopens conflict.
+    let unseen=key(70,1);
+    facts.push(shared_event(unseen,&left));
+    let state=mix(&facts);let view=state.verified_initial(a,text).unwrap();
+    assert_eq!(view.shared_choices,BTreeSet::from([resolve,unseen]));
+    assert!(matches!(view.recommendation,Recommendation::Ambiguous{..}));
+    facts.push(pos(key(20,3),b,6,Some(q)).into());
+    let state=mix(&facts);let view=state.verified_initial(a,text).unwrap();
+    assert!(state.is_complete()&&state.accepted().contains_key(&resolve));
+    assert!(view.shared_choices.is_empty());
+    assert!(!view.candidate_runs.contains_key(&q));
+    assert!(matches!(view.recommendation,Recommendation::Ambiguous{..}));
+}
+
+#[test]
+fn shared_choice_rejects_mismatched_history_and_waits_for_missing_references(){
+    let text=b"abcdefgh";let a=key(10,1);let p=key(10,2);
+    let b=key(20,1);let q=key(20,2);let d=key(30,1);
+    let facts=vec![exact_run(a,100,200,RunKind::Initial,text).into(),
+        pos(p,a,2,None).into(),exact_run(b,101,200,RunKind::Initial,text).into(),pos(q,b,4,None).into()];
+    let initial=mix(&facts).verified_initial(a,text).unwrap();
+    let intent=initial.prepare_shared_choice(&initial.choice_context(),p).unwrap();
+    let choice=shared_event(d,&intent);
+    let mut partial=facts[..3].to_vec();partial.push(choice.clone());
+    let state=mix(&partial);
+    assert_eq!(state.pending()[&d],BTreeSet::from([q]));
+    partial.push(facts[3].clone());
+    assert!(mix(&partial).accepted().contains_key(&d));
+
+    let mut foreign=facts.clone();
+    foreign[2]=exact_run(b,101,999,RunKind::Initial,text).into();
+    foreign.push(choice.clone());
+    assert_eq!(mix(&foreign).rejected()[&d],MixedRejection::History(Rejection::InvalidChoice));
+    let mut wrong=intent.clone();wrong.context.runs.remove(&b);
+    let mut bad=facts.clone();bad.push(shared_event(d,&wrong));
+    assert_eq!(mix(&bad).rejected()[&d],MixedRejection::History(Rejection::InvalidChoice));
+    let mut wrong=intent.clone();wrong.context.shared_choices.insert(p);
+    let mut bad=facts.clone();bad.push(shared_event(d,&wrong));
+    assert_eq!(mix(&bad).rejected()[&d],MixedRejection::History(Rejection::InvalidChoice));
+    let mut wrong=intent.clone();wrong.context.local_choices.insert(p);
+    let mut bad=facts.clone();bad.push(shared_event(d,&wrong));
+    assert_eq!(mix(&bad).rejected()[&d],MixedRejection::History(Rejection::InvalidChoice));
+    let mut wrong=intent;wrong.context.candidates.insert(key(99,1));
+    let mut bad=facts;bad.push(create(key(99,1),work(50)));bad.push(shared_event(d,&wrong));
+    assert_eq!(mix(&bad).rejected()[&d],MixedRejection::CrossDomainReference);
+}
+
+#[test]
+fn shared_choice_codec_maximum_aggregate_and_legacy_tag_compatibility(){
+    let mut context=SharedChoiceContext{scope:scope(),policy:SHARED_CHOICE_POLICY,
+        runs:(1..=32).map(|i|key(100+i,1)).collect(),
+        candidates:(1..=32).map(|i|key(200+i,1)).collect(),
+        local_choices:(1..=32).map(|i|key(300+i,1)).collect(),
+        shared_choices:(1..=32).map(|i|key(400+i,1)).collect()};
+    let selected=key(201,1);
+    let op=|context:SharedChoiceContext|Operation{scope:scope(),id:key(999,1),schema:OP_SCHEMA,
+        delivery:(1..=32).map(|i|(u(500+i),1)).collect(),
+        event:SharedChoiceIntent{context,selected}.event()};
+    let valid=op(context.clone());let bytes=encode_operation(&valid).unwrap();
+    assert_eq!(bytes.len(),3934);
+    assert_eq!(&bytes[..4],b"HLJ1");assert_eq!(bytes[63+32*24],5);
+    assert_eq!(decode_operation(scope(),&bytes).unwrap(),valid);
+    assert_eq!(decode_mixed(scope(),&bytes).unwrap(),valid.into());
+    assert!(decode_operation(scope(),&bytes[..bytes.len()-1]).is_err());
+    let mut trailing=bytes;trailing.push(0);assert!(decode_operation(scope(),&trailing).is_err());
+    context.shared_choices.insert(key(499,1));
+    assert!(encode_operation(&op(context)).is_err());
+    let legacy=run(key(10,1));let encoded=encode_operation(&legacy).unwrap();
+    assert_eq!(encoded[63],1);assert_eq!(decode_operation(scope(),&encoded).unwrap(),legacy);
+}
