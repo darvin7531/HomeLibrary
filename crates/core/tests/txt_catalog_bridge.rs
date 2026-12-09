@@ -1,7 +1,7 @@
-use homelibrary_core::{Library,Runtime,RuntimeConfig,Book,catalog::*,history::*,mixed_journal::*};
+use homelibrary_core::{Library,Runtime,RuntimeConfig,Book,catalog::*,history::*};
 use rusqlite::Connection;
 use sha2::{Digest,Sha256};
-use std::{collections::{BTreeMap,BTreeSet},fs,path::Path};
+use std::{collections::BTreeMap,fs,path::Path};
 use tempfile::tempdir;
 use uuid::Uuid;
 const TEXT:&str="Hello, мир!";

@@ -110,7 +110,7 @@ fn upgrade_v7_preserves_journal_and_checkpoint(){
     let saved=lib.save_checkpoint(&book.edition_id,3,0).unwrap();
     let records=lib.history_records(w.scope).unwrap();drop(lib);
     let db=Connection::open(root.join("library.db")).unwrap();
-    db.execute_batch("BEGIN; DROP TABLE catalog_local_request; DROP TABLE history_producer; DROP TABLE history_freeze; DROP TABLE history_draft; DELETE FROM migration WHERE version>=8; PRAGMA user_version=7; COMMIT;").unwrap();drop(db);
+    db.execute_batch("BEGIN; DROP TABLE txt_catalog_link; DROP TABLE catalog_local_request; DROP TABLE history_producer; DROP TABLE history_freeze; DROP TABLE history_draft; DELETE FROM migration WHERE version>=8; PRAGMA user_version=7; COMMIT;").unwrap();drop(db);
     let lib=Library::open(&root).unwrap();
     assert_eq!(lib.history_records(w.scope).unwrap(),records);
     assert_eq!(lib.resume(&book.edition_id).unwrap(),saved);
