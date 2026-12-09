@@ -131,10 +131,12 @@ fn killed_process_preserves_old_or_new_complete_revision_and_source() {
         assert_eq!(&fs::read(&path).unwrap(), if before_rename { &old } else { &new });
         if before_rename {
             assert!(lib.verify_projection_revision(scope).is_err());
+            assert!(lib.check_projection_revision(scope).is_err());
             assert!(fs::read_dir(root).unwrap().any(|e| e.unwrap().file_name()
                 .to_string_lossy().starts_with(".projection-revision-build-")));
         } else {
             assert_eq!(lib.verify_projection_revision(scope).unwrap().state(), &lib.mixed_replay(scope).unwrap());
+            assert_eq!(lib.check_projection_revision(scope).unwrap(), new.len() as u64);
         }
         lib.rebuild_projection_revision(scope).unwrap();
         assert_eq!(fs::read(&path).unwrap(), new);
@@ -224,7 +226,40 @@ fn missing_revision_does_not_hide_corrupt_canonical_source() {
     let lib = Library::open(root).unwrap();
     assert!(!root.join(NAME).exists());
     assert!(matches!(lib.verify_projection_revision(scope), Err(Error::Integrity(message)) if message.contains("journal record digest mismatch")));
+    assert!(matches!(lib.check_projection_revision(scope), Err(Error::Integrity(message)) if message.contains("journal record digest mismatch")));
     assert!(lib.begin_shadow_replay(scope).is_err());
     assert!(lib.rebuild_projection_revision(scope).is_err());
     assert!(!root.join(NAME).exists());
+}
+
+#[test]
+fn shared_verification_fence_rejects_source_change_even_if_bytes_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let policy = DiskPolicy::default();
+    let mut lib = Library::open(root).unwrap();
+    let scope = lib.init_history().unwrap();
+    lib.mixed_store(scope, &[run(scope), pos(scope, 10)]).unwrap();
+    lib.rebuild_projection_revision(scope).unwrap();
+    let old = fs::read(root.join(NAME)).unwrap();
+    drop(lib);
+    let _owner = RootLock::acquire(root).unwrap();
+    let db = Db::open(&root.join("library.db"), true, policy).unwrap();
+    let external = Connection::open(root.join("library.db")).unwrap();
+
+    // Change the real source after its reference result is computed. The
+    // file still matches that old snapshot exactly, but the fence must fail.
+    let result = db.check_revision_with(scope, root, |source| {
+        let revision = ShadowReplay::build_projection_revision(scope, source)
+            .map_err(|e| invalid(&e.to_string()))?;
+        assert_eq!(revision, old);
+        replace_position(&external, scope, 20);
+        Ok((revision.len() as u64, revision))
+    });
+    assert!(matches!(result, Err(Error::Integrity(message)) if message.contains("source changed during verification")));
+    assert_eq!(fs::read(root.join(NAME)).unwrap(), old);
+    assert!(db.check_projection_revision(scope, root).is_err());
+    assert!(db.verify_projection_revision(scope, root).is_err());
+    let size = db.rebuild_projection_revision(scope, root, policy).unwrap();
+    assert_eq!(db.check_projection_revision(scope, root).unwrap(), size);
 }

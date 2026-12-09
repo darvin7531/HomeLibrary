@@ -319,7 +319,7 @@ fn revision_audit(root:&Path,mode:&str)->Result{
         let record=bytes(op)?;encoded+=record.len();push(lib,scope,&mut batch,record)
     };
     let (records,accepted,pending,run_key)=match mode{
-        "revision-values"|"revision-values-build"|"revision-values-session"=>{
+        "revision-values"|"revision-values-build"|"revision-values-session"|"revision-values-check"|"revision-values-verify"=>{
             // Exactly 16 MiB metadata and 4096 facts; 1024 independent
             // histories. One origin's contiguous prefix stays admissible.
             for i in 0..1024u64{
@@ -373,6 +373,30 @@ fn revision_audit(root:&Path,mode:&str)->Result{
     println!("AUDIT_REVISION fixture={mode} records={records} encoded_bytes={encoded} accepted={accepted} pending={pending}");
     drop(lib);rss("revision_after_ingest");
     let lib=Library::open(&live)?;
+    // Both isolated verification modes start with the same one-shot
+    // build, then reopen. Report HWM inherited from build and the HWM
+    // after either check-only or retained-session verification.
+    if mode=="revision-values-check" || mode=="revision-values-verify"{
+        let size=lib.rebuild_projection_revision(scope)?;
+        assert_eq!(size,98529);
+        drop(lib);
+        let lib=Library::open(&live)?;
+        rss("revision_isolated_before_check");
+        let t=Instant::now();
+        if mode=="revision-values-check"{
+            assert_eq!(lib.check_projection_revision(scope)?,size);
+            metric("revision_isolated_check",t);
+            rss("revision_isolated_after_check");
+        }else{
+            let checked=lib.verify_projection_revision(scope)?;
+            metric("revision_isolated_verify",t);
+            rss("revision_isolated_after_check");
+            assert!(checked.state().is_complete());
+            assert_eq!(checked.state().accepted().len(),4096);
+        }
+        assert_eq!(fs::metadata(&path)?.len(),size);
+        return Ok(());
+    }
     // Isolate peak measurement before running any overlapping parity or
     // extra reference. Separate processes use identical density fixtures.
     // The session-only comparison excludes publication I/O; it is not an
@@ -430,13 +454,14 @@ fn revision_audit(root:&Path,mode:&str)->Result{
     if let Some(key)=run_key{assert_eq!(checked.history(key)?,*history.as_ref().unwrap());}
     assert_eq!(checked.state(),&lib.mixed_replay(scope)?);
     drop(checked);rss("revision_reopen_verify_and_parity");
-    let mut reads=Vec::new();let mut builds=Vec::new();
+    let mut reads=Vec::new();let mut builds=Vec::new();let mut checks=Vec::new();
     for _ in 0..5{
+        let t=Instant::now();assert_eq!(lib.check_projection_revision(scope)?,size);checks.push(t.elapsed());
         let t=Instant::now();let checked=lib.verify_projection_revision(scope)?;reads.push(t.elapsed());
         assert_eq!(checked.state().accepted().len(),accepted);drop(checked);
         let t=Instant::now();assert_eq!(lib.rebuild_projection_revision(scope)?,size);builds.push(t.elapsed());
     }
-    distribution("revision_warm_verify",reads);distribution("revision_warm_rebuild",builds);
+    distribution("revision_warm_check",checks);distribution("revision_warm_verify",reads);distribution("revision_warm_rebuild",builds);
     assert_eq!(Sha256::digest(fs::read(&path)?),checksum);
     assert!(!fs::read_dir(&live)?.any(|entry|entry.is_ok_and(|e|e.file_name().to_string_lossy().starts_with(".projection-revision-build-"))));
     if let Some(key)=run_key{
@@ -455,7 +480,7 @@ fn main()->Result{
     println!("AUDIT_ENV mode={mode} os={} arch={} sqlite={}",std::env::consts::OS,std::env::consts::ARCH,rusqlite::version());
     match mode.as_str(){"dense"=>dense(dir.path())?,"prefix"=>prefix(dir.path())?,"graph"=>graph(dir.path())?,
         "aggregate"=>aggregate(dir.path())?,"shadow"=>shadow(dir.path())?,"shadow-batch"=>shadow_batch(dir.path())?,
-        "revision-values"|"revision-graph"|"revision-long"|"revision-values-build"|"revision-values-session"=>revision_audit(dir.path(),&mode)?,
-        _=>panic!("expected dense, prefix, graph, aggregate, shadow, shadow-batch or revision-values/graph/long/values-build/values-session")}
+        "revision-values"|"revision-graph"|"revision-long"|"revision-values-build"|"revision-values-session"|"revision-values-check"|"revision-values-verify"=>revision_audit(dir.path(),&mode)?,
+        _=>panic!("expected dense, prefix, graph, aggregate, shadow, shadow-batch or revision-values/graph/long/values-build/values-session/values-check/values-verify")}
     println!("AUDIT_RESULT {mode} ok");Ok(())
 }

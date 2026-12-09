@@ -1,7 +1,7 @@
 //! One disposable projection revision per owned root. Atomic replacement of
 //! a bounded standalone file; no second SQLite database or cross-file commit.
 use super::Db;
-use crate::{DiskPolicy, Error, Result, history::Scope, mixed_journal::ShadowReplay};
+use crate::{DiskPolicy, Error, Result, history::Scope, mixed_journal::{MixedOperation, ShadowReplay}};
 use std::{
     fs::{self, File},
     io::{Read, Write},
@@ -122,20 +122,44 @@ impl Db {
         Ok(size)
     }
 
-    pub(crate) fn verify_projection_revision(
+    // One verification fence for both the integrity-only and retained
+    // session paths. The caller supplies only the reference build strategy,
+    // never a persisted revision or an already-observed source snapshot.
+    fn check_revision_with<T>(
         &self, scope: Scope, root: &Path,
-    ) -> Result<ShadowReplay> {
+        build: impl FnOnce(Vec<MixedOperation>) -> Result<(T, Vec<u8>)>,
+    ) -> Result<T> {
         let stamp = self.read_stamp()?;
         super::super::usage(&self.conn)?;
         // Validate source first, even if the derived file is absent. A
         // broken canonical journal is not a cache miss.
-        let shadow = self.begin_shadow_replay(scope)?;
-        let revision = expected(&shadow)?;
+        let (result, revision) = build(self.shadow_source(scope)?)?;
         equal_file(&root.join(NAME), &revision)?;
         if self.read_stamp()? != stamp {
             return Err(invalid("source changed during verification; retry"));
         }
-        Ok(shadow)
+        Ok(result)
+    }
+
+    pub(crate) fn check_projection_revision(
+        &self, scope: Scope, root: &Path,
+    ) -> Result<u64> {
+        self.check_revision_with(scope, root, |source| {
+            let revision = ShadowReplay::build_projection_revision(scope, source)
+                .map_err(|e| invalid(&e.to_string()))?;
+            Ok((revision.len() as u64, revision))
+        })
+    }
+
+    pub(crate) fn verify_projection_revision(
+        &self, scope: Scope, root: &Path,
+    ) -> Result<ShadowReplay> {
+        self.check_revision_with(scope, root, |source| {
+            let shadow = ShadowReplay::bootstrap(scope, source)
+                .map_err(|e| Error::Integrity(format!("shadow replay: {e}")))?;
+            let revision = expected(&shadow)?;
+            Ok((shadow, revision))
+        })
     }
 }
 
@@ -165,6 +189,54 @@ mod tests {
         }.into()).unwrap()
     }
 
+
+
+    #[test]
+    fn integrity_only_check_agrees_with_session_without_rewriting_revision() {
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join(NAME);
+        let mut lib = Library::open(root).unwrap();
+        let scope = lib.init_history().unwrap();
+        assert!(lib.check_projection_revision(scope).is_err());
+        assert!(!path.exists());
+
+        // Pending source is valid evidence, but not a complete projection.
+        lib.mixed_store(scope, &[pos(scope, 20)]).unwrap();
+        let size = lib.rebuild_projection_revision(scope).unwrap();
+        let pending = fs::read(&path).unwrap();
+        assert_eq!(lib.check_projection_revision(scope).unwrap(), size);
+        assert!(!lib.verify_projection_revision(scope).unwrap().state().is_complete());
+        assert_eq!(fs::read(&path).unwrap(), pending);
+
+        lib.mixed_store(scope, &[run(scope)]).unwrap();
+        assert!(lib.check_projection_revision(scope).is_err());
+        assert!(lib.verify_projection_revision(scope).is_err());
+        assert_eq!(fs::read(&path).unwrap(), pending);
+        let size = lib.rebuild_projection_revision(scope).unwrap();
+        let complete = fs::read(&path).unwrap();
+        assert_eq!(lib.check_projection_revision(scope).unwrap(), size);
+        assert!(lib.verify_projection_revision(scope).unwrap().state().is_complete());
+
+        // A self-consistent checksum does not authenticate false status.
+        let mut forged = complete.clone();
+        let body = forged.len() - 32;
+        forged[body - 1] ^= 1;
+        let checksum = Sha256::digest(&forged[..body]);
+        forged[body..].copy_from_slice(&checksum);
+        fs::write(&path, &forged).unwrap();
+        assert!(lib.check_projection_revision(scope).is_err());
+        assert!(lib.verify_projection_revision(scope).is_err());
+        assert_eq!(fs::read(&path).unwrap(), forged);
+        fs::write(&path, &complete).unwrap();
+        let original = lib.mixed_records(scope).unwrap();
+        drop(lib);
+        let lib = Library::open(root).unwrap();
+        assert_eq!(lib.check_projection_revision(scope).unwrap(), size);
+        assert_eq!(lib.mixed_records(scope).unwrap(), original);
+        assert_eq!(fs::read(&path).unwrap(), complete);
+    }
 
     #[test]
     fn exact_comparison_checks_chunk_boundaries_length_and_last_byte() {
@@ -275,9 +347,12 @@ mod tests {
         copy.rebuild_projection_revision(scope).unwrap();
         assert!(copy.verify_projection_revision(scope).is_ok());
         assert!(copy.verify_projection_revision(new_scope).is_err());
+        assert!(copy.check_projection_revision(new_scope).is_err());
         copy.rebuild_projection_revision(new_scope).unwrap();
         assert!(copy.verify_projection_revision(scope).is_err());
+        assert!(copy.check_projection_revision(scope).is_err());
         assert!(copy.verify_projection_revision(new_scope).is_ok());
+        assert!(copy.check_projection_revision(new_scope).is_ok());
     }
 
     #[test]
