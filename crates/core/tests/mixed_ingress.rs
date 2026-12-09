@@ -155,10 +155,26 @@ fn mixed_batch_limits_apply_before_queue_and_before_insert(){
 fn exact_record_capacity_allows_duplicates_and_rolls_back_overflow(){
     let dir=tempdir().unwrap();let mut lib=Library::open(dir.path()).unwrap();let scope=lib.init_history().unwrap();
     let count=MAX_JOURNAL_RECORDS-1;
-    let records=(1..=count).map(|seq|bytes(&create(scope,id(10,seq as u64),entity(1000+seq as u128),"x"))).collect::<Vec<_>>();
+    // Exercise the root record budget independently of the catalog fact
+    // budget. The mixed scope contains one creation and a contiguous
+    // history lineage, even in the expanded capacity profile.
+    let record=|seq:u64|{
+        match seq{
+            1=>bytes(&create(scope,id(10,1),entity(1001),"x")),
+            2=>encode_operation(&start(scope,id(10,2))).unwrap(),
+            _=>{
+                let mut op=pos(scope,id(10,seq),id(10,2),50);
+                if let Event::PositionRecorded{ref mut supersedes,..}=op.event{
+                    *supersedes=(seq>3).then(||id(10,seq-1));
+                }
+                encode_operation(&op).unwrap()
+            }
+        }
+    };
+    let records=(1..=count as u64).map(record).collect::<Vec<_>>();
     for batch in records.chunks(MAX_JOURNAL_BATCH){lib.mixed_store(scope,batch).unwrap();}
-    let a=bytes(&create(scope,id(10,count as u64+1),entity(9000),"a"));
-    let b=bytes(&create(scope,id(10,count as u64+2),entity(9001),"b"));
+    let a=record(count as u64+1);
+    let b=record(count as u64+2);
     assert!(lib.mixed_store(scope,&[a.clone(),b.clone()]).is_err());
     assert_eq!(lib.mixed_records(scope).unwrap().len(),count);
     assert_eq!(lib.mixed_store(scope,std::slice::from_ref(&a)).unwrap().inserted,1);
@@ -195,4 +211,29 @@ fn acknowledged_catalog_intent_survives_abrupt_process_kill(){
     let first=lib.catalog_append(scope,u(1),&local()).unwrap();
     assert_eq!(records[0],bytes(&MixedOperation::Catalog(first)));
     assert_eq!(lib.catalog_append(scope,u(2),&LocalCatalogCommand::Create{entity:entity(61),parent:None,fields:seed("next")}).unwrap().fact.id.seq,2);
+}
+
+#[test]
+fn catalog_fact_limit_is_independent_of_root_record_limit(){
+    let dir=tempdir().unwrap();let mut lib=Library::open(dir.path()).unwrap();let scope=lib.init_history().unwrap();
+    let count=MAX_CATALOG_FACTS-1;
+    let record=|seq:u64|bytes(&create(scope,id(10,seq),entity(1000+seq as u128),"x"));
+    let records=(1..=count as u64).map(record).collect::<Vec<_>>();
+    for batch in records.chunks(MAX_JOURNAL_BATCH){lib.mixed_store(scope,batch).unwrap();}
+    let a=record(count as u64+1);let b=record(count as u64+2);
+    assert!(lib.mixed_store(scope,&[a.clone(),b.clone()]).is_err());
+    assert_eq!(lib.mixed_records(scope).unwrap(),records);
+    assert_eq!(lib.mixed_store(scope,std::slice::from_ref(&a)).unwrap().inserted,1);
+    assert_eq!(lib.mixed_store(scope,&[a]).unwrap().duplicates,1);
+    assert!(lib.mixed_store(scope,&[b]).is_err());
+    let state=lib.mixed_replay(scope).unwrap();
+    assert!(state.is_complete());assert_eq!(state.accepted().len(),MAX_CATALOG_FACTS);
+    assert_eq!(state.catalog().unwrap().entities.len(),MAX_CATALOG_FACTS);
+    #[cfg(feature="long-lived-journal")]
+    {
+        let run=start(scope,id(10,MAX_CATALOG_FACTS as u64+1));
+        assert_eq!(lib.mixed_store(scope,&[encode_operation(&run).unwrap()]).unwrap().inserted,1);
+        assert!(lib.mixed_replay(scope).unwrap().is_complete());
+        assert_eq!(lib.retention_inventory().unwrap().records.used,MAX_CATALOG_FACTS+1);
+    }
 }
