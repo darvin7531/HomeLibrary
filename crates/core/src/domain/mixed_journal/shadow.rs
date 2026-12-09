@@ -117,15 +117,21 @@ fn closure(mut roots:BTreeSet<OpId>,reverse:&Graph)->BTreeSet<OpId>{
     roots
 }
 
-fn digest(scope:Scope,facts:&Facts)->Result<[u8;32]>{
+fn digest_and_size(scope:Scope,facts:&Facts)->Result<([u8;32],usize)>{
     let mut h=Sha256::new();h.update(b"HomeLibrary/derived-index/v1");
     h.update(scope.library.as_bytes());h.update(scope.epoch.as_bytes());
+    let mut encoded_bytes=0usize;
     for (id,op) in facts{
         let bytes=encode_mixed(op).map_err(|_|ShadowReplayError::IndexMismatch)?;
+        encoded_bytes=encoded_bytes.checked_add(bytes.len())
+            .ok_or(ShadowReplayError::Parity("projection revision source size overflow"))?;
         h.update(id.origin.as_bytes());h.update(id.seq.to_be_bytes());
         h.update((bytes.len() as u32).to_be_bytes());h.update(Sha256::digest(&bytes));
     }
-    Ok(h.finalize().into())
+    Ok((h.finalize().into(),encoded_bytes))
+}
+fn digest(scope:Scope,facts:&Facts)->Result<[u8;32]>{
+    digest_and_size(scope,facts).map(|(digest,_)|digest)
 }
 
 impl ShadowReplay{
