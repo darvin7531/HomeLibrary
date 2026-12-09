@@ -5,6 +5,7 @@ mod replay;
 mod projection;
 mod choice;
 mod equivalence;
+mod shared;
 
 pub use model::*;
 pub use replay::{Replay, ReplayError, Rejection, replay};
@@ -13,3 +14,5 @@ pub use projection::{HistoryError, HistoryView, Candidate, Recommendation, Resum
 
 pub use choice::{ChoiceContext, ChoiceError, prepare_choice};
 pub use equivalence::{RunRelation, compare_runs};
+
+pub use shared::{SharedHistory, SharedHistoryError, MAX_SHARED_RUNS, MAX_VERIFIED_TEXT_BYTES, project_verified_initial};

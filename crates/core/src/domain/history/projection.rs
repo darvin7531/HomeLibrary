@@ -52,7 +52,7 @@ pub struct HistoryView {
     pub recommendation: Recommendation,
 }
 
-fn normalize(mut spans:Vec<Interval>)->Vec<Interval>{
+pub(super) fn normalize(mut spans:Vec<Interval>)->Vec<Interval>{
     spans.sort_unstable();
     let mut result:Vec<Interval>=Vec::new();
     for span in spans {
@@ -93,7 +93,7 @@ fn candidate(id:OpId,accepted:&BTreeMap<OpId,Operation>)->Candidate{
         continuous_from:tail,conflicting_lineage:conflicting}
 }
 
-fn choose(candidates:&[Candidate],incomplete:bool)->Recommendation{
+pub(super) fn choose(candidates:&[Candidate],incomplete:bool)->Recommendation{
     if incomplete{return Recommendation::Incomplete;}
     let active:Vec<_>=candidates.iter().filter(|c|c.kind==PositionKind::Active).collect();
     let considered:Vec<_>=if active.is_empty(){
