@@ -191,7 +191,7 @@ pub(super) fn run(library: &mut Library, scheduler: &Scheduler, before: impl FnM
 }
 
 use crate::{history::{Scope,TextSpace,RunKind,Operation,OpId},
-    mixed_journal::{TxtCatalogLink,CatalogReadingState}};
+    mixed_journal::{TxtCatalogLink,CatalogReadingState,CatalogSharedReadingState}};
 use uuid::Uuid;
 
 // One bounded file phase shared with ordinary reads. No SQLite capability
@@ -201,21 +201,24 @@ pub(super) enum TxtRequest{
     Publish{scope:Scope,space:TextSpace,work_request:Uuid,edition_request:Uuid,reply:Reply<TxtCatalogLink>},
     Start{scope:Scope,request:Uuid,space:TextSpace,run:Uuid,kind:RunKind,reply:Reply<Operation>},
     Resume{scope:Scope,edition:Uuid,run_start:OpId,reply:Reply<CatalogReadingState>},
+    SharedResume{scope:Scope,edition:Uuid,anchor:OpId,reply:Reply<CatalogSharedReadingState>},
 }
 impl TxtRequest{
     fn start(&self){match self{
         Self::Read{reply,..}=>reply.start(),Self::Publish{reply,..}=>reply.start(),
         Self::Start{reply,..}=>reply.start(),Self::Resume{reply,..}=>reply.start(),
+        Self::SharedResume{reply,..}=>reply.start(),
     }}
     fn fail(self,error:crate::Error){match self{
         Self::Read{reply,..}=>reply.finish(Err(error)),Self::Publish{reply,..}=>reply.finish(Err(error)),
         Self::Start{reply,..}=>reply.finish(Err(error)),Self::Resume{reply,..}=>reply.finish(Err(error)),
+        Self::SharedResume{reply,..}=>reply.finish(Err(error)),
     }}
     fn prepare(&self,lib:&Library)->Result<(Book,Option<PreparedCatalogRead>)>{
         let prepared=match self{
             Self::Publish{space,..}=>return Ok((lib.prepare_txt_publication(space)?,None)),
             Self::Start{scope,space,..}=>lib.prepare_catalog_start(*scope,space)?,
-            Self::Read{scope,edition,..}=>lib.prepare_catalog_read(*scope,*edition,None)?,
+            Self::Read{scope,edition,..}|Self::SharedResume{scope,edition,..}=>lib.prepare_catalog_read(*scope,*edition,None)?,
             Self::Resume{scope,edition,run_start,..}=>lib.prepare_catalog_read(*scope,*edition,Some(*run_start))?,
         };
         Ok((prepared.book.clone(),Some(prepared)))
@@ -237,6 +240,8 @@ impl TxtRequest{
                 reply.finish(lib.finish_catalog_start(scope,request,&space,run,kind,prepared)),
             Self::Resume{scope,edition,run_start,reply}=>
                 reply.finish(lib.finish_catalog_state(scope,edition,run_start,prepared,&text)),
+            Self::SharedResume{scope,edition,anchor,reply}=>
+                reply.finish(lib.finish_catalog_shared_state(scope,edition,anchor,prepared,&text)),
             Self::Publish{..}=>unreachable!("publication handled"),
         }
     }
