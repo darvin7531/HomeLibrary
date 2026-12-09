@@ -16,8 +16,11 @@ pub struct OpId {
 }
 
 pub const OP_SCHEMA: u16 = 1;
-pub const MAX_REPLAY_INPUT: usize = 8192;
+#[cfg(not(feature = "long-lived-journal"))]
 pub const MAX_REPLAY_OPERATIONS: usize = 4096;
+#[cfg(feature = "long-lived-journal")]
+pub const MAX_REPLAY_OPERATIONS: usize = 32768;
+pub const MAX_REPLAY_INPUT: usize = 2 * MAX_REPLAY_OPERATIONS;
 pub const MAX_DELIVERY_ORIGINS: usize = 32;
 pub const MAX_INTEGER: u64 = i64::MAX as u64;
 pub const MAX_CHOICE_REFERENCES: usize = 64;
