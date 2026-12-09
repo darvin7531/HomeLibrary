@@ -109,3 +109,99 @@ fn runtime_shadow_index_is_explicit_and_disk_policy_is_enforced(){
     assert!(lib.rebuild_journal_index(scope).is_err());
     assert_eq!(lib.verify_journal_index(scope).unwrap(),report);
 }
+
+#[test]
+fn incremental_index_handles_late_dependency_and_competing_creation(){
+    let dir=tempdir().unwrap();let mut lib=Library::open(dir.path()).unwrap();let scope=lib.init_history().unwrap();
+    let a=id(20,1);let patch=id(20,2);let child=id(30,1);let run=id(40,1);
+    let late=id(10,1);let waiter=id(50,1);let independent=id(90,1);
+    lib.mixed_store(scope,&[
+        create(scope,a,work(1)),
+        cat(scope,patch,CatalogEvent::Patch{entity:work(1),generation:a,
+            fields:BTreeMap::from([(Field::Title,FieldPatch{value:Some(Value::Text("edited".into())),observed:BTreeSet::from([a])})])},BTreeMap::new()),
+        cat(scope,child,CatalogEvent::Create{entity:EntityId{kind:EntityKind::Edition,id:u(2)},parent:Some(a),fields:Fields::new()},BTreeMap::new()),
+        history(scope,run,Event::RunStarted{profile:u(60),run:u(61),kind:RunKind::Initial,
+            space:TextSpace{edition:u(2),resource_hash:[7;32],byte_len:100}},BTreeMap::from([(child.origin,1)])),
+        cat(scope,waiter,CatalogEvent::Delete{entity:work(3),generation:late},BTreeMap::new()),
+        create(scope,independent,work(4))
+    ]).unwrap();
+    let initial=lib.rebuild_journal_index(scope).unwrap();assert_eq!(initial.records,6);
+    let before=lib.mixed_replay(scope).unwrap();assert!(before.pending().contains_key(&waiter));
+    assert!(before.accepted().contains_key(&run));
+    lib.mixed_store(scope,&[create(scope,late,work(3))]).unwrap();
+    let next=lib.update_journal_index(scope).unwrap();assert_eq!(next.inserted,1);
+    assert_eq!(next.affected,BTreeSet::from([late,waiter]));
+    assert_eq!(next.report,lib.verify_journal_index(scope).unwrap());
+    assert!(lib.mixed_replay(scope).unwrap().is_complete());
+    let rival=id(5,1);
+    lib.mixed_store(scope,&[create(scope,rival,work(1))]).unwrap();
+    let next=lib.update_journal_index(scope).unwrap();assert_eq!(next.inserted,1);
+    assert_eq!(next.affected,BTreeSet::from([rival,a,patch,child,run]));
+    let reference=lib.mixed_replay(scope).unwrap();
+    assert_eq!(reference.collision_report().unwrap().blocked(),&next.affected);
+    assert!(reference.accepted().contains_key(&independent));
+    assert_eq!(next.report,lib.verify_journal_index(scope).unwrap());
+    let no_op=lib.update_journal_index(scope).unwrap();
+    assert_eq!(no_op.inserted,0);assert!(no_op.affected.is_empty());assert_eq!(no_op.report,next.report);
+    let rebuilt=lib.rebuild_journal_index(scope).unwrap();
+    // Different physical packing is allowed; canonical inventory is identical.
+    assert_eq!(rebuilt.source_digest,next.report.source_digest);
+    assert_eq!(rebuilt.required_edges,next.report.required_edges);
+    assert_eq!(rebuilt.records,next.report.records);
+    assert_eq!(lib.mixed_replay(scope).unwrap(),reference);
+}
+#[test]
+fn incremental_index_refuses_schema_changes_and_missing_old_rows(){
+    let dir=tempdir().unwrap();let mut lib=Library::open(dir.path()).unwrap();let scope=lib.init_history().unwrap();
+    lib.mixed_store(scope,&[create(scope,id(10,1),work(1))]).unwrap();
+    lib.rebuild_journal_index(scope).unwrap();
+    let db=Connection::open(dir.path().join(INDEX)).unwrap();
+    db.execute("DROP INDEX edge_reverse",[]).unwrap();drop(db);
+    assert!(lib.verify_journal_index(scope).is_err());assert!(lib.update_journal_index(scope).is_err());
+    lib.rebuild_journal_index(scope).unwrap();
+    let db=Connection::open(dir.path().join(INDEX)).unwrap();
+    db.execute("DELETE FROM fact",[]).unwrap();drop(db);
+    lib.mixed_store(scope,&[create(scope,id(10,2),work(2))]).unwrap();
+    assert!(lib.update_journal_index(scope).is_err());
+    // New inserts rolled back; the old manifest was not silently reset.
+    let db=Connection::open(dir.path().join(INDEX)).unwrap();
+    let n:i64=db.query_row("SELECT count(*) FROM fact",[],|r|r.get(0)).unwrap();
+    assert_eq!(n,0);
+    let n:i64=db.query_row("SELECT records FROM manifest",[],|r|r.get(0)).unwrap();assert_eq!(n,1);
+    drop(db);assert_eq!(lib.mixed_records(scope).unwrap().len(),2);
+    let rebuilt=lib.rebuild_journal_index(scope).unwrap();assert_eq!(rebuilt.records,2);
+}
+#[test]
+fn incremental_index_rejects_source_deletion_and_changed_bytes_even_with_valid_digest(){
+    use sha2::{Digest,Sha256};
+    let dir=tempdir().unwrap();let mut lib=Library::open(dir.path()).unwrap();let scope=lib.init_history().unwrap();
+    let record=create(scope,id(10,1),work(1));lib.mixed_store(scope,std::slice::from_ref(&record)).unwrap();
+    let old=lib.rebuild_journal_index(scope).unwrap();
+    let db=Connection::open(dir.path().join("library.db")).unwrap();
+    let replacement=create(scope,id(10,1),work(2));
+    db.execute("UPDATE history_operation SET record=?1,digest=?2",rusqlite::params![replacement,Sha256::digest(&replacement).as_slice()]).unwrap();
+    assert!(lib.update_journal_index(scope).is_err());
+    db.execute("DELETE FROM history_operation",[]).unwrap();
+    assert!(lib.update_journal_index(scope).is_err());
+    db.execute("INSERT INTO history_operation VALUES(?1,?2,?3,1,?4,?5)",
+        rusqlite::params![scope.library.as_bytes().as_slice(),scope.epoch.as_bytes().as_slice(),
+            u(10).as_bytes().as_slice(),&record,Sha256::digest(&record).as_slice()]).unwrap();
+    drop(db);assert_eq!(lib.verify_journal_index(scope).unwrap(),old);
+}
+#[test]
+fn incremental_update_respects_scope_and_runtime_disk_policy(){
+    let dir=tempdir().unwrap();let root=dir.path().join("live");
+    let rt=Runtime::start(&root,RuntimeConfig::default()).unwrap();let h=rt.handle();
+    let scope=h.init_history().unwrap().wait().unwrap();h.rebuild_journal_index(scope).unwrap().wait().unwrap();
+    h.mixed_store(scope,vec![create(scope,id(10,1),work(1))]).unwrap().wait().unwrap();
+    let update=h.update_journal_index(scope).unwrap().wait().unwrap();assert_eq!(update.inserted,1);
+    assert_eq!(h.verify_journal_index(scope).unwrap().wait().unwrap(),update.report);
+    rt.shutdown().unwrap();
+    let lib=Library::open_with_disk_policy(&root,DiskPolicy{min_free_bytes:0,max_payload_bytes:Some(1)}).unwrap();
+    assert!(lib.update_journal_index(scope).is_err());assert_eq!(lib.verify_journal_index(scope).unwrap(),update.report);
+    let snap=dir.path().join("snap");drop(lib);let lib=Library::open(&root).unwrap();lib.backup(&snap).unwrap();drop(lib);
+    let restored=dir.path().join("restore");Library::restore_backup(&snap,&restored).unwrap();
+    let mut copy=Library::open(&restored).unwrap();copy.rebuild_journal_index(scope).unwrap();
+    let active=copy.init_history().unwrap();assert!(copy.update_journal_index(active).is_err());
+    assert_eq!(copy.verify_journal_index(scope).unwrap().source_digest,update.report.source_digest);
+}

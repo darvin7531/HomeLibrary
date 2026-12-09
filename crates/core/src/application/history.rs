@@ -87,6 +87,11 @@ impl Library {
     pub fn rebuild_journal_index(&self,scope:Scope)->Result<crate::mixed_journal::JournalIndexReport>{
         self.db.rebuild_journal_index(scope,&self.root,self.disk_policy)
     }
+    /// Extend a verified append-only subset, without rewriting old fact/edge rows.
+    /// Full source validation remains mandatory; no current-state authority.
+    pub fn update_journal_index(&self,scope:Scope)->Result<crate::mixed_journal::JournalIndexUpdate>{
+        self.db.update_journal_index(scope,&self.root,self.disk_policy)
+    }
     /// Full reference verification of the currently indexed scope.
     pub fn verify_journal_index(&self,scope:Scope)->Result<crate::mixed_journal::JournalIndexReport>{
         self.db.verify_journal_index(scope,&self.root)

@@ -96,11 +96,15 @@ fn dense(root:&Path)->Result{
     }
     distribution("strict_read_16mib_4092",reads);distribution("strict_resume_16mib_4092",resumes);
     distribution("strict_start_retry_16mib_4092",retries);rss("dense_reading");
+    h.rebuild_journal_index(scope)?.wait()?;
     let last=(4089..=4092).map(|seq|bytes(create(scope,seq,seed(1)))).collect::<Result<Vec<_>>>()?;
     let extra=bytes(create(scope,4093,seed(1)))?;
     assert_eq!(h.mixed_store(scope,last.clone())?.wait()?.inserted,4);
     assert_eq!(h.mixed_store(scope,vec![last[0].clone()])?.wait()?.duplicates,1);
     assert!(h.mixed_store(scope,vec![extra])?.wait().is_err());
+    let t=Instant::now();let update=h.update_journal_index(scope)?.wait()?;
+    metric("dense_index_update_four",t);assert_eq!(update.inserted,4);assert_eq!(update.affected.len(),4);
+    assert_eq!(update.report.records,4096);
     let state=h.mixed_replay(scope)?.wait()?;assert!(state.is_complete());assert_eq!(state.accepted().len(),MAX_JOURNAL_RECORDS);
     drop(state);rt.shutdown()?;rss("dense_full");
     let lib=Library::open(&live)?;let t=Instant::now();let report=lib.rebuild_journal_index(scope)?;
@@ -142,10 +146,14 @@ fn graph(root:&Path)->Result{
         event:Event::ResumeChosen{run_start:id(99,1),policy:RESUME_POLICY,selected:id(100,1),
             candidates:(100..164).map(|n|id(n,1)).collect::<BTreeSet<_>>(),
             supersedes_choices:(200..264).map(|n|id(n,1)).collect()}};
-    for seq in 1..=1207{push(&mut lib,scope,&mut batch,encode_operation(&many(seq))?)?;}
+    for seq in 1..=1206{push(&mut lib,scope,&mut batch,encode_operation(&many(seq))?)?;}
+    flush(&mut lib,scope,&mut batch)?;lib.rebuild_journal_index(scope)?;
+    push(&mut lib,scope,&mut batch,encode_operation(&many(1207))?)?;
     flush(&mut lib,scope,&mut batch)?;metric("dense_graph_ingest",t);
     println!("AUDIT_ENV graph_catalog_edges=65520 graph_common_edges=262060");
     assert!(lib.mixed_store(scope,&[encode_operation(&many(1208))?]).is_err());
+    let t=Instant::now();let update=lib.update_journal_index(scope)?;metric("graph_index_update_one",t);
+    assert_eq!(update.inserted,1);assert_eq!(update.affected.len(),1);assert_eq!(update.report.required_edges,262060);
     let t=Instant::now();let state=lib.mixed_replay(scope)?;
     assert_eq!(state.pending().len(),2215);assert!(state.accepted().is_empty());assert!(state.catalog().is_none());
     metric("dense_pending_graph_replay",t);rss("graph");drop(state);

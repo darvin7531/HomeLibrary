@@ -7,6 +7,7 @@ use rusqlite::{Connection,OpenFlags,params,OptionalExtension};
 use sha2::{Digest,Sha256};
 use std::{fs,path::Path};
 use uuid::Uuid;
+mod update;
 
 const NAME:&str=".journal-index.sqlite";
 const SCHEMA:&str=include_str!("derived_index.sql");
@@ -26,6 +27,36 @@ fn check_size(conn:&Connection)->Result<u64>{
     let bytes=pages.checked_mul(size).ok_or_else(||invalid("size overflow"))?;
     if size!=PAGE_SIZE||bytes>MAX_INDEX_BYTES{return Err(invalid("size limit"));}
     Ok(bytes)
+}
+// Exact expected schema, including the reverse and partial secondary
+// indexes. Do not use any existing index as a query accelerator before
+// checking both the schema and physical SQLite consistency.
+fn check_structure(conn:&Connection)->Result<()>{
+    type SchemaRow=(String,String,String,Option<String>);
+    fn schema(conn:&Connection)->Result<Vec<SchemaRow>>{
+        let mut stmt=conn.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name LIMIT 32")?;
+        Ok(stmt.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?
+            .collect::<std::result::Result<Vec<_>,_>>()?)
+    }
+    let expected=Connection::open_in_memory()?;
+    expected.execute_batch(SCHEMA)?;
+    if schema(conn)?!=schema(&expected)?{return Err(invalid("unexpected index schema"));}
+    let integrity:String=conn.query_row("PRAGMA integrity_check",[],|r|r.get(0))?;
+    if integrity!="ok"{return Err(invalid("SQLite index integrity check failed"));}
+    let mut stmt=conn.prepare("PRAGMA foreign_key_check")?;
+    if stmt.query([])?.next()?.is_some(){return Err(invalid("index foreign key violation"));}
+    Ok(())
+}
+fn open_index(path:&Path,write:bool)->Result<Connection>{
+    regular(path)?;
+    if fs::metadata(path)?.len()>MAX_INDEX_BYTES{return Err(invalid("file size limit"));}
+    let flags=if write{OpenFlags::SQLITE_OPEN_READ_WRITE}else{OpenFlags::SQLITE_OPEN_READ_ONLY};
+    let conn=Connection::open_with_flags(path,flags)?;
+    conn.pragma_update(None,"trusted_schema","OFF")?;
+    let mode:String=conn.pragma_query_value(None,"journal_mode",|r|r.get(0))?;
+    if !mode.eq_ignore_ascii_case("delete"){return Err(invalid("expected standalone index"));}
+    check_size(&conn)?;
+    Ok(conn)
 }
 fn uuid_bytes(id:Option<Uuid>)->Option<Vec<u8>>{id.map(|id|id.as_bytes().to_vec())}
 #[derive(Debug,PartialEq,Eq)]
@@ -146,6 +177,16 @@ impl Db{
         self.check_read_scope(scope)?;usage(&self.conn)?;
         let stamp=self.read_stamp()?;
         let path=root.join(NAME);
+        // Never replace a database beneath an unresolved rollback journal
+        // or WAL. A normal read-write update can recover a hot DELETE
+        // journal; unexpected auxiliary files require explicit inspection.
+        for suffix in ["-journal","-wal","-shm"]{
+            match fs::symlink_metadata(root.join(format!("{NAME}{suffix}"))){
+                Ok(_)=>return Err(invalid("unresolved index auxiliary file")),
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                Err(e)=>return Err(e.into()),
+            }
+        }
         match fs::symlink_metadata(&path){
             Ok(m) if !m.file_type().is_file()=>return Err(invalid("index target is not a regular file")),
             Ok(_)=>{},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>return Err(e.into()),
@@ -162,6 +203,7 @@ impl Db{
         tx.execute_batch(SCHEMA)?;
         let built=self.scan_index(scope,&tx,true,Some((policy,root)))?;
         tx.commit()?;
+        check_structure(&conn)?;
         let checked=self.scan_index(scope,&conn,false,None)?;
         if built!=checked||self.read_stamp()?!=stamp{return Err(invalid("source or index changed before publication"));}
         conn.close().map_err(|(_,e)|e)?;
@@ -173,13 +215,9 @@ impl Db{
     }
     pub(crate) fn verify_journal_index(&self,scope:Scope,root:&Path)->Result<JournalIndexReport>{
         let path=root.join(NAME);
-        regular(&path)?;
-        if fs::metadata(&path)?.len()>MAX_INDEX_BYTES{return Err(invalid("file size limit"));}
-        let mut conn=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let mode:String=conn.pragma_query_value(None,"journal_mode",|r|r.get(0))?;
-        if !mode.eq_ignore_ascii_case("delete"){return Err(invalid("expected standalone index"));}
-        check_size(&conn)?;
+        let mut conn=open_index(&path,false)?;
         let tx=conn.transaction()?;
+        check_structure(&tx)?;
         let report=self.scan_index(scope,&tx,false,None)?;
         tx.commit()?;
         Ok(report)

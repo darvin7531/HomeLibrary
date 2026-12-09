@@ -98,6 +98,9 @@ impl RuntimeHandle {
     pub fn rebuild_journal_index(&self,scope:Scope)->Result<Ticket<crate::mixed_journal::JournalIndexReport>>{
         self.submit(Lane::Bulk,move |lib|lib.rebuild_journal_index(scope))
     }
+    pub fn update_journal_index(&self,scope:Scope)->Result<Ticket<crate::mixed_journal::JournalIndexUpdate>>{
+        self.submit(Lane::Bulk,move |lib|lib.update_journal_index(scope))
+    }
     pub fn verify_journal_index(&self,scope:Scope)->Result<Ticket<crate::mixed_journal::JournalIndexReport>>{
         self.submit(Lane::Bulk,move |lib|lib.verify_journal_index(scope))
     }
