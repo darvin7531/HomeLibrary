@@ -373,6 +373,8 @@ fn shared_catalog_read_preserves_remote_run_and_refreshes_draft_after_io(){
     assert_eq!(initial.history.candidate_runs,BTreeMap::from([(pos,remote)]));
     assert!(matches!(initial.history.recommendation,Recommendation::Auto{candidate,byte_offset:7,..} if candidate==pos));
     assert!(initial.drafts.is_empty());
+    let context=initial.history.choice_context();
+    assert_eq!(initial.prepare_shared_choice(&context,pos).unwrap().selected,pos);
     assert!(lib.catalog_shared_reading_state(scope,space.edition,remote).is_err());
     let session=u(5);
     let lease=lib.claim_history_producer(&ProducerClaim{scope,edition:space.edition,run_start:anchor.id,session,expected_generation:0}).unwrap();
@@ -388,6 +390,7 @@ fn shared_catalog_read_preserves_remote_run_and_refreshes_draft_after_io(){
     release_tx.send(()).unwrap();
     let result=read.wait().unwrap();
     assert_eq!(result.drafts,vec![draft]);
+    assert_eq!(result.prepare_shared_choice(&context,pos),Err(SharedChoiceError::Incomplete));
     assert_eq!(result.history.recommendation,Recommendation::Incomplete);
     assert_eq!(result.history.candidate_runs,initial.history.candidate_runs);
     assert!(result.history.coverage.is_empty());
@@ -423,4 +426,45 @@ fn shared_catalog_read_rechecks_visibility_on_completion(){
     release_tx.send(()).unwrap();assert!(read.wait().is_err());
     assert!(h.catalog_shared_reading_state(scope,space.edition,run.id).unwrap().wait().is_err());
     rt.shutdown().unwrap();
+}
+
+
+#[test]
+fn shared_catalog_read_refuses_corrupt_asset_and_blocks_choice_for_other_run_draft(){
+    use crate::history::*;
+    use sha2::{Digest,Sha256};
+    use uuid::Uuid;
+    let u=Uuid::from_u128;
+    let dir=tempdir().unwrap();let root=dir.path().join("live");let source=dir.path().join("book.txt");
+    let text="Hello, мир!";
+    std::fs::write(&source,text).unwrap();
+    let mut lib=Library::open(&root).unwrap();let book=lib.import_txt(&source).unwrap();let scope=lib.init_history().unwrap();
+    let space=TextSpace{edition:Uuid::parse_str(&book.edition_id).unwrap(),
+        resource_hash:Sha256::digest(text.as_bytes()).into(),byte_len:book.bytes as u64};
+    lib.publish_txt_catalog(scope,&space,u(1),u(2)).unwrap();
+    let anchor=lib.start_catalog_run(scope,u(3),&space,u(4),RunKind::Initial).unwrap();
+    let pos=lib.history_append(scope,u(5),&LocalHistoryCommand::Record(Event::PositionRecorded{
+        run_start:anchor.id,session:u(6),byte_offset:7,kind:PositionKind::Active,supersedes:None})).unwrap();
+    let reread=lib.start_catalog_run(scope,u(7),&space,u(8),RunKind::Reread).unwrap();
+    let view=lib.catalog_shared_reading_state(scope,space.edition,anchor.id).unwrap();
+    let context=view.history.choice_context();
+    assert_eq!(view.prepare_shared_choice(&context,pos.id).unwrap().selected,pos.id);
+    assert!(!view.history.runs.contains(&reread.id));
+    assert!(lib.catalog_shared_reading_state(scope,space.edition,reread.id).is_err());
+    let lease=lib.claim_history_producer(&ProducerClaim{scope,edition:space.edition,
+        run_start:reread.id,session:u(9),expected_generation:0}).unwrap();
+    let draft=lib.save_fenced_checkpoint(&lease,&DraftWrite{scope,edition:space.edition,
+        run_start:reread.id,session:u(9),byte_offset:9,expected_revision:0}).unwrap();
+    let view=lib.catalog_shared_reading_state(scope,space.edition,anchor.id).unwrap();
+    assert_eq!(view.history.choice_context(),context);
+    assert_eq!(view.drafts,vec![draft]);
+    assert_eq!(view.prepare_shared_choice(&context,pos.id),Err(SharedChoiceError::Incomplete));
+    let before=lib.mixed_records(scope).unwrap();
+    let object=root.join("objects").join(&book.hash);
+    let mut broken=text.as_bytes().to_vec();broken[0]=b'J';
+    std::fs::write(&object,broken).unwrap();
+    assert!(lib.catalog_shared_reading_state(scope,space.edition,anchor.id).is_err());
+    std::fs::write(&object,text).unwrap();
+    assert_eq!(lib.mixed_records(scope).unwrap(),before);
+    assert_eq!(lib.catalog_shared_reading_state(scope,space.edition,anchor.id).unwrap(),view);
 }

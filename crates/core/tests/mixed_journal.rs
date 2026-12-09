@@ -497,3 +497,59 @@ fn shared_initial_mixed_class_capacity_is_not_silently_truncated() {
     facts.push(exact_run(key(9999,1),9999,200,RunKind::Initial,text).into());
     assert_eq!(mix(&facts).verified_initial(anchor,text),Err(SharedHistoryError::Capacity));
 }
+
+
+#[test]
+fn shared_choice_context_is_anchor_independent_and_rejects_late_evidence(){
+    let text=b"abcdefgh";
+    let a=key(10,2);let b=key(20,1);let p=key(10,3);let q=key(20,2);
+    let facts=vec![create(key(10,1),work(50)),
+        exact_run(a,100,200,RunKind::Initial,text).into(),
+        pos(p,a,2,None).into(),
+        exact_run(b,101,200,RunKind::Initial,text).into(),
+        pos(q,b,4,None).into()];
+    let state=mix(&facts);let view=state.verified_initial(a,text).unwrap();
+    let expected=view.choice_context();
+    assert_eq!(expected,state.verified_initial(b,text).unwrap().choice_context());
+    assert_eq!(expected.candidates,BTreeSet::from([p,q]));
+    let intent=view.prepare_shared_choice(&expected,p).unwrap();
+    assert_eq!(intent.selected,p);assert_eq!(intent.context,expected);
+    assert!(matches!(view.recommendation,Recommendation::Ambiguous{..}));
+    assert_eq!(view.prepare_shared_choice(&expected,a),Err(SharedChoiceError::UnknownCandidate));
+
+    let mut late=facts.clone();
+    late.push(exact_run(key(30,1),102,200,RunKind::Initial,text).into());
+    let current=mix(&late).verified_initial(a,text).unwrap();
+    assert_eq!(current.choice_context().candidates,expected.candidates);
+    assert_eq!(current.prepare_shared_choice(&expected,p),Err(SharedChoiceError::Stale));
+    let mut late=facts.clone();
+    late.push(pos(key(20,3),b,6,Some(q)).into());
+    assert_eq!(mix(&late).verified_initial(a,text).unwrap().prepare_shared_choice(&expected,p),
+        Err(SharedChoiceError::Stale));
+    // A changed exact-run choice also invalidates a shared dialog.
+    let mut choice=pos(key(20,3),b,6,None);
+    choice.event=Event::ResumeChosen{run_start:b,policy:RESUME_POLICY,
+        candidates:BTreeSet::from([q]),selected:q,supersedes_choices:BTreeSet::new()};
+    let mut late=facts.clone();late.push(choice.into());
+    let current=mix(&late).verified_initial(a,text).unwrap();
+    assert_eq!(current.choice_context().local_choices,BTreeSet::from([key(20,3)]));
+    assert_eq!(current.prepare_shared_choice(&expected,p),Err(SharedChoiceError::Stale));
+    let mut pending=facts;pending.push(create(key(90,2),work(51)));
+    assert_eq!(mix(&pending).verified_initial(a,text).unwrap().prepare_shared_choice(&expected,p),
+        Err(SharedChoiceError::Incomplete));
+    let mut foreign=expected.clone();foreign.scope.epoch=u(900);
+    assert_eq!(view.prepare_shared_choice(&foreign,p),Err(SharedChoiceError::Stale));
+}
+
+#[test]
+fn shared_choice_preflight_refuses_oversized_context_without_truncating_heads(){
+    let text=b"abcdefgh";let a=key(10,1);
+    let mut facts=vec![exact_run(a,100,200,RunKind::Initial,text).into()];
+    for i in 1..=MAX_CHOICE_REFERENCES+1{
+        facts.push(pos(key(1000+i as u128,1),a,4,None).into());
+    }
+    let view=mix(&facts).verified_initial(a,text).unwrap();
+    let context=view.choice_context();
+    assert_eq!(context.candidates.len(),MAX_CHOICE_REFERENCES+1);
+    assert_eq!(view.prepare_shared_choice(&context,key(1001,1)),Err(SharedChoiceError::Capacity));
+}
