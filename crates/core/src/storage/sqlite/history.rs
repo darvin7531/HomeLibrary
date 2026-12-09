@@ -5,6 +5,7 @@ mod freeze;
 mod producer;
 mod replay;
 mod catalog_local;
+mod budget;
 use crate::{Error,Result,history::*,mixed_journal::{MixedOperation, MixedReplay, decode_mixed, replay_mixed, MAX_MIXED_RECORD_BYTES}};
 use rusqlite::{Connection,OptionalExtension,TransactionBehavior,params};
 use sha2::{Digest,Sha256};
@@ -192,6 +193,9 @@ impl Db {
                 total+=1;bytes+=record.len();receipt.inserted+=1;
             }
         }
+        // Only new evidence consumes budget. A duplicate-only retry remains
+        // possible for an older over-budget scope, without rewriting it.
+        if receipt.inserted>0{budget::check_scope_budget(&tx,scope)?;}
         tx.commit()?;
         Ok(receipt)
     }

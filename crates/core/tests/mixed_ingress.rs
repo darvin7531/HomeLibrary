@@ -159,7 +159,7 @@ fn exact_record_capacity_allows_duplicates_and_rolls_back_overflow(){
     let b=bytes(&create(scope,id(10,count as u64+2),entity(9001),"b"));
     assert!(lib.mixed_store(scope,&[a.clone(),b.clone()]).is_err());
     assert_eq!(lib.mixed_records(scope).unwrap().len(),count);
-    assert_eq!(lib.mixed_store(scope,&[a.clone()]).unwrap().inserted,1);
+    assert_eq!(lib.mixed_store(scope,std::slice::from_ref(&a)).unwrap().inserted,1);
     assert_eq!(lib.mixed_store(scope,&[a]).unwrap().duplicates,1);
     assert!(lib.mixed_store(scope,&[b]).is_err());
     assert_eq!(lib.mixed_records(scope).unwrap().len(),MAX_JOURNAL_RECORDS);
