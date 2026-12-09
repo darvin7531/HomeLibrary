@@ -88,3 +88,88 @@ fn worker_panic_disconnects_pending_tickets_and_closes_admission() {
     assert!(matches!(h.identity(), Err(Error::RuntimeClosed)));
     assert!(Library::open(dir.path()).is_ok());
 }
+
+#[test]
+fn checkpoint_advances_during_real_import_file_phases() {
+    use super::io::IoPhase;
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("live");
+    let source = dir.path().join("existing.txt");
+    let incoming = dir.path().join("incoming.txt");
+    std::fs::write(&source, "Hello, мир!").unwrap();
+    std::fs::write(&incoming, "Another book").unwrap();
+    let mut lib = Library::open(&root).unwrap();
+    let old = lib.import_txt(source).unwrap();
+    drop(lib);
+    let (phase_tx, phase_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let rt = Runtime::start_inner(&root, RuntimeConfig { control_capacity: 1, bulk_capacity: 1 }, move |phase| {
+        if phase != IoPhase::Cleanup {
+            phase_tx.send(phase).unwrap();
+            release_rx.recv_timeout(TIMEOUT).unwrap();
+        }
+    }).unwrap();
+    let h = rt.handle();
+    let importing = h.import_txt(incoming).unwrap();
+    assert_eq!(phase_rx.recv_timeout(TIMEOUT).unwrap(), IoPhase::Stage);
+    let snapshot = dir.path().join("snapshot");
+    let backup = h.backup(&snapshot).unwrap();
+    assert_eq!(backup.state(), JobState::Queued);
+    assert!(matches!(h.verify(), Err(Error::QueueFull("bulk"))));
+    // The test blocks the actual file executor before stage/publish. The
+    // checkpoint must finish without releasing that executor.
+    let cp = h.save_checkpoint(&old.edition_id, 7, 0).unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || { let _ = tx.send(cp.wait()); });
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap().unwrap().revision, 1);
+    release_tx.send(()).unwrap();
+    assert_eq!(phase_rx.recv_timeout(TIMEOUT).unwrap(), IoPhase::Publish);
+    let status = h.import_status().unwrap().wait().unwrap();
+    assert_eq!(status.last().unwrap().state, "pending");
+    assert_eq!(h.list().unwrap().wait().unwrap().len(), 1);
+    let cp = h.save_checkpoint(&old.edition_id, 9, 1).unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || { let _ = tx.send(cp.wait()); });
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap().unwrap().revision, 2);
+    assert_eq!(backup.state(), JobState::Queued);
+    release_tx.send(()).unwrap();
+    // Closing public admission must not discard an internal completion.
+    rt.shutdown().unwrap();
+    assert_eq!(importing.wait().unwrap().title, "incoming");
+    assert_eq!(backup.wait().unwrap().books, 2);
+    assert_eq!(Library::verify_backup(snapshot).unwrap().books, 2);
+    let lib = Library::open(root).unwrap();
+    assert_eq!(lib.resume(&old.edition_id).unwrap().byte_offset, 9);
+}
+
+#[test]
+fn file_executor_panic_preserves_pending_intent_and_releases_root() {
+    use super::io::IoPhase;
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("live");
+    let source = dir.path().join("book.txt");
+    std::fs::write(&source, "Recoverable").unwrap();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let rt = Runtime::start_inner(&root, RuntimeConfig::default(), move |phase| {
+        if phase == IoPhase::Publish {
+            started_tx.send(()).unwrap();
+            release_rx.recv_timeout(TIMEOUT).unwrap();
+            panic!("test file executor failure");
+        }
+    }).unwrap();
+    let h = rt.handle();
+    let import = h.import_txt(&source).unwrap();
+    started_rx.recv_timeout(TIMEOUT).unwrap();
+    assert!(matches!(Library::open(&root), Err(Error::Busy)));
+    let queued = h.verify().unwrap();
+    release_tx.send(()).unwrap();
+    assert!(matches!(rt.shutdown(), Err(Error::WorkerStopped)));
+    assert!(matches!(import.wait(), Err(Error::WorkerStopped)));
+    assert!(matches!(queued.wait(), Err(Error::WorkerStopped)));
+    assert!(matches!(h.list(), Err(Error::RuntimeClosed)));
+    std::fs::remove_file(source).unwrap();
+    let lib = Library::open(root).unwrap();
+    assert_eq!(lib.list().unwrap().len(), 1);
+    assert!(lib.verify().unwrap()[0].valid);
+}

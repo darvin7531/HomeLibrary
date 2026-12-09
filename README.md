@@ -41,3 +41,7 @@ Before upgrading an existing supported schema, HomeLibrary creates and verifies 
 ### Runtime
 
 The CLI now uses the same dedicated owner runtime intended for later shells. Rust callers can start `Runtime`, clone a typed handle, submit commands and poll/wait for tickets. Default pending capacities: 32 control / 8 bulk, plus one executing command. QueueFull means no admission; a ticket means only in-memory admission, not durable completion. Explicit shutdown drains admitted commands and releases the root. Dropping tickets does not cancel jobs. Control commands overtake queued bulk work, with a burst limit of eight, but cannot interrupt a running operation. Await prerequisite results before submitting dependent commands across lanes. No durable general job queue or background file pool yet.
+
+### Import file executor
+
+Runtime imports now stage, hash, validate, publish and clean files on a dedicated single file thread. SQLite intent and catalog transactions remain on the owner. Control commands can run during these phases. One bulk import is active at a time; other bulk commands (including backups) wait to preserve snapshot consistency. The completion slot is reserved and works during shutdown. Direct synchronous Library calls remain supported. Checkpoint validation still reads the TXT object; full backup, read/verify and startup recovery still execute synchronously on the owner. No general IO pool or durable task queue yet.

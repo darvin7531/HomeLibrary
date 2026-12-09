@@ -2,7 +2,7 @@
 use crate::storage::{RootLock, cas::Cas, sqlite::Db};
 use crate::{Book, Checkpoint, Error, Identity, Result, Verification};
 use std::path::Path;
-mod imports;
+pub(crate) mod imports;
 mod backup;
 
 pub struct Library {

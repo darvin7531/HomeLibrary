@@ -22,7 +22,9 @@ impl RuntimeHandle {
     }
     pub fn import_txt(&self, path: impl AsRef<Path>) -> Result<Ticket<Book>> {
         let path = std::path::absolute(path.as_ref())?;
-        self.submit(Lane::Bulk, move |lib| lib.import_txt(path))
+        let (ticket, reply) = super::ticket::pair();
+        self.scheduler.push_import(super::io::ImportRequest { path, reply })?;
+        Ok(ticket)
     }
     pub fn read_text(&self, id: impl Into<String>) -> Result<Ticket<String>> {
         let id = id.into();

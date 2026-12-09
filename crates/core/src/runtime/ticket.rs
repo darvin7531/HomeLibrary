@@ -50,19 +50,35 @@ impl Drop for Completion {
     }
 }
 
-pub(super) fn task<T, F>(action: F) -> (Ticket<T>, Task)
-where T: Send + 'static, F: FnOnce(&mut Library) -> Result<T> + Send + 'static {
+pub(super) struct Reply<T> {
+    completion: Completion,
+    sender: mpsc::SyncSender<Result<T>>,
+}
+
+impl<T> Reply<T> {
+    pub(super) fn start(&self) {
+        self.completion.0.store(JobState::Running as u8, Ordering::Release);
+    }
+
+    pub(super) fn finish(self, result: Result<T>) {
+        self.completion.0.store(JobState::Finished as u8, Ordering::Release);
+        let _ = self.sender.send(result);
+    }
+}
+
+pub(super) fn pair<T>() -> (Ticket<T>, Reply<T>) {
     let state = Arc::new(AtomicU8::new(JobState::Queued as u8));
     let completion = Completion(Arc::clone(&state));
     let (sender, receiver) = mpsc::sync_channel(1);
+    (Ticket { state, receiver }, Reply { completion, sender })
+}
+
+pub(super) fn task<T, F>(action: F) -> (Ticket<T>, Task)
+where T: Send + 'static, F: FnOnce(&mut Library) -> Result<T> + Send + 'static {
+    let (ticket, reply) = pair();
     let task: Task = Box::new(move |library| {
-        // Capture the guard as a whole; dropping an unexecuted task also signals stop.
-        let guard = completion;
-        guard.0.store(JobState::Running as u8, Ordering::Release);
-        let result = action(library);
-        guard.0.store(JobState::Finished as u8, Ordering::Release);
-        // Capacity one; a dropped ticket never cancels or blocks the task.
-        let _ = sender.send(result);
+        reply.start();
+        reply.finish(action(library));
     });
-    (Ticket { state, receiver }, task)
+    (ticket, task)
 }

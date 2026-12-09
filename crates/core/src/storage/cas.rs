@@ -14,6 +14,7 @@ pub(crate) struct Staged {
     pub bytes: i64,
 }
 
+#[derive(Clone)]
 pub(crate) struct Cas {
     objects: PathBuf,
     staging: PathBuf,
