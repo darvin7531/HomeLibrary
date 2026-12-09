@@ -26,6 +26,7 @@ pub enum Rejection {
     OffsetOutsideSpace,
     InvalidSupersession,
     InvalidCoverage,
+    InvalidChoice,
 }
 
 /// In-memory reference result, not a durable ACK or a production journal.
@@ -49,6 +50,11 @@ fn validate(scope:Scope,op:&Operation)->Result<(),ReplayError>{
     if op.schema!=OP_SCHEMA{return Err(ReplayError::Unsupported{id,version:op.schema});}
     if !valid_key(id){return Err(invalid("invalid operation key"));}
     if op.delivery.len()>MAX_DELIVERY_ORIGINS{return Err(invalid("too many delivery origins"));}
+    if let Event::ResumeChosen{policy,candidates,selected,supersedes_choices,..}=&op.event
+        && (*policy!=RESUME_POLICY||candidates.is_empty()||candidates.len()>MAX_CHOICE_REFERENCES
+            ||supersedes_choices.len()>MAX_CHOICE_REFERENCES||!candidates.contains(selected)){
+        return Err(invalid("invalid choice context"));
+    }
     if op.required().any(|dep|!valid_key(dep)||(dep.origin==id.origin&&dep.seq>=id.seq)){
         return Err(invalid("invalid dependency or own future reference"));
     }
@@ -67,11 +73,31 @@ fn validate(scope:Scope,op:&Operation)->Result<(),ReplayError>{
                 return Err(invalid("invalid traversal declaration"));
             }
         }
+        Event::ResumeChosen{..}=>{}
     }
     Ok(())
 }
 
 fn semantics(op:&Operation,accepted:&BTreeMap<OpId,Operation>)->Result<(),Rejection>{
+    if let Event::ResumeChosen{run_start,policy,candidates,supersedes_choices,..}=&op.event {
+        if !matches!(accepted[run_start].event,Event::RunStarted{..}) {
+            return Err(Rejection::NotRunStart);
+        }
+        // Historical facts only. Stale choices are accepted as history but
+        // may not apply to the current head set. No arrival-order rejection.
+        for id in candidates {
+            if !accepted[id].event.position().is_some_and(|p|p.run_start==*run_start){
+                return Err(Rejection::InvalidChoice);
+            }
+        }
+        for id in supersedes_choices {
+            match &accepted[id].event {
+                Event::ResumeChosen{run_start:r,policy:v,candidates:c,..}
+                    if r==run_start&&v==policy&&c==candidates=>{},
+                _=>return Err(Rejection::InvalidChoice),
+            }
+        }
+    }
     if let Some(position)=op.event.position(){
         // Validate against the historical run and explicit predecessor,
         // never the currently recommended position.

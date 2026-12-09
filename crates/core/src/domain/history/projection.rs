@@ -1,6 +1,7 @@
 use super::{Interval, OpId, Operation, PositionKind, Replay, ReplayError, Scope, Event, replay};
 use std::collections::{BTreeMap,BTreeSet};
 use thiserror::Error;
+use super::choice::{ChoiceContext, choice_heads, explicit_recommendation};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -28,7 +29,7 @@ pub struct Candidate {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResumeReason { SingleActive, ContinuousContinuation, SingleOpened }
+pub enum ResumeReason { SingleActive, ContinuousContinuation, SingleOpened, ExplicitChoice }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Recommendation {
@@ -47,6 +48,7 @@ pub struct HistoryView {
     /// Exact immutable evidence IDs retained for provenance.
     pub coverage_events: Vec<OpId>,
     pub candidates: Vec<Candidate>,
+    pub choice_context: ChoiceContext,
     pub recommendation: Recommendation,
 }
 
@@ -119,7 +121,7 @@ fn choose(candidates:&[Candidate],incomplete:bool)->Recommendation{
     }
 }
 
-fn from_replay(state:&Replay,run_start:OpId)->Result<HistoryView,HistoryError>{
+pub(super) fn from_replay(state:&Replay,run_start:OpId)->Result<HistoryView,HistoryError>{
     match state.accepted.get(&run_start){
         Some(op) if matches!(op.event,Event::RunStarted{..})=>{},
         Some(_)=>return Err(HistoryError::NotRun(run_start)),
@@ -137,8 +139,15 @@ fn from_replay(state:&Replay,run_start:OpId)->Result<HistoryView,HistoryError>{
         if let Some(span)=p.interval{spans.push(span);coverage_events.push(*id);}
     }
     let candidates:Vec<_>=positions.difference(&superseded).map(|id|candidate(*id,&state.accepted)).collect();
-    let recommendation=choose(&candidates,!state.pending.is_empty()||!state.rejected.is_empty());
-    Ok(HistoryView{run_start,coverage:normalize(spans),coverage_events,candidates,recommendation})
+    let choice_context=choice_heads(state,run_start,&candidates);
+    let incomplete=!state.pending.is_empty()||!state.rejected.is_empty();
+    let recommendation=if incomplete {
+        Recommendation::Incomplete
+    } else {
+        explicit_recommendation(state,&choice_context,&candidates)
+            .unwrap_or_else(||choose(&candidates,false))
+    };
+    Ok(HistoryView{run_start,coverage:normalize(spans),coverage_events,candidates,choice_context,recommendation})
 }
 
 /// Project one exact run from validated finite typed input. Distinct runs,

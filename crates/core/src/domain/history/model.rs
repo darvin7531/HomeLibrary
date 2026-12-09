@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap,BTreeSet};
 use uuid::Uuid;
 
 /// Experimental single-epoch scope. No authority or epoch transition here.
@@ -20,6 +20,8 @@ pub const MAX_REPLAY_INPUT: usize = 8192;
 pub const MAX_REPLAY_OPERATIONS: usize = 4096;
 pub const MAX_DELIVERY_ORIGINS: usize = 32;
 pub const MAX_INTEGER: u64 = i64::MAX as u64;
+pub const MAX_CHOICE_REFERENCES: usize = 64;
+pub const RESUME_POLICY: u16 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunKind { Initial, Reread }
@@ -31,6 +33,14 @@ pub struct TextSpace {
     pub edition: Uuid,
     pub resource_hash: [u8; 32],
     pub byte_len: u64,
+}
+
+impl TextSpace {
+    /// Declared exact TXT coordinates, independent of local edition UUID.
+    /// Callers must verify the actual immutable asset before trusting a match.
+    pub fn same_coordinates(&self,other:&Self)->bool {
+        (1..=MAX_INTEGER).contains(&self.byte_len) && self.byte_len==other.byte_len && self.resource_hash==other.resource_hash
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +83,15 @@ pub enum Event {
         interval: Interval,
         supersedes: Option<OpId>,
     },
+    /// Historical explicit choice over exact immutable candidate versions.
+    /// The local command must revalidate the context before publication.
+    ResumeChosen {
+        run_start: OpId,
+        policy: u16,
+        candidates: BTreeSet<OpId>,
+        selected: OpId,
+        supersedes_choices: BTreeSet<OpId>,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -88,7 +107,7 @@ pub(super) struct Position {
 impl Event {
     pub(super) fn position(&self) -> Option<Position> {
         match self {
-            Self::RunStarted{..} => None,
+            Self::RunStarted{..}|Self::ResumeChosen{..} => None,
             Self::PositionRecorded{run_start,session,byte_offset,kind,supersedes} =>
                 Some(Position { run_start:*run_start,session:*session,offset:*byte_offset,
                     kind:*kind,supersedes:*supersedes,interval:None }),
@@ -114,9 +133,16 @@ impl Operation {
         let predecessor=(self.id.seq>1).then(|| OpId{origin:self.id.origin,seq:self.id.seq-1});
         let (run, supersedes)=self.event.position()
             .map_or((None,None),|p|(Some(p.run_start),p.supersedes));
+        let choice=match &self.event {
+            Event::ResumeChosen{run_start,candidates,selected,supersedes_choices,..} =>
+                Some((*run_start,candidates,*selected,supersedes_choices)),
+            _=>None,
+        };
         predecessor.into_iter()
             .chain(self.delivery.iter().map(|(origin,seq)|OpId{origin:*origin,seq:*seq}))
             .chain(run)
             .chain(supersedes)
+            .chain(choice.into_iter().flat_map(|(r,c,s,p)|
+                std::iter::once(r).chain(std::iter::once(s)).chain(c.iter().copied()).chain(p.iter().copied())))
     }
 }

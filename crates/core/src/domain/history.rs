@@ -3,8 +3,13 @@
 mod model;
 mod replay;
 mod projection;
+mod choice;
+mod equivalence;
 
 pub use model::*;
 pub use replay::{Replay, ReplayError, Rejection, replay};
 
 pub use projection::{HistoryError, HistoryView, Candidate, Recommendation, ResumeReason, project_history};
+
+pub use choice::{ChoiceContext, ChoiceError, prepare_choice};
+pub use equivalence::{RunRelation, compare_runs};
