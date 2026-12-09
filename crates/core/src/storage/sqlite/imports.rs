@@ -74,3 +74,6 @@ impl Db {
         Ok(rows)
     }
 }
+
+#[cfg(test)]
+mod resource_tests;

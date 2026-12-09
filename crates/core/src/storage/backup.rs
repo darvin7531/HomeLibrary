@@ -192,7 +192,7 @@ fn create_at(db: &Db, source: &Path, target: &Path) -> Result<BackupReport> {
     marker.write_all(manifest(&entries).as_bytes())?;
     marker.as_file().sync_all()?;
     marker.persist_noclobber(target.join(MANIFEST)).map_err(|e| e.error)?;
-    super::sync_dir(&target)?;
+    super::sync_dir(target)?;
     Ok(report)
 }
 
