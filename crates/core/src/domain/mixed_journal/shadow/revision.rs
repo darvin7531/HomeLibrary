@@ -76,6 +76,7 @@ fn check_size(size: usize) -> Result<()> {
 }
 
 impl ShadowReplay {
+    pub(crate) const MAX_PROJECTION_REVISION_BYTES: usize = MAX_REVISION_BYTES;
     /// Canonical status-only evidence at this diagnostic session's last
     /// verified snapshot. It may already be stale relative to storage.
     /// No operation payloads, materialized metadata or HistoryView are stored.
