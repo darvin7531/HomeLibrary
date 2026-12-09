@@ -29,3 +29,42 @@ impl Db {
         Ok(Checkpoint { byte_offset: offset, revision })
     }
 }
+
+impl crate::application::ports::CheckpointRepository for Db {
+    fn lookup(&self,id:&str)->Result<crate::Book>{self.get(id)}
+    fn load(&self,id:&str)->Result<Checkpoint>{self.checkpoint(id)}
+    fn commit(&mut self,id:&str,offset:i64,expected_revision:i64)->Result<Checkpoint>{
+        self.save(id,offset,expected_revision)
+    }
+}
+
+#[cfg(test)]
+mod fault_tests {
+    use super::*;
+    use crate::{DiskPolicy, storage::sqlite::ImportIntent};
+    use tempfile::tempdir;
+    use uuid::Uuid;
+
+    #[test]
+    fn sqlite_rejected_checkpoint_keeps_previous_revision_and_is_retryable() {
+        let dir=tempdir().unwrap();
+        let path=dir.path().join("library.db");
+        let mut db=Db::open(&path,false,DiskPolicy::default()).unwrap();
+        let intent=ImportIntent { id:Uuid::new_v4().to_string(),hash:"a".repeat(64),bytes:10,
+            title:Some("fixture".into()),stage_id:Some(Uuid::new_v4().to_string()) };
+        db.begin_import(&intent).unwrap();
+        let book=db.finish_import(&intent).unwrap();
+        let saved=db.save(&book.edition_id,3,0).unwrap();
+        // Test-only SQL fault; exercises the actual transaction rollback,
+        // not an operating-system disk-full condition.
+        db.conn.execute_batch("CREATE TEMP TRIGGER reject_checkpoint BEFORE UPDATE ON checkpoint
+            BEGIN SELECT RAISE(ABORT,'injected checkpoint rejection'); END;").unwrap();
+        assert!(matches!(db.save(&book.edition_id,5,1),Err(Error::Sqlite(_))));
+        assert_eq!(db.checkpoint(&book.edition_id).unwrap(),saved);
+        drop(db);
+        let mut db=Db::open(&path,true,DiskPolicy::default()).unwrap();
+        assert_eq!(db.checkpoint(&book.edition_id).unwrap(),saved);
+        let retry=db.save(&book.edition_id,5,1).unwrap();
+        assert_eq!(retry,Checkpoint { byte_offset:5,revision:2 });
+    }
+}

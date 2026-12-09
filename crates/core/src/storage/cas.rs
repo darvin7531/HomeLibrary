@@ -183,3 +183,13 @@ impl Cas {
         String::from_utf8(data).map_err(|_| Error::Integrity("invalid stored UTF-8".into()))
     }
 }
+
+impl crate::application::ports::VerifiedTextSource for Cas {
+    type Stamp = FileStamp;
+    fn stamp(&self, book: &crate::Book) -> Result<FileStamp> {
+        Cas::stamp(self,&book.hash,book.bytes)
+    }
+    fn read_verified(&self, book: &crate::Book) -> Result<String> {
+        self.read_text(&book.hash,book.bytes)
+    }
+}

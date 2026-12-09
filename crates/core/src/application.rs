@@ -5,6 +5,7 @@ use std::path::Path;
 pub(crate) mod imports;
 pub(crate) mod backup;
 mod checkpoint;
+pub(crate) mod ports;
 mod jobs;
 pub(crate) mod reading;
 
@@ -14,7 +15,7 @@ pub struct Library {
     disk_policy: DiskPolicy,
     startup_recovery: RecoveryReport,
     cas: Cas,
-    checkpoint_cache: checkpoint::CheckpointCache,
+    checkpoint_cache: checkpoint::CheckpointCache<crate::storage::cas::FileStamp>,
     // Drop the database before releasing the process lock.
     _lock: RootLock,
 }

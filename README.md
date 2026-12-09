@@ -81,3 +81,7 @@ Use `list-page --limit 64` or pass both `--after-title` and `--after-id` from th
 ### Indexed catalog (schema v5)
 
 Migration 005 adds work(title,id) and edition(work_id,id) indexes. Page SQL uses a work-first join and explicit title lower bound so SQLite can seek into the index; title/edition ID order and live cursor semantics are unchanged. Equal-title groups across distinct works still require sorting their edition IDs, so a pathological group is not strictly bounded. The release workload prints E0_PLAN diagnostic lines from the bundled SQLite after runtime shutdown, alongside latency measurements. Upgrade from v4 retains existing identity, progress and verified pre-migration snapshot. No new dependencies.
+
+### Checkpoint storage boundaries
+
+The checkpoint use case now depends on application-owned CheckpointRepository and VerifiedTextSource contracts rather than concrete SQLite/CAS operations. The existing Library composes the adapters; other use cases still use concrete storage. No schema/API/dependency change. Tests cover a fake repository refusing writes, real SQLite transaction rejection and retry, process kill after a runtime-acknowledged checkpoint, and a test-only uncommitted SQLite update killed before commit. These are not physical power-loss or filesystem exhaustion tests.
