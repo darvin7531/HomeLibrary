@@ -1,5 +1,5 @@
 use homelibrary_core::{Library,catalog::*,history::*,mixed_journal::*};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap,BTreeSet};
 use tempfile::tempdir;
 use uuid::Uuid;
 fn u(n:u128)->Uuid{Uuid::from_u128(n)}
