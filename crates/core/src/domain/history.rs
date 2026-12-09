@@ -6,6 +6,7 @@ mod projection;
 mod choice;
 mod equivalence;
 mod shared;
+mod shared_choice;
 mod codec;
 mod journal;
 mod draft;
@@ -21,6 +22,7 @@ pub use choice::{ChoiceContext, ChoiceError, prepare_choice};
 pub use equivalence::{RunRelation, compare_runs};
 
 pub(crate) use shared::from_accepted as project_verified_initial_from_accepted;
+pub use shared_choice::{SharedChoiceContext,SharedChoiceIntent,SharedChoiceError,SHARED_CHOICE_POLICY};
 pub use shared::{SharedHistory, SharedHistoryError, MAX_SHARED_RUNS, MAX_VERIFIED_TEXT_BYTES, project_verified_initial};
 
 pub use codec::{CodecError, MAX_OPERATION_BYTES, encode_operation, decode_operation};
