@@ -15,3 +15,6 @@ pub use runtime::{Runtime, RuntimeConfig, RuntimeHandle, Ticket, JobState};
 
 /// Experimental E1 offline domain model. No persistent or network admission yet.
 pub use domain::history;
+
+/// Experimental E1 catalog projection from complete, effective typed facts.
+pub use domain::catalog;
