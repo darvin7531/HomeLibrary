@@ -1,11 +1,12 @@
 //! One resource contract for replay and durable scope admission.
 //! Callers must deduplicate immutable operation identities first.
 use super::{model::*,replay::validate};
-use crate::{catalog::{MAX_CATALOG_EDGES,MAX_CATALOG_VALUE_BYTES},history::Scope};
+use crate::{catalog::{MAX_CATALOG_EDGES,MAX_CATALOG_VALUE_BYTES,MAX_CATALOG_FACTS},history::Scope};
 
 #[derive(Default)]
 pub(crate) struct ReplayBudget{
     records:usize,
+    catalog_records:usize,
     value_bytes:usize,
     catalog_edges:usize,
     mixed_edges:usize,
@@ -26,12 +27,13 @@ impl ReplayBudget{
         self.mixed_edges+=op.required().len();
         if let MixedOperation::Catalog(c)=op{
             self.has_catalog=true;
+            self.catalog_records+=1;
             self.catalog_edges+=c.fact.event.dependencies().len();
         }
         // History-only inputs retain the original legacy scheduler's limits.
         // Transitioning to mixed mode must fit both graph budgets, including
         // earlier history dependencies and all pending/rejected catalog facts.
-        if self.records>MAX_MIXED_OPERATIONS||self.value_bytes>MAX_CATALOG_VALUE_BYTES||
+        if self.records>MAX_MIXED_OPERATIONS||self.catalog_records>MAX_CATALOG_FACTS||self.value_bytes>MAX_CATALOG_VALUE_BYTES||
             self.catalog_edges>MAX_CATALOG_EDGES||
             (self.has_catalog&&self.mixed_edges>MAX_MIXED_EDGES){
             return Err(MixedError::Capacity);
