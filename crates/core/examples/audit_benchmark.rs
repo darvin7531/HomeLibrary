@@ -296,10 +296,140 @@ fn shadow_batch(root:&Path)->Result{
     }
     metric("batch_old_per_run_reference_1000",t);rss("shadow_batch");Ok(())
 }
+
+fn revision_disk(root:&Path)->Result<(u64,u64)>{
+    use std::os::unix::fs::MetadataExt;
+    let mut logical=0u64;let mut allocated=0u64;
+    for entry in fs::read_dir(root)?{
+        let entry=entry?;let m=entry.metadata()?;
+        if m.is_file(){
+            logical+=m.len();allocated+=m.blocks()*512;
+        }
+    }
+    Ok((logical,allocated))
+}
+
+// Dedicated processes avoid inheriting memory high-water from the earlier
+// density and index benchmarks. Linux page cache is NOT cleared on reopen.
+fn revision_audit(root:&Path,mode:&str)->Result{
+    let live=root.join("revision");let path=live.join(".projection-revision.bin");
+    let mut lib=Library::open(&live)?;let scope=lib.init_history()?;let mut batch=Vec::new();
+    let mut encoded=0usize;let start=Instant::now();
+    let mut put=|lib:&mut Library,op:MixedOperation|->Result{
+        let record=bytes(op)?;encoded+=record.len();push(lib,scope,&mut batch,record)
+    };
+    let (records,accepted,pending,run_key)=match mode{
+        "revision-values"=>{
+            // Exactly 16 MiB metadata and 4096 facts; 1024 independent
+            // histories. One origin's contiguous prefix stays admissible.
+            for i in 0..1024u64{
+                let seq=i*4+1;
+                let fields=||BTreeMap::from([(Field::Title,Value::Text("x".repeat(4096))),
+                    (Field::Description,Value::Text("y".repeat(4096)))]);
+                let run=Operation{scope,id:id(10,seq+2),schema:OP_SCHEMA,delivery:BTreeMap::new(),
+                    event:Event::RunStarted{profile:u(20),run:u(2000+i as u128),kind:RunKind::Initial,
+                        space:TextSpace{edition:u(4000+i as u128),resource_hash:[7;32],byte_len:100}}};
+                let position=Operation{scope,id:id(10,seq+3),schema:OP_SCHEMA,delivery:BTreeMap::new(),
+                    event:Event::PositionRecorded{run_start:run.id,session:u(21),byte_offset:50,kind:PositionKind::Active,supersedes:None}};
+                for op in [create(scope,seq,fields()),create(scope,seq+1,fields()),run.into(),position.into()]{
+                    put(&mut lib,op)?;
+                }
+            }
+            (4096,4096,0,Some(id(10,3)))
+        }
+        "revision-graph"=>{
+            // Same near-ceiling pending graph as the existing density mode,
+            // without index allocation or its high-water memory in this run.
+            for seq in 1..=1008{
+                put(&mut lib,cat(scope,id(10,seq),CatalogEvent::Patch{entity:work(1),generation:id(90,1),
+                    fields:BTreeMap::from([(Field::Title,FieldPatch{value:None,
+                        observed:(100..164).map(|n|id(n,1)).collect()})])}))?;
+            }
+            for seq in 1..=1207{
+                put(&mut lib,Operation{scope,id:id(20,seq),schema:OP_SCHEMA,
+                    delivery:(300..332).map(|n|(u(n),1)).collect(),
+                    event:Event::ResumeChosen{run_start:id(99,1),policy:RESUME_POLICY,selected:id(100,1),
+                        candidates:(100..164).map(|n|id(n,1)).collect(),
+                        supersedes_choices:(200..264).map(|n|id(n,1)).collect()}}.into())?;
+            }
+            (2215,0,2215,None)
+        }
+        "revision-long"=>{
+            // Full retained count concentrated in one run with an explicit
+            // supersession chain; every historical position remains evidence.
+            put(&mut lib,Operation{scope,id:id(10,1),schema:OP_SCHEMA,delivery:BTreeMap::new(),
+                event:Event::RunStarted{profile:u(20),run:u(21),kind:RunKind::Initial,
+                    space:TextSpace{edition:u(22),resource_hash:[7;32],byte_len:4096}}}.into())?;
+            for seq in 2..=4096{
+                put(&mut lib,Operation{scope,id:id(10,seq),schema:OP_SCHEMA,delivery:BTreeMap::new(),
+                    event:Event::PositionRecorded{run_start:id(10,1),session:u(23),byte_offset:seq-1,
+                        kind:PositionKind::Active,supersedes:(seq>2).then(||id(10,seq-1))}}.into())?;
+            }
+            (4096,4096,0,Some(id(10,1)))
+        }
+        _=>unreachable!("revision mode checked by main"),
+    };
+    flush(&mut lib,scope,&mut batch)?;metric("revision_ingest",start);
+    println!("AUDIT_REVISION fixture={mode} records={records} encoded_bytes={encoded} accepted={accepted} pending={pending}");
+    drop(lib);rss("revision_after_ingest");
+    let lib=Library::open(&live)?;
+    let t=Instant::now();let reference=lib.mixed_replay(scope)?;metric("revision_reference_replay",t);
+    assert_eq!(reference.accepted().len(),accepted);assert_eq!(reference.pending().len(),pending);
+    assert_eq!(reference.is_complete(),pending==0);
+    let history=run_key.map(|key|reference.history(key)).transpose()?;
+    if mode=="revision-long"{
+        assert_eq!(history.as_ref().unwrap().recommendation,Recommendation::Auto{
+            candidate:id(10,4096),byte_offset:4095,reason:ResumeReason::SingleActive});
+    }
+    drop(reference);rss("revision_reference_replay");
+    let t=Instant::now();let shadow=lib.begin_shadow_replay(scope)?;metric("revision_shadow_bootstrap",t);
+    assert_eq!(shadow.state().accepted().len(),accepted);
+    let t=Instant::now();let revision=shadow.projection_revision()?;metric("revision_encode",t);
+    let size=revision.len() as u64;assert!(size>0&&size<=64*1024*1024);
+    let checksum=Sha256::digest(&revision);
+    drop(revision);drop(shadow);rss("revision_encode");
+    let before=revision_disk(&live)?;
+    let t=Instant::now();assert_eq!(lib.rebuild_projection_revision(scope)?,size);metric("revision_first_build",t);
+    let after=revision_disk(&live)?;
+    let data=fs::read(&path)?;assert_eq!(Sha256::digest(&data),checksum);drop(data);
+    use std::os::unix::fs::MetadataExt;
+    let file=fs::metadata(&path)?;
+    assert_eq!(file.len(),size);
+    println!("AUDIT_REVISION_DISK fixture={mode} revision_bytes={size} allocated_bytes={} root_before_logical={} root_after_logical={} root_before_allocated={} root_after_allocated={}",
+        file.blocks()*512,before.0,after.0,before.1,after.1);
+    rss("revision_first_build");drop(lib);
+    let t=Instant::now();let lib=Library::open(&live)?;metric("revision_reopen_library",t);
+    let t=Instant::now();let checked=lib.verify_projection_revision(scope)?;metric("revision_reopen_verify",t);
+    assert_eq!(checked.state().accepted().len(),accepted);assert_eq!(checked.state().pending().len(),pending);
+    if let Some(key)=run_key{assert_eq!(checked.history(key)?,*history.as_ref().unwrap());}
+    assert_eq!(checked.state(),&lib.mixed_replay(scope)?);
+    drop(checked);rss("revision_reopen_verify_and_parity");
+    let mut reads=Vec::new();let mut builds=Vec::new();
+    for _ in 0..5{
+        let t=Instant::now();let checked=lib.verify_projection_revision(scope)?;reads.push(t.elapsed());
+        assert_eq!(checked.state().accepted().len(),accepted);drop(checked);
+        let t=Instant::now();assert_eq!(lib.rebuild_projection_revision(scope)?,size);builds.push(t.elapsed());
+    }
+    distribution("revision_warm_verify",reads);distribution("revision_warm_rebuild",builds);
+    assert_eq!(Sha256::digest(fs::read(&path)?),checksum);
+    assert!(!fs::read_dir(&live)?.any(|entry|entry.is_ok_and(|e|e.file_name().to_string_lossy().starts_with(".projection-revision-build-"))));
+    if let Some(key)=run_key{
+        let checked=lib.verify_projection_revision(scope)?;
+        let mut samples=Vec::new();for _ in 0..20{
+            let t=Instant::now();let view=checked.history(key)?;samples.push(t.elapsed());
+            assert_eq!(view,*history.as_ref().unwrap());
+        }
+        distribution("revision_run_projection",samples);
+    }
+    rss("revision_final");Ok(())
+}
+
 fn main()->Result{
     let dir=tempdir()?;let mode=std::env::args().nth(1).unwrap_or_else(||"dense".into());
     println!("AUDIT_ENV mode={mode} os={} arch={} sqlite={}",std::env::consts::OS,std::env::consts::ARCH,rusqlite::version());
     match mode.as_str(){"dense"=>dense(dir.path())?,"prefix"=>prefix(dir.path())?,"graph"=>graph(dir.path())?,
-        "aggregate"=>aggregate(dir.path())?,"shadow"=>shadow(dir.path())?,"shadow-batch"=>shadow_batch(dir.path())?,_=>panic!("expected dense, prefix, graph, aggregate, shadow or shadow-batch")}
+        "aggregate"=>aggregate(dir.path())?,"shadow"=>shadow(dir.path())?,"shadow-batch"=>shadow_batch(dir.path())?,
+        "revision-values"|"revision-graph"|"revision-long"=>revision_audit(dir.path(),&mode)?,
+        _=>panic!("expected dense, prefix, graph, aggregate, shadow, shadow-batch or revision-values/graph/long")}
     println!("AUDIT_RESULT {mode} ok");Ok(())
 }
