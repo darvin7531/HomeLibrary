@@ -3,7 +3,11 @@ use crate::{BackupReport, Book, BookCursor, BookPage, Checkpoint, DurableJob, Du
 use std::path::Path;
 use crate::history::{TextSpace,Scope,JournalScope,JournalReceipt,Replay,LocalHistoryCommand,Operation,DraftWrite,ProgressDraft,FreezeDraft,ProducerClaim,ProducerLease,check_batch};
 
-impl RuntimeHandle {
+impl RuntimeHandle { 
+    pub fn retention_inventory(&self)->Result<Ticket<crate::mixed_journal::RetentionInventory>>{
+        self.submit(Lane::Bulk,|lib|lib.retention_inventory())
+    }
+
     pub fn init_history(&self)->Result<Ticket<Scope>>{
         self.submit(Lane::Control,|lib|lib.init_history())
     }
