@@ -151,13 +151,13 @@ fn v11_upgrade_preserves_legacy_receipts_without_fabrication(){
     let scope=lib.init_history().unwrap();let profile=Uuid::parse_str(&lib.identity().unwrap().profile_id).unwrap();
     let cmd=start(profile);let old=lib.history_append(scope,u(1),&cmd).unwrap();drop(lib);
     let db=Connection::open(root.join("library.db")).unwrap();
-    db.execute_batch("BEGIN; DROP TABLE txt_catalog_link; DROP TABLE catalog_local_request; DELETE FROM migration WHERE version>=12; PRAGMA user_version=11; COMMIT;").unwrap();drop(db);
+    db.execute_batch("BEGIN; DROP TABLE IF EXISTS journal_capacity_profile; DROP TABLE txt_catalog_link; DROP TABLE catalog_local_request; DELETE FROM migration WHERE version>=12; PRAGMA user_version=11; COMMIT;").unwrap();drop(db);
     let mut lib=Library::open(&root).unwrap();assert_eq!(lib.history_append(scope,u(1),&cmd).unwrap(),old);
     let a=lib.catalog_append(scope,u(2),&create(work(50),"book")).unwrap();assert_eq!(a.fact.id.seq,2);
     let snap=std::fs::read_dir(root.join(".migration-backups")).unwrap().next().unwrap().unwrap().path();
     Library::verify_backup(&snap).unwrap();
     let db=Connection::open(root.join("library.db")).unwrap();
-    assert_eq!(db.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).unwrap(),13);
+    assert_eq!(db.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).unwrap(),if cfg!(feature="long-lived-journal"){14}else{13});
     assert_eq!(db.query_row("SELECT count(*) FROM catalog_local_request",[],|r|r.get::<_,i64>(0)).unwrap(),1);
 }
 #[test]
@@ -165,7 +165,7 @@ fn unsupported_v11_catalog_receipt_refuses_migration(){
     let dir=tempdir().unwrap();let root=dir.path().join("live");let mut lib=Library::open(&root).unwrap();
     let scope=lib.init_history().unwrap();let origin=Uuid::parse_str(&lib.identity().unwrap().origin_id).unwrap();drop(lib);
     let db=Connection::open(root.join("library.db")).unwrap();
-    db.execute_batch("BEGIN; DROP TABLE txt_catalog_link; DROP TABLE catalog_local_request; DELETE FROM migration WHERE version>=12; PRAGMA user_version=11; COMMIT;").unwrap();
+    db.execute_batch("BEGIN; DROP TABLE IF EXISTS journal_capacity_profile; DROP TABLE txt_catalog_link; DROP TABLE catalog_local_request; DELETE FROM migration WHERE version>=12; PRAGMA user_version=11; COMMIT;").unwrap();
     let op=MixedOperation::Catalog(CatalogEnvelope{schema:CATALOG_ENVELOPE_SCHEMA,
         fact:CatalogFact{scope,id:OpId{origin,seq:1},event:CatalogEvent::Create{entity:work(50),parent:None,fields:seed("x")}},
         delivery:BTreeMap::new()});

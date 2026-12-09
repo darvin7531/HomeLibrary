@@ -25,6 +25,11 @@ pub const MAX_DELIVERY_ORIGINS: usize = 32;
 pub const MAX_INTEGER: u64 = i64::MAX as u64;
 pub const MAX_CHOICE_REFERENCES: usize = 64;
 pub const RESUME_POLICY: u16 = 1;
+/// Legacy v13 worst-case unique dependency count (per scope). An exact-run
+/// choice has at most 128 context IDs + run + 32 delivery + predecessor;
+/// selected is already a candidate. Shared choice has no extra run ID.
+/// Preserve every v13 graph while bounding expanded history-only replay.
+pub const MAX_HISTORY_REQUIRED_EDGES: usize = 4096 * 162;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunKind { Initial, Reread }

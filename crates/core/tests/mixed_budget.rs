@@ -139,3 +139,83 @@ fn previously_overbudget_evidence_remains_exportable_and_duplicate_retry_works()
     let copy=Library::open(target).unwrap();
     assert_eq!(copy.mixed_records(scope).unwrap(),records);assert!(copy.mixed_replay(scope).is_err());
 }
+
+#[cfg(feature="long-lived-journal")]
+#[test]
+fn expanded_history_graph_exact_ceiling_and_overflow_rollback(){
+    use std::{time::Instant,fs};
+    let dir=tempdir().unwrap();let root=dir.path().join("live");
+    let mut lib=Library::open(&root).unwrap();let scope=lib.init_history().unwrap();
+    // Preserve the maximal legacy v13 graph shape: 4096 choices, 162
+    // distinct dependencies per row except the first (no predecessor).
+    // Missing references deliberately keep these records pending.
+    let records=(1..=4096).map(|n|encode_operation(&many_dependencies(scope,n)).unwrap()).collect::<Vec<_>>();
+    let extra=|seq:u64|extra_record(scope,seq);
+    let t=Instant::now();
+    for batch in records.chunks(MAX_JOURNAL_BATCH){lib.history_store(scope,batch).unwrap();}
+    let inventory=lib.retention_inventory().unwrap();
+    assert_eq!(inventory.entries[0].required_edges,MAX_HISTORY_REQUIRED_EDGES-1);
+    println!("HISTORY_GRAPH ingest_legacy_ms={:.3}",t.elapsed().as_secs_f64()*1000.);
+    let last=extra(4097);let overflow=extra(4098);
+    // Two new records together cross the graph ceiling. The transaction
+    // must roll both back, despite ample room under the expanded count cap.
+    assert!(lib.history_store(scope,&[last.clone(),overflow.clone()]).is_err());
+    assert_eq!(lib.history_records(scope).unwrap(),records);
+    assert_eq!(lib.history_store(scope,std::slice::from_ref(&last)).unwrap().inserted,1);
+    assert_eq!(lib.mixed_store(scope,std::slice::from_ref(&last)).unwrap().duplicates,1);
+    let at_cap=lib.history_records(scope).unwrap();
+    let report=lib.retention_inventory().unwrap();
+    assert_eq!(report.records.used,4097);
+    assert_eq!(report.entries[0].required_edges,MAX_HISTORY_REQUIRED_EDGES);
+    assert_eq!(report.entries[0].required_edge_limit,MAX_HISTORY_REQUIRED_EDGES);
+    assert!(report.entries[0].fits_replay_budget);
+    assert!(lib.history_store(scope,std::slice::from_ref(&overflow)).is_err());
+    assert!(lib.mixed_store(scope,std::slice::from_ref(&overflow)).is_err());
+    assert_eq!(lib.history_records(scope).unwrap(),at_cap);
+    let t=Instant::now();
+    let legacy=lib.history_replay(scope).unwrap();
+    assert_eq!(legacy.pending.len(),4097);
+    println!("HISTORY_GRAPH legacy_replay_ms={:.3}",t.elapsed().as_secs_f64()*1000.);
+    let t=Instant::now();
+    let mixed=lib.mixed_replay(scope).unwrap();
+    assert_eq!(mixed.pending(),&legacy.pending);assert_eq!(mixed.frontier(),&legacy.frontier);
+    assert_eq!(mixed.pending().values().map(BTreeSet::len).sum::<usize>(),MAX_HISTORY_REQUIRED_EDGES);
+    println!("HISTORY_GRAPH mixed_replay_ms={:.3}",t.elapsed().as_secs_f64()*1000.);
+    drop(mixed);drop(legacy);
+    // Deduplicate before budget accounting; one additional distinct edge
+    // must fail identically in both reference implementations.
+    let ops=at_cap.iter().map(|b|decode_operation(scope,b).unwrap()).collect::<Vec<_>>();
+    let duplicate=ops[0].clone();
+    assert!(replay(scope,ops.iter().cloned().chain([duplicate])).is_ok());
+    let extra=decode_operation(scope,&overflow).unwrap();
+    assert!(matches!(replay(scope,ops.iter().cloned().chain([extra.clone()])),Err(ReplayError::Capacity)));
+    assert!(matches!(replay_mixed(scope,ops.into_iter().chain([extra]).map(MixedOperation::from)),Err(MixedError::Capacity)));
+    // A previous experimental source over the new graph limit remains
+    // losslessly exportable and duplicate-only retries remain possible.
+    let db=Connection::open(root.join("library.db")).unwrap();
+    let digest=Sha256::digest(&overflow);
+    db.execute("INSERT INTO history_operation VALUES (?1,?2,?3,4098,?4,?5)",
+        params![scope.library.as_bytes().as_slice(),scope.epoch.as_bytes().as_slice(),
+            u(10).as_bytes().as_slice(),overflow,digest.as_slice()]).unwrap();drop(db);
+    let over=lib.mixed_records(scope).unwrap();assert_eq!(over.len(),4098);
+    let report=lib.retention_inventory().unwrap();
+    assert_eq!(report.entries[0].required_edges,MAX_HISTORY_REQUIRED_EDGES+1);
+    assert!(!report.entries[0].fits_replay_budget);
+    assert!(lib.history_replay(scope).is_err());assert!(lib.mixed_replay(scope).is_err());
+    assert_eq!(lib.mixed_store(scope,std::slice::from_ref(&last)).unwrap().duplicates,1);
+    assert!(lib.history_store(scope,&[extra_record(scope,4099)]).is_err());
+    assert_eq!(lib.mixed_records(scope).unwrap(),over);
+    if let Ok(status)=fs::read_to_string("/proc/self/status"){
+        for line in status.lines().filter(|l|l.starts_with("VmRSS:")||l.starts_with("VmHWM:")){
+            println!("HISTORY_GRAPH {line}");
+        }
+    }
+    println!("HISTORY_GRAPH ok edges={MAX_HISTORY_REQUIRED_EDGES}");
+}
+
+#[cfg(feature="long-lived-journal")]
+fn extra_record(scope:Scope,seq:u64)->Vec<u8>{
+    encode_operation(&Operation{scope,id:id(10,seq),schema:OP_SCHEMA,delivery:BTreeMap::new(),
+        event:Event::RunStarted{profile:u(1),run:u(10000+seq as u128),kind:RunKind::Initial,
+            space:TextSpace{edition:u(2),resource_hash:[1;32],byte_len:100}}}).unwrap()
+}
