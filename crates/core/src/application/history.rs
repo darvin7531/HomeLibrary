@@ -116,6 +116,14 @@ impl Library {
         self.db.rebuild_projection_revision(scope, &self.root, self.disk_policy)
     }
 
+    /// Integrity-only diagnostic: regenerate the exact revision with a full
+    /// reference replay, compare the file, and return its verified byte size.
+    /// No retained session, automatic repair, acceptance, or current-state
+    /// authority. Success does not imply the source is semantically complete.
+    pub fn check_projection_revision(&self, scope: Scope) -> Result<u64> {
+        self.db.check_projection_revision(scope, &self.root)
+    }
+
     /// Verify every byte against a fresh replay of the actual checked source.
     /// Missing, stale, invalid or corrupt revision is an error. For explicit
     /// diagnostic fallback use begin_shadow_replay(scope), then optionally
