@@ -92,6 +92,16 @@ pub enum Event {
         selected: OpId,
         supersedes_choices: BTreeSet<OpId>,
     },
+    /// Historical selection over one observed exact initial-run class.
+    /// No position supersession, alias rewrite or proof of local asset bytes.
+    SharedResumeChosen {
+        policy: u16,
+        runs: BTreeSet<OpId>,
+        candidates: BTreeSet<OpId>,
+        local_choices: BTreeSet<OpId>,
+        selected: OpId,
+        supersedes_choices: BTreeSet<OpId>,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -107,7 +117,7 @@ pub(super) struct Position {
 impl Event {
     pub(super) fn position(&self) -> Option<Position> {
         match self {
-            Self::RunStarted{..}|Self::ResumeChosen{..} => None,
+            Self::RunStarted{..}|Self::ResumeChosen{..}|Self::SharedResumeChosen{..} => None,
             Self::PositionRecorded{run_start,session,byte_offset,kind,supersedes} =>
                 Some(Position { run_start:*run_start,session:*session,offset:*byte_offset,
                     kind:*kind,supersedes:*supersedes,interval:None }),
@@ -137,10 +147,18 @@ impl Event {
                 Some((*run_start,candidates,*selected,supersedes_choices)),
             _=>None,
         };
+        let shared=match self {
+            Event::SharedResumeChosen{runs,candidates,local_choices,selected,supersedes_choices,..} =>
+                Some((runs,candidates,local_choices,*selected,supersedes_choices)),
+            _=>None,
+        };
         run.into_iter()
             .chain(supersedes)
             .chain(choice.into_iter().flat_map(|(r,c,s,p)|
                 std::iter::once(r).chain(std::iter::once(s)).chain(c.iter().copied()).chain(p.iter().copied())))
+            .chain(shared.into_iter().flat_map(|(r,c,l,s,p)|
+                r.iter().copied().chain(c.iter().copied()).chain(l.iter().copied())
+                    .chain(std::iter::once(s)).chain(p.iter().copied())))
     }
 }
 
