@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Result<T> = std::result::Result<T, MixedError>;
 
-fn validate(scope: Scope, op: &MixedOperation) -> Result<usize> {
+pub(super) fn validate(scope: Scope, op: &MixedOperation) -> Result<usize> {
+    if scope.library.is_nil() || scope.epoch.is_nil() { return Err(MixedError::InvalidScope); }
     match op {
         MixedOperation::History(op) => {
             history::validate_history_operation(scope, op)?;
