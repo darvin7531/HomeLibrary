@@ -434,6 +434,7 @@ fn shared_initial_mixed_stream_preserves_exact_run_provenance_without_false_gaps
         exact_run(b,101,200,RunKind::Initial,text).into(),
         pos(q,b,4,None).into(),
         exact_run(r,102,201,RunKind::Initial,text).into(),
+        exact_run(key(40,1),103,200,RunKind::Reread,text).into(),
     ];
     let state=mix(&facts);
     assert!(state.is_complete());
@@ -446,6 +447,7 @@ fn shared_initial_mixed_stream_preserves_exact_run_provenance_without_false_gaps
         .verified_initial(a,text).unwrap(),shared);
     assert!(matches!(state.verified_initial(key(10,1),text),Err(SharedHistoryError::History(HistoryError::NotRun(_)))));
     assert!(matches!(state.verified_initial(a,b"abcdefgh"),Err(SharedHistoryError::CoordinateMismatch)));
+    assert_eq!(state.verified_initial(key(40,1),text),Err(SharedHistoryError::NotInitial));
     let filtered=facts.iter().filter_map(|op|match op{MixedOperation::History(h)=>Some(h.clone()),_=>None});
     assert!(project_verified_initial(scope(),filtered,a,text).is_err());
 }
@@ -481,4 +483,17 @@ fn shared_initial_global_pending_rejection_and_collision_disable_auto() {
     let shared=state.verified_initial(a,text).unwrap();
     assert_eq!(shared.recommendation,Recommendation::Incomplete);
     assert_eq!(shared.candidate_runs,BTreeMap::from([(p,a)]));
+}
+
+#[test]
+fn shared_initial_mixed_class_capacity_is_not_silently_truncated() {
+    let text=b"abcdefgh";
+    let mut facts=vec![create(key(99,1),work(50))];
+    for i in 1..=MAX_SHARED_RUNS {
+        facts.push(exact_run(key(1000+i as u128,1),2000+i as u128,200,RunKind::Initial,text).into());
+    }
+    let anchor=key(1001,1);
+    assert_eq!(mix(&facts).verified_initial(anchor,text).unwrap().runs.len(),MAX_SHARED_RUNS);
+    facts.push(exact_run(key(9999,1),9999,200,RunKind::Initial,text).into());
+    assert_eq!(mix(&facts).verified_initial(anchor,text),Err(SharedHistoryError::Capacity));
 }
