@@ -17,7 +17,7 @@ fn records(root:&Path)->Result<Vec<Vec<u8>>>{
     Ok(stmt.query_map([],|r|r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 fn seed(root:&Path,source:&Path)->Result{
-    assert!(!cfg!(feature="long-lived-journal"));
+    if cfg!(feature="long-lived-journal"){return Err("seed requires the v13 build".into());}
     fs::write(source,TEXT)?;
     let mut lib=Library::open(root)?;
     let book=lib.import_txt(source)?;
@@ -41,7 +41,7 @@ fn seed(root:&Path,source:&Path)->Result{
     Ok(())
 }
 fn upgrade(root:&Path,backup:&Path)->Result{
-    assert!(cfg!(feature="long-lived-journal"));
+    if !cfg!(feature="long-lived-journal"){return Err("upgrade requires the v14 build".into());}
     assert_eq!(version(root)?,13);
     let source=records(root)?;
     let conn=db(root)?;
