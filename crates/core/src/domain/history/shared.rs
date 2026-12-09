@@ -1,7 +1,7 @@
 //! Verified, non-destructive initial-run view for exact TXT coordinates.
 //! No alias facts are written and no original identifiers are replaced.
 use super::{Candidate, Event, HistoryError, Interval, OpId, Operation, Recommendation,
-    RunKind, Scope, replay};
+    Replay, RunKind, Scope, replay};
 use super::projection::{choose, from_replay, normalize};
 use sha2::{Digest,Sha256};
 use std::collections::{BTreeMap,BTreeSet};
@@ -48,18 +48,38 @@ pub struct SharedHistory {
 /// Supply the same bytes and operations to obtain the same result.
 pub fn project_verified_initial(scope:Scope,input:impl IntoIterator<Item=Operation>,
     anchor:OpId,bytes:&[u8])->Result<SharedHistory,SharedHistoryError>{
+    let (text,hash)=verified_text(bytes)?;
+    let state=replay(scope,input).map_err(HistoryError::from)?;
+    let complete=state.pending.is_empty()&&state.rejected.is_empty();
+    project_initial(scope,&state,anchor,text,hash,complete)
+}
+
+fn verified_text(bytes:&[u8])->Result<(&str,[u8;32]),SharedHistoryError>{
     if bytes.is_empty()||bytes.len()>MAX_VERIFIED_TEXT_BYTES {
         return Err(SharedHistoryError::InvalidText);
     }
     let text=std::str::from_utf8(bytes).map_err(|_|SharedHistoryError::InvalidText)?;
-    let hash:[u8;32]=Sha256::digest(bytes).into();
-    let state=replay(scope,input).map_err(HistoryError::from)?;
+    Ok((text,Sha256::digest(bytes).into()))
+}
+
+/// Internal projection-only adapter. Caller must supply the entire accepted
+/// history subset of an independently replayed scope, and its actual global
+/// completeness (including non-history failures). Never re-admit a filtered
+/// origin stream; missing catalog predecessors are not history gaps.
+pub(crate) fn from_accepted(scope:Scope,state:&Replay,anchor:OpId,bytes:&[u8],complete:bool)
+    ->Result<SharedHistory,SharedHistoryError>{
+    let (text,hash)=verified_text(bytes)?;
+    project_initial(scope,state,anchor,text,hash,complete)
+}
+
+fn project_initial(scope:Scope,state:&Replay,anchor:OpId,text:&str,hash:[u8;32],complete:bool)
+    ->Result<SharedHistory,SharedHistoryError>{
     let anchor_fact=state.accepted.get(&anchor).ok_or(HistoryError::UnknownRun(anchor))?;
     let Event::RunStarted{profile,kind,space,..}=&anchor_fact.event else {
         return Err(HistoryError::NotRun(anchor).into());
     };
     if *kind!=RunKind::Initial {return Err(SharedHistoryError::NotInitial);}
-    if space.byte_len!=bytes.len() as u64||space.resource_hash!=hash {
+    if space.byte_len!=text.len() as u64||space.resource_hash!=hash {
         return Err(SharedHistoryError::CoordinateMismatch);
     }
     let mut runs=BTreeSet::new();
@@ -90,7 +110,7 @@ pub fn project_verified_initial(scope:Scope,input:impl IntoIterator<Item=Operati
     // At most 64 per-run projections, each uses the original validated replay.
     // Avoid reinterpreting a cross-run link as explicit supersession.
     for id in &runs {
-        let view=from_replay(&state,*id)?;
+        let view=from_replay(state,*id)?;
         coverage.extend(view.coverage);
         coverage_events.extend(view.coverage_events);
         for c in &view.candidates {candidate_runs.insert(c.id,*id);}
@@ -100,7 +120,7 @@ pub fn project_verified_initial(scope:Scope,input:impl IntoIterator<Item=Operati
     }
     candidates.sort_by_key(|c|c.id);
     coverage_events.sort_unstable();
-    let recommendation=if !state.pending.is_empty()||!state.rejected.is_empty(){
+    let recommendation=if !complete||!state.pending.is_empty()||!state.rejected.is_empty(){
         Recommendation::Incomplete
     }else if runs.len()==1{
         single_recommendation
