@@ -14,8 +14,30 @@ impl Library {
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref();
         let lock = RootLock::acquire(root)?;
+        let initialized = root.join(".initialized").try_exists()?;
+        let db_path = root.join("library.db");
+        if !db_path.try_exists()? {
+            let mut retained_data = initialized
+                || root.join("library.db-wal").try_exists()?
+                || root.join("library.db-shm").try_exists()?;
+            for directory in ["objects", "staging"] {
+                let path = root.join(directory);
+                if path.try_exists()? && std::fs::read_dir(path)?.next().is_some() {
+                    retained_data = true;
+                }
+            }
+            if retained_data {
+                return Err(Error::Integrity("database missing in an existing data root; restore required".into()));
+            }
+        }
         let cas = Cas::open(root)?;
-        let db = Db::open(&root.join("library.db"))?;
+        let db = Db::open(&db_path, initialized)?;
+        if !initialized {
+            let marker = std::fs::OpenOptions::new()
+                .write(true).create_new(true).open(root.join(".initialized"))?;
+            marker.sync_all()?;
+            crate::storage::sync_dir(root)?;
+        }
         Ok(Self { db, cas, _lock: lock })
     }
 
