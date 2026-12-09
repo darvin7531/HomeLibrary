@@ -25,4 +25,4 @@ pub use codec::{CodecError, MAX_OPERATION_BYTES, encode_operation, decode_operat
 pub use journal::{JournalScope, JournalReceipt, LocalHistoryCommand, MAX_JOURNAL_SCOPES, MAX_JOURNAL_RECORDS, MAX_JOURNAL_BATCH};
 pub(crate) use journal::check_batch;
 
-pub use draft::{DraftWrite,ProgressDraft,MAX_HISTORY_DRAFTS};
+pub use draft::{DraftWrite,ProgressDraft,FreezeDraft,MAX_HISTORY_DRAFTS};

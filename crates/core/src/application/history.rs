@@ -26,6 +26,12 @@ impl Library {
         self.db.save_history_checkpoint(write,&book)
     }
 
+    /// Atomically publish the exact draft version and retain a durable receipt.
+    /// No reading coverage is inferred from a checkpoint.
+    pub fn freeze_history_draft(&mut self,freeze:&FreezeDraft)->Result<Operation>{
+        self.db.freeze_history_draft(freeze)
+    }
+
     /// Read the last unpublished position in an active or archived scope.
     pub fn history_draft(&self,scope:Scope,edition:uuid::Uuid)->Result<Option<ProgressDraft>>{
         self.db.history_draft(scope,edition)
@@ -35,7 +41,7 @@ impl Library {
     pub fn history_records(&self,scope:Scope)->Result<Vec<Vec<u8>>>{self.db.history_records(scope)}
 
     /// Rebuild the experimental projection from durable bytes. No local
-    /// checkpoint mutation, persistent frontier or draft freeze yet.
+    /// checkpoint mutation or persistent accepted frontier.
     pub fn history_replay(&self,scope:Scope)->Result<Replay>{
         let records=self.history_records(scope)?;
         let ops=records.iter().map(|r|decode_operation(scope,r)

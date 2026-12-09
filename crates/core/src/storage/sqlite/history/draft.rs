@@ -4,7 +4,7 @@ use crate::storage::sqlite::{Db,progress::write_checkpoint};
 use rusqlite::{Connection,OptionalExtension,TransactionBehavior,params};
 use uuid::Uuid;
 
-fn read_draft(conn:&Connection,scope:Scope,edition:Uuid)->Result<Option<ProgressDraft>>{
+pub(super) fn read_draft(conn:&Connection,scope:Scope,edition:Uuid)->Result<Option<ProgressDraft>>{
     let data=conn.query_row("SELECT run_origin,run_seq,session,byte_offset,revision FROM history_draft
         WHERE library=?1 AND epoch=?2 AND edition_id=?3",
         params![scope.library.as_bytes().as_slice(),scope.epoch.as_bytes().as_slice(),edition.to_string()],
@@ -16,7 +16,7 @@ fn read_draft(conn:&Connection,scope:Scope,edition:Uuid)->Result<Option<Progress
     }).transpose()
 }
 
-fn validate_run(state:&Replay,draft:&ProgressDraft,book:&Book,profile:Option<Uuid>)->Result<()>{
+pub(super) fn validate_run(state:&Replay,draft:&ProgressDraft,book:&Book,profile:Option<Uuid>)->Result<()>{
     let Some(op)=state.accepted.get(&draft.run_start) else{
         return Err(Error::Invalid("draft requires an accepted run".into()));
     };

@@ -30,7 +30,7 @@ fn validate_profile(event:&Event,state:&Replay,profile:Uuid)->Result<()>{
 
 // The operation table is the sequence source; receipts prove that local
 // origin records were created through this authoring path. No second counter.
-fn prepare_append(conn:&Connection,scope:Scope,origin:Uuid,profile:Uuid,request:Uuid,
+pub(super) fn prepare_append(conn:&Connection,scope:Scope,origin:Uuid,profile:Uuid,request:Uuid,
     command:&LocalHistoryCommand)->Result<Operation>{
     let intended=command.intended(scope)?;
     let lib=scope.library.as_bytes().as_slice();let epoch=scope.epoch.as_bytes().as_slice();
@@ -112,6 +112,10 @@ impl Db{
         let origin=identity_uuid(&identity.origin_id)?;
         let profile=identity_uuid(&identity.profile_id)?;
         let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let is_freeze:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM history_freeze
+            WHERE library=?1 AND epoch=?2 AND request=?3)",
+            params![scope.library.as_bytes().as_slice(),scope.epoch.as_bytes().as_slice(),request.as_bytes().as_slice()],|r|r.get(0))?;
+        if is_freeze{return Err(Error::Invalid("request belongs to a draft freeze".into()));}
         let op=prepare_append(&tx,scope,origin,profile,request,command)?;
         tx.commit()?;
         Ok(op)

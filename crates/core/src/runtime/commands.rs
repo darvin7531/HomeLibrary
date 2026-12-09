@@ -1,7 +1,7 @@
 use super::{RuntimeHandle, Ticket, queue::{Lane, Work}};
 use crate::{BackupReport, Book, BookCursor, BookPage, Checkpoint, DurableJob, DurableJobPage, Identity, ImportStatus, RecoveryPage, RecoveryReport, Result, Verification};
 use std::path::Path;
-use crate::history::{Scope,JournalScope,JournalReceipt,Replay,LocalHistoryCommand,Operation,DraftWrite,ProgressDraft,check_batch};
+use crate::history::{Scope,JournalScope,JournalReceipt,Replay,LocalHistoryCommand,Operation,DraftWrite,ProgressDraft,FreezeDraft,check_batch};
 
 impl RuntimeHandle {
     pub fn init_history(&self)->Result<Ticket<Scope>>{
@@ -21,6 +21,10 @@ impl RuntimeHandle {
     }
     pub fn save_history_checkpoint(&self,write:DraftWrite)->Result<Ticket<ProgressDraft>>{
         self.submit(Lane::Control,move |lib|lib.save_history_checkpoint(&write))
+    }
+    pub fn freeze_history_draft(&self,freeze:FreezeDraft)->Result<Ticket<Operation>>{
+        freeze.event()?;
+        self.submit(Lane::Bulk,move |lib|lib.freeze_history_draft(&freeze))
     }
     pub fn history_draft(&self,scope:Scope,edition:uuid::Uuid)->Result<Ticket<Option<ProgressDraft>>>{
         self.submit(Lane::Control,move |lib|lib.history_draft(scope,edition))
