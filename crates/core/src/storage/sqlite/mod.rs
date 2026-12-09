@@ -5,6 +5,7 @@ mod jobs;
 pub(crate) use imports::ImportIntent;
 mod migrations;
 mod progress;
+mod recovery;
 
 use crate::{DiskPolicy, Error, Identity, Result};
 use rusqlite::Connection;

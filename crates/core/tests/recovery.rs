@@ -72,7 +72,7 @@ fn upgrade_v1_preserves_identity_and_checkpoint() {
     assert_eq!(lib.import_status().unwrap()[0].state,"interrupted");
     drop(lib);
     let db = Connection::open(root.join("library.db")).unwrap();
-    assert_eq!(db.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).unwrap(),3);
+    assert_eq!(db.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).unwrap(),4);
     drop(db);
     let snapshots: Vec<_> = fs::read_dir(root.join(".migration-backups")).unwrap().map(|e| e.unwrap().path()).collect();
     assert_eq!(snapshots.len(), 1);
@@ -142,3 +142,45 @@ fn fresh_database_does_not_need_migration_backup() {
     assert!(lib.list().unwrap().is_empty());
 }
 
+
+#[test]
+fn upgrade_v3_preserves_durable_receipts_and_old_snapshot() {
+    use homelibrary_core::DurableJobState;
+    let dir=tempdir().unwrap();
+    let root=dir.path().join("live");
+    fs::create_dir(&root).unwrap();
+    let db=Connection::open(root.join("library.db")).unwrap();
+    for (i,sql) in [
+        include_str!("../migrations/001_initial.sql"),
+        include_str!("../migrations/002_import_recovery.sql"),
+        include_str!("../migrations/003_durable_jobs.sql"),
+    ].into_iter().enumerate() {
+        db.execute_batch(sql).unwrap();
+        db.execute("INSERT INTO migration VALUES (?1,?2)",
+            params![i as i64+1,format!("{:x}",Sha256::digest(sql.as_bytes()))]).unwrap();
+    }
+    db.execute("INSERT INTO identity VALUES (1,'lib','profile','origin')",[]).unwrap();
+    let id=Uuid::new_v4().to_string();
+    db.execute("INSERT INTO durable_job(id,kind,title) VALUES (?1,'import_txt','Waiting')",[&id]).unwrap();
+    db.pragma_update(None,"user_version",3).unwrap();
+    drop(db);
+    let lib=Library::open(&root).unwrap();
+    assert_eq!(lib.identity().unwrap().library_id,"lib");
+    assert_eq!(lib.durable_job(&id).unwrap().state,DurableJobState::AwaitingSource);
+    drop(lib);
+    let db=Connection::open(root.join("library.db")).unwrap();
+    assert_eq!(db.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).unwrap(),4);
+    let cursor:Option<String>=db.query_row("SELECT last_import_id FROM recovery_cursor",[],|r|r.get(0)).unwrap();
+    assert_eq!(cursor,None);
+    drop(db);
+    let snapshot=fs::read_dir(root.join(".migration-backups")).unwrap().next().unwrap().unwrap().path();
+    assert_eq!(Library::verify_backup(&snapshot).unwrap().unfinished_imports,1);
+    let old=Connection::open_with_flags(snapshot.join("library.db"),rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(old.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).unwrap(),3);
+    drop(old);
+    let restored=dir.path().join("restored");
+    Library::restore_backup(&snapshot,&restored).unwrap();
+    let copy=Library::open(restored).unwrap();
+    assert_eq!(copy.durable_job(&id).unwrap().state,DurableJobState::AwaitingSource);
+    assert_ne!(copy.identity().unwrap().library_id,"lib");
+}

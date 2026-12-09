@@ -88,3 +88,55 @@ fn unattempted_intents_survive_restart_and_backup() {
     assert_eq!(copy.startup_recovery().completed,2);
     assert_eq!(copy.list().unwrap().len(),STARTUP_RECOVERY_LIMIT+2);
 }
+
+#[test]
+fn repeated_startups_visit_later_jobs_then_wrap() {
+    let dir=tempdir().unwrap();
+    let root=dir.path();
+    drop(Library::open(root).unwrap());
+    let first=pending(root,"first",b"repair later",false);
+    for i in 1..STARTUP_RECOVERY_LIMIT {
+        pending(root,&format!("missing-{i}"),b"missing",false);
+    }
+    pending(root,"last",b"newer book",true);
+    let lib=Library::open(root).unwrap();
+    assert_eq!(lib.startup_recovery().interrupted,STARTUP_RECOVERY_LIMIT);
+    drop(lib);
+    let lib=Library::open(root).unwrap();
+    assert_eq!(lib.startup_recovery().completed,1);
+    assert_eq!(lib.startup_recovery().attempted,1);
+    assert_eq!(lib.list().unwrap()[0].title,"last");
+    drop(lib);
+    fs::write(root.join("staging").join(format!("{first}.part")),b"repair later").unwrap();
+    let lib=Library::open(root).unwrap();
+    assert_eq!(lib.startup_recovery().completed,1);
+    assert_eq!(lib.startup_recovery().attempted,STARTUP_RECOVERY_LIMIT);
+    assert_eq!(lib.list().unwrap().len(),2);
+}
+
+#[test]
+fn restored_root_starts_new_recovery_pass() {
+    let dir=tempdir().unwrap();
+    let root=dir.path().join("live");
+    let snapshot=dir.path().join("snapshot");
+    let restored=dir.path().join("restored");
+    drop(Library::open(&root).unwrap());
+    for i in 0..STARTUP_RECOVERY_LIMIT {
+        pending(&root,&format!("missing-{i}"),b"missing",false);
+    }
+    pending(&root,"later",b"newer",true);
+    let lib=Library::open(&root).unwrap();
+    assert_eq!(lib.startup_recovery().interrupted,STARTUP_RECOVERY_LIMIT);
+    assert_eq!(lib.backup(&snapshot).unwrap().unfinished_imports,STARTUP_RECOVERY_LIMIT+1);
+    Library::restore_backup(&snapshot,&restored).unwrap();
+    let copy=Library::open(&restored).unwrap();
+    assert_eq!(copy.startup_recovery().interrupted,STARTUP_RECOVERY_LIMIT);
+    drop(copy);
+    let copy=Library::open(&restored).unwrap();
+    assert_eq!(copy.startup_recovery().completed,1);
+    assert_eq!(copy.list().unwrap()[0].title,"later");
+    drop(copy);
+    drop(lib);
+    let live=Library::open(root).unwrap();
+    assert_eq!(live.startup_recovery().completed,1);
+}

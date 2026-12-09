@@ -117,9 +117,10 @@ impl Library {
     }
 
     pub(super) fn recover_imports(&mut self) -> Result<()> {
-        let page = self.recovery_page(0, crate::STARTUP_RECOVERY_LIMIT)?;
+        let page = self.db.startup_recovery_page(crate::STARTUP_RECOVERY_LIMIT)?;
         let mut report = RecoveryReport { attempted: page.job_ids.len(), next_after: page.next_after, ..RecoveryReport::default() };
         for id in page.job_ids {
+            self.db.advance_recovery_cursor(&id)?;
             match self.retry_import(&id) {
                 Ok(_) => report.completed += 1,
                 Err(e @ Error::Sqlite(_)) => return Err(e),

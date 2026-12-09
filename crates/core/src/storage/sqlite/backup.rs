@@ -50,7 +50,14 @@ impl Db {
     pub(crate) fn reset_snapshot_identity(path: &Path) -> Result<()> {
         let mut conn = Connection::open(path)?;
         conn.pragma_update(None, "synchronous", "FULL")?;
+        let version = migrations::validate(&conn)?;
         let tx = conn.transaction()?;
+        if version >= 4 {
+            let changed = tx.execute("UPDATE recovery_cursor SET last_import_id=NULL WHERE singleton=1",[])?;
+            if changed != 1 {
+                return Err(Error::Integrity("snapshot recovery cursor missing".into()));
+            }
+        }
         let changed = tx.execute(
             "UPDATE identity SET library_id=?1,profile_id=?2,origin_id=?3 WHERE singleton=1",
             params![Uuid::new_v4().to_string(), Uuid::new_v4().to_string(), Uuid::new_v4().to_string()],
