@@ -1,0 +1,26 @@
+use super::Library;
+use crate::{Error,Result,history::*};
+
+impl Library {
+    /// Explicit local initialization; not a membership or pairing operation.
+    pub fn init_history(&mut self)->Result<Scope>{self.db.init_history()}
+    pub fn history_scopes(&self)->Result<Vec<JournalScope>>{self.db.history_scopes()}
+
+    /// Store envelope-valid canonical records atomically. Pending and
+    /// semantically rejected facts remain evidence; receipt is NOT an ACK.
+    pub fn history_store(&mut self,scope:Scope,records:&[Vec<u8>])->Result<JournalReceipt>{
+        self.db.history_store(scope,records)
+    }
+
+    /// Includes archived read-only scope records after isolated restore.
+    pub fn history_records(&self,scope:Scope)->Result<Vec<Vec<u8>>>{self.db.history_records(scope)}
+
+    /// Rebuild the experimental projection from durable bytes. No local
+    /// checkpoint mutation, persistent frontier or draft freeze yet.
+    pub fn history_replay(&self,scope:Scope)->Result<Replay>{
+        let records=self.history_records(scope)?;
+        let ops=records.iter().map(|r|decode_operation(scope,r)
+            .map_err(|e|Error::Integrity(format!("stored history: {e}")))).collect::<Result<Vec<_>>>()?;
+        replay(scope,ops).map_err(|e|Error::Integrity(format!("history replay: {e}")))
+    }
+}

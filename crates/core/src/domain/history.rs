@@ -7,6 +7,7 @@ mod choice;
 mod equivalence;
 mod shared;
 mod codec;
+mod journal;
 
 pub use model::*;
 pub use replay::{Replay, ReplayError, Rejection, replay};
@@ -19,3 +20,6 @@ pub use equivalence::{RunRelation, compare_runs};
 pub use shared::{SharedHistory, SharedHistoryError, MAX_SHARED_RUNS, MAX_VERIFIED_TEXT_BYTES, project_verified_initial};
 
 pub use codec::{CodecError, MAX_OPERATION_BYTES, encode_operation, decode_operation};
+
+pub use journal::{JournalScope, JournalReceipt, MAX_JOURNAL_SCOPES, MAX_JOURNAL_RECORDS, MAX_JOURNAL_BATCH};
+pub(crate) use journal::check_batch;

@@ -7,6 +7,7 @@ pub(crate) mod backup;
 mod checkpoint;
 pub(crate) mod ports;
 mod jobs;
+mod history;
 pub(crate) mod reading;
 
 pub struct Library {

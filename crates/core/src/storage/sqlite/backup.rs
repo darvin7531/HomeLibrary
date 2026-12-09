@@ -49,6 +49,7 @@ impl Db {
         }
         let db = Self { conn };
         db.identity()?;
+        if version>=6 {db.verify_history()?;}
         let mut unfinished: i64 = db.conn.query_row("SELECT count(*) FROM import_job WHERE state!='completed'", [], |r|r.get(0))?;
         if version >= 3 {
             let waiting: i64 = db.conn.query_row(
@@ -72,6 +73,11 @@ impl Db {
             if changed != 1 {
                 return Err(Error::Integrity("snapshot recovery cursor missing".into()));
             }
+        }
+        if version>=6 {
+            // Preserve historical bytes under their original identities. The
+            // restored isolated library must never append to the old scope.
+            tx.execute("UPDATE history_scope SET active=0 WHERE active=1",[])?;
         }
         let changed = tx.execute(
             "UPDATE identity SET library_id=?1,profile_id=?2,origin_id=?3 WHERE singleton=1",

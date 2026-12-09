@@ -1,8 +1,25 @@
 use super::{RuntimeHandle, Ticket, queue::{Lane, Work}};
 use crate::{BackupReport, Book, BookCursor, BookPage, Checkpoint, DurableJob, DurableJobPage, Identity, ImportStatus, RecoveryPage, RecoveryReport, Result, Verification};
 use std::path::Path;
+use crate::history::{Scope,JournalScope,JournalReceipt,Replay,check_batch};
 
 impl RuntimeHandle {
+    pub fn init_history(&self)->Result<Ticket<Scope>>{
+        self.submit(Lane::Control,|lib|lib.init_history())
+    }
+    pub fn history_scopes(&self)->Result<Ticket<Vec<JournalScope>>>{
+        self.submit(Lane::Control,|lib|lib.history_scopes())
+    }
+    pub fn history_store(&self,scope:Scope,records:Vec<Vec<u8>>)->Result<Ticket<JournalReceipt>>{
+        check_batch(&records)?;
+        self.submit(Lane::Bulk,move |lib|lib.history_store(scope,&records))
+    }
+    pub fn history_records(&self,scope:Scope)->Result<Ticket<Vec<Vec<u8>>>>{
+        self.submit(Lane::Bulk,move |lib|lib.history_records(scope))
+    }
+    pub fn history_replay(&self,scope:Scope)->Result<Ticket<Replay>>{
+        self.submit(Lane::Bulk,move |lib|lib.history_replay(scope))
+    }
     pub fn identity(&self) -> Result<Ticket<Identity>> {
         self.submit(Lane::Control, |lib| lib.identity())
     }
