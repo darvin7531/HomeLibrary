@@ -133,11 +133,19 @@ pub(super) fn next_sequence(last:u64)->Result<u64>{
         .ok_or_else(||Error::Integrity("local sequence overflow".into()))
 }
 pub(super) fn insert_local(conn:&Connection,scope:Scope,id:OpId,request:Uuid,encoded:&[u8])->Result<()>{
+    insert_local_with(conn,scope,id,request,encoded,||Ok(()))
+}
+
+// Internal observation between canonical row and receipt; the caller owns
+// the transaction. Normal paths use a no-op; no public fault-injection API.
+pub(super) fn insert_local_with(conn:&Connection,scope:Scope,id:OpId,request:Uuid,encoded:&[u8],
+    observe:impl FnOnce()->Result<()>)->Result<()>{
     let lib=scope.library.as_bytes().as_slice();let epoch=scope.epoch.as_bytes().as_slice();
     let origin=id.origin.as_bytes().as_slice();let req=request.as_bytes().as_slice();
     let digest:[u8;32]=Sha256::digest(encoded).into();
     conn.execute("INSERT INTO history_operation(library,epoch,origin,seq,record,digest) VALUES (?1,?2,?3,?4,?5,?6)",
         params![lib,epoch,origin,id.seq as i64,encoded,digest.as_slice()])?;
+    observe()?;
     conn.execute("INSERT INTO history_local_request(library,epoch,request,origin,seq) VALUES (?1,?2,?3,?4,?5)",
         params![lib,epoch,req,origin,id.seq as i64])?;
     Ok(())
