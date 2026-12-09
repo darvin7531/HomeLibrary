@@ -97,3 +97,33 @@ pub(super) fn apply(conn: &mut Connection) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(all(test,feature="long-lived-journal"))]
+mod capacity_tests{
+    use super::*;
+    #[test]
+    fn v14_marker_is_required_and_migration_is_idempotent(){
+        let mut conn=Connection::open_in_memory().unwrap();
+        conn.pragma_update(None,"foreign_keys","ON").unwrap();
+        apply(&mut conn).unwrap();
+        assert_eq!(validate(&conn).unwrap(),14);
+        apply(&mut conn).unwrap();
+        assert_eq!(validate(&conn).unwrap(),14);
+        conn.execute("DELETE FROM journal_capacity_profile",[]).unwrap();
+        assert!(matches!(validate(&conn),Err(Error::Schema(message)) if message.contains("invalid journal capacity marker")));
+        assert!(apply(&mut conn).is_err());
+        assert_eq!(conn.query_row("SELECT count(*) FROM journal_capacity_profile",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    }
+    #[test]
+    fn altered_capacity_or_missing_migration_ledger_never_repaired(){
+        let mut conn=Connection::open_in_memory().unwrap();
+        apply(&mut conn).unwrap();
+        conn.pragma_update(None,"ignore_check_constraints","ON").unwrap();
+        conn.execute("UPDATE journal_capacity_profile SET max_records=4096",[]).unwrap();
+        assert!(matches!(validate(&conn),Err(Error::Schema(message)) if message.contains("invalid journal capacity marker")));
+        conn.execute("UPDATE journal_capacity_profile SET max_records=32768",[]).unwrap();
+        conn.execute("DELETE FROM migration WHERE version=14",[]).unwrap();
+        assert!(matches!(apply(&mut conn),Err(Error::Schema(message)) if message.contains("ledger length mismatch")));
+        assert_eq!(conn.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).unwrap(),14);
+    }
+}
