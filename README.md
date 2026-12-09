@@ -119,3 +119,5 @@ E1.12 avoids the redundant replay during draft publication and double decoding o
 E1.13 adds the experimental pure Rust catalog reference reducer: field-level conflicts, generation/delete barriers, parent visibility, explicit metadata clears and deterministic projection from a complete typed fact set. Not yet connected to SQLite, import or synchronization. See docs/e1.md.
 
 E1.14 adds pure local catalog command preparation with exact field, generation, parent and restore-review contexts. No durable append or sequence allocation yet. See docs/e1.md.
+
+E1.15 adds a bounded typed mixed-domain replay: history and catalog share one origin/sequence prefix while keeping domain-specific semantic references. No codec or storage change. See docs/e1.md.

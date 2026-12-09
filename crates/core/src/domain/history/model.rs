@@ -128,21 +128,26 @@ pub struct Operation {
     pub event: Event,
 }
 
-impl Operation {
-    pub(super) fn required(&self) -> impl Iterator<Item=OpId> + '_ {
-        let predecessor=(self.id.seq>1).then(|| OpId{origin:self.id.origin,seq:self.id.seq-1});
-        let (run, supersedes)=self.event.position()
+impl Event {
+    pub(crate) fn semantic_dependencies(&self) -> impl Iterator<Item=OpId> + '_ {
+        let (run, supersedes)=self.position()
             .map_or((None,None),|p|(Some(p.run_start),p.supersedes));
-        let choice=match &self.event {
+        let choice=match self {
             Event::ResumeChosen{run_start,candidates,selected,supersedes_choices,..} =>
                 Some((*run_start,candidates,*selected,supersedes_choices)),
             _=>None,
         };
-        predecessor.into_iter()
-            .chain(self.delivery.iter().map(|(origin,seq)|OpId{origin:*origin,seq:*seq}))
-            .chain(run)
+        run.into_iter()
             .chain(supersedes)
             .chain(choice.into_iter().flat_map(|(r,c,s,p)|
                 std::iter::once(r).chain(std::iter::once(s)).chain(c.iter().copied()).chain(p.iter().copied())))
+    }
+}
+
+impl Operation {
+    pub(crate) fn required(&self) -> impl Iterator<Item=OpId> + '_ {
+        let predecessor=(self.id.seq>1).then(|| OpId{origin:self.id.origin,seq:self.id.seq-1});
+        predecessor.into_iter().chain(self.delivery.iter().map(|(origin,seq)|OpId{origin:*origin,seq:*seq}))
+            .chain(self.event.semantic_dependencies())
     }
 }

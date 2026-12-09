@@ -43,7 +43,7 @@ fn valid_key(id:OpId)->bool {
     !id.origin.is_nil() && (1..=MAX_INTEGER).contains(&id.seq)
 }
 
-pub(super) fn validate(scope:Scope,op:&Operation)->Result<(),ReplayError>{
+pub(crate) fn validate(scope:Scope,op:&Operation)->Result<(),ReplayError>{
     if scope.library.is_nil()||scope.epoch.is_nil(){return Err(ReplayError::InvalidScope);}
     let id=op.id;
     let invalid=|reason|ReplayError::Invalid{id,reason};
@@ -79,7 +79,7 @@ pub(super) fn validate(scope:Scope,op:&Operation)->Result<(),ReplayError>{
     Ok(())
 }
 
-fn semantics(op:&Operation,accepted:&BTreeMap<OpId,Operation>)->Result<(),Rejection>{
+pub(crate) fn semantics(op:&Operation,accepted:&BTreeMap<OpId,Operation>)->Result<(),Rejection>{
     if let Event::ResumeChosen{run_start,policy,candidates,supersedes_choices,..}=&op.event {
         if !matches!(accepted[run_start].event,Event::RunStarted{..}) {
             return Err(Rejection::NotRunStart);

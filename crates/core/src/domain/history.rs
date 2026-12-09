@@ -30,3 +30,5 @@ pub(crate) use journal::check_batch;
 pub use draft::{DraftWrite,ProgressDraft,FreezeDraft,MAX_HISTORY_DRAFTS};
 
 pub use producer::{ProducerClaim,ProducerLease,MAX_HISTORY_PRODUCERS};
+
+pub(crate) use replay::{validate as validate_history_operation, semantics as history_semantics};

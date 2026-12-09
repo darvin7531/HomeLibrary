@@ -72,7 +72,7 @@ impl CatalogEvent {
         }
     }
 
-    pub(super) fn dependencies(&self) -> BTreeSet<OpId> {
+    pub(crate) fn dependencies(&self) -> BTreeSet<OpId> {
         match self {
             Self::Create { parent, .. } => parent.iter().copied().collect(),
             Self::Delete { generation, .. } => BTreeSet::from([*generation]),
