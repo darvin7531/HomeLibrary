@@ -14,6 +14,10 @@ impl RuntimeHandle {
         check_batch(&records)?;
         self.submit(Lane::Bulk,move |lib|lib.history_store(scope,&records))
     }
+    pub fn mixed_store(&self,scope:Scope,records:Vec<Vec<u8>>)->Result<Ticket<JournalReceipt>>{
+        crate::mixed_journal::check_mixed_batch(&records)?;
+        self.submit(Lane::Bulk,move |lib|lib.mixed_store(scope,&records))
+    }
     pub fn history_append(&self,scope:Scope,request:uuid::Uuid,command:LocalHistoryCommand)->Result<Ticket<Operation>>{
         if request.is_nil(){return Err(crate::Error::Invalid("nil local history request".into()));}
         command.intended(scope)?;

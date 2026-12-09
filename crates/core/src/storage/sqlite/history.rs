@@ -137,18 +137,36 @@ impl Db {
 
     pub(crate) fn history_store(&mut self,scope:Scope,input:&[Vec<u8>])->Result<JournalReceipt>{
         check_batch(input)?;
+        self.store_records(scope,input,false)
+    }
+
+    pub(crate) fn mixed_store(&mut self,scope:Scope,input:&[Vec<u8>])->Result<JournalReceipt>{
+        crate::mixed_journal::check_mixed_batch(input)?;
+        self.store_records(scope,input,true)
+    }
+
+    // One insertion path for both APIs. The legacy API keeps its narrower
+    // format and size contract; the mixed API stores evidence, not acceptance.
+    fn store_records(&mut self,scope:Scope,input:&[Vec<u8>],mixed:bool)->Result<JournalReceipt>{
         if !self.checked_scopes()?.iter().any(|s|s.scope==scope&&s.active){
             return Err(Error::Invalid("journal scope is absent or archived".into()));
         }
         // Decode every input before starting the write transaction.
-        let ops=input.iter().map(|bytes|decode_operation(scope,bytes)
-            .map_err(|e|Error::Invalid(format!("history record: {e}")))).collect::<Result<Vec<_>>>()?;
+        let ids=input.iter().map(|bytes|{
+            if mixed{
+                decode_mixed(scope,bytes).map(|op|op.id())
+                    .map_err(|e|Error::Invalid(format!("mixed record: {e}")))
+            }else{
+                decode_operation(scope,bytes).map(|op|op.id)
+                    .map_err(|e|Error::Invalid(format!("history record: {e}")))
+            }
+        }).collect::<Result<Vec<_>>>()?;
         // A received record cannot claim our local origin or reserve a
         // sequence number. Local command receipts are the only authoring path.
         let local=Uuid::parse_str(&self.identity()?.origin_id)
             .map_err(|_|Error::Integrity("history requires UUID origin identity".into()))?;
         if local.is_nil(){return Err(Error::Integrity("nil local origin".into()));}
-        if ops.iter().any(|op|op.id.origin==local){
+        if ids.iter().any(|id|id.origin==local){
             return Err(Error::Invalid("received record claims local origin".into()));
         }
         // Invalidate before any potential journal mutation, even on failure.
@@ -156,15 +174,15 @@ impl Db {
         let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (mut total,mut bytes)=usage(&tx)?;
         let mut receipt=JournalReceipt{inserted:0,duplicates:0};
-        for (op,record) in ops.iter().zip(input){
+        for (id,record) in ids.iter().zip(input){
             let lib=scope.library.as_bytes().as_slice();let epoch=scope.epoch.as_bytes().as_slice();
-            let origin=op.id.origin.as_bytes().as_slice();let seq=op.id.seq as i64;
+            let origin=id.origin.as_bytes().as_slice();let seq=id.seq as i64;
             let old:Option<(Vec<u8>,Vec<u8>)>=tx.query_row(
                 "SELECT record,digest FROM history_operation WHERE library=?1 AND epoch=?2 AND origin=?3 AND seq=?4",
                 params![lib,epoch,origin,seq],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
             if let Some((old,digest))=old{
                 decoded_mixed(scope,origin,seq,&old,&digest)?;
-                if old!=*record{return Err(Error::Integrity(format!("conflicting immutable journal operation {:?}",op.id)));}
+                if old!=*record{return Err(Error::Integrity(format!("conflicting immutable journal operation {:?}",id)));}
                 receipt.duplicates+=1;
             }else{
                 check_room(total,bytes,record.len())?;
@@ -215,5 +233,17 @@ impl Db {
         }
         if seen!=total{return Err(Error::Integrity("journal scope inventory mismatch".into()));}
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod capacity_tests{
+    use super::*;
+    #[test]
+    fn retained_capacity_exact_boundaries(){
+        assert!(check_room(MAX_JOURNAL_RECORDS-1,MAX_JOURNAL_BYTES-32,32).is_ok());
+        assert!(check_room(MAX_JOURNAL_RECORDS-1,MAX_JOURNAL_BYTES-32,33).is_err());
+        assert!(check_room(MAX_JOURNAL_RECORDS,0,1).is_err());
+        assert!(check_room(0,MAX_JOURNAL_BYTES,1).is_err());
     }
 }
