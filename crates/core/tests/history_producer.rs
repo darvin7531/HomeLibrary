@@ -109,7 +109,7 @@ fn v9_pending_draft_can_be_claimed_without_losing_position(){
     let (mut lib,w,claim)=setup(&root,&dir.path().join("book.txt"));
     let d=lib.save_history_checkpoint(&w).unwrap();drop(lib);
     let db=Connection::open(root.join("library.db")).unwrap();
-    db.execute_batch("BEGIN; DROP TABLE txt_catalog_link; DROP TABLE catalog_local_request; DROP TABLE history_producer; DELETE FROM migration WHERE version>=10; PRAGMA user_version=9; COMMIT;").unwrap();drop(db);
+    db.execute_batch("BEGIN; DROP TABLE IF EXISTS journal_capacity_profile; DROP TABLE txt_catalog_link; DROP TABLE catalog_local_request; DROP TABLE history_producer; DELETE FROM migration WHERE version>=10; PRAGMA user_version=9; COMMIT;").unwrap();drop(db);
     let mut lib=Library::open(&root).unwrap();
     assert_eq!(lib.history_draft(w.scope,w.edition).unwrap(),Some(d.clone()));
     let lease=lib.claim_history_producer(&claim).unwrap();
