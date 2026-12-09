@@ -101,16 +101,25 @@ fn dense(root:&Path)->Result{
     let extra=bytes(create(scope,4093,seed(1)))?;
     assert_eq!(h.mixed_store(scope,last.clone())?.wait()?.inserted,4);
     assert_eq!(h.mixed_store(scope,vec![last[0].clone()])?.wait()?.duplicates,1);
-    assert!(h.mixed_store(scope,vec![extra])?.wait().is_err());
+    // This fixture deliberately reaches 4096 records, not the v14 root cap.
+    // In v14 the fifth small creation is valid; test it only after the
+    // original four-record diagnostic index update has been verified.
+    if MAX_JOURNAL_RECORDS==4096{assert!(h.mixed_store(scope,vec![extra.clone()])?.wait().is_err());}
     let t=Instant::now();let update=h.update_journal_index(scope)?.wait()?;
     metric("dense_index_update_four",t);assert_eq!(update.inserted,4);assert_eq!(update.affected.len(),4);
     assert_eq!(update.report.records,4096);
-    let state=h.mixed_replay(scope)?.wait()?;assert!(state.is_complete());assert_eq!(state.accepted().len(),MAX_JOURNAL_RECORDS);
+    let state=h.mixed_replay(scope)?.wait()?;assert!(state.is_complete());assert_eq!(state.accepted().len(),4096);
     drop(state);rt.shutdown()?;rss("dense_full");
     let lib=Library::open(&live)?;let t=Instant::now();let report=lib.rebuild_journal_index(scope)?;
     metric("dense_index_build_4096",t);assert_eq!(report.records,4096);assert!(report.fits_replay_budget);
     let t=Instant::now();assert_eq!(lib.verify_journal_index(scope)?,report);metric("dense_index_verify_4096",t);
-    println!("AUDIT_INDEX dense bytes={} edges={}",report.index_bytes,report.required_edges);rss("dense_index");Ok(())
+    println!("AUDIT_INDEX dense bytes={} edges={}",report.index_bytes,report.required_edges);rss("dense_index");
+    if MAX_JOURNAL_RECORDS>4096{
+        let mut lib=lib;
+        assert_eq!(lib.mixed_store(scope,&[extra])?.inserted,1);
+        assert_eq!(lib.mixed_replay(scope)?.accepted().len(),4097);
+    }
+    Ok(())
 }
 fn prefix(root:&Path)->Result{
     let mut lib=Library::open(root.join("prefix"))?;let scope=lib.init_history()?;let start=Instant::now();
