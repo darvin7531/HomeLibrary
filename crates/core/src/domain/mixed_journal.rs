@@ -9,6 +9,9 @@ pub use shadow::{ShadowReplay,ShadowReplayError,ShadowReplayUpdate,ShadowReplayP
 pub use index::{JournalIndexReport,JournalIndexUpdate};
 pub(crate) use index::IndexedFact;
 mod retention;
+mod retention_cut;
+pub use retention_cut::{RetentionCut,RetentionCutReport,CutEdges,RetentionPin};
+pub(crate) use retention_cut::analyze as analyze_retention_cut;
 pub use retention::{RetentionInventory,RetentionUsage,RetainedScope,RetainedOrigin,RetainedLocalRows};
 mod recovery;
 mod txt_bridge;

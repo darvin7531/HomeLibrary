@@ -2,6 +2,13 @@ use super::Library;
 use crate::{Result,history::*,mixed_journal::MixedReplay};
 
 impl Library {
+    /// Analyze an explicit inclusive per-origin cut. Never removes facts
+    /// or authorizes compaction, even for a closed accepted prefix.
+    pub fn analyze_retention_cut(&self,cut:crate::mixed_journal::RetentionCut)
+        ->Result<crate::mixed_journal::RetentionCutReport>{
+        self.db.analyze_retention_cut(cut)
+    }
+
     /// Checked resource inventory across all retained scopes, including
     /// archives. No compaction authority or semantic acceptance claim.
     pub fn retention_inventory(&self)->Result<crate::mixed_journal::RetentionInventory>{

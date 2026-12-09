@@ -3,7 +3,13 @@ use crate::{BackupReport, Book, BookCursor, BookPage, Checkpoint, DurableJob, Du
 use std::path::Path;
 use crate::history::{TextSpace,Scope,JournalScope,JournalReceipt,Replay,LocalHistoryCommand,Operation,DraftWrite,ProgressDraft,FreezeDraft,ProducerClaim,ProducerLease,check_batch};
 
-impl RuntimeHandle { 
+impl RuntimeHandle {
+    pub fn analyze_retention_cut(&self,cut:crate::mixed_journal::RetentionCut)
+        ->Result<Ticket<crate::mixed_journal::RetentionCutReport>>{
+        cut.validate()?;
+        self.submit(Lane::Bulk,move |lib|lib.analyze_retention_cut(cut))
+    }
+ 
     pub fn retention_inventory(&self)->Result<Ticket<crate::mixed_journal::RetentionInventory>>{
         self.submit(Lane::Bulk,|lib|lib.retention_inventory())
     }
