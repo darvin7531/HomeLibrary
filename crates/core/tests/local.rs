@@ -83,3 +83,23 @@ fn interrupted_import_is_retained_and_retryable() {
     let state: String = db.query_row("SELECT state FROM import_job WHERE id='old'", [], |r| r.get(0)).unwrap();
     assert_eq!(state, "interrupted");
 }
+
+#[test]
+fn missing_database_does_not_initialize_over_existing_library() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("root");
+    let lib = Library::open(&root).unwrap();
+    drop(lib);
+    fs::remove_file(root.join("library.db")).unwrap();
+    assert!(matches!(Library::open(&root), Err(Error::Integrity(_))));
+    assert!(!root.join("library.db").exists());
+}
+
+#[test]
+fn initialized_empty_database_is_not_reset() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("root");
+    drop(Library::open(&root).unwrap());
+    fs::write(root.join("library.db"), []).unwrap();
+    assert!(matches!(Library::open(&root), Err(Error::Integrity(_))));
+}
