@@ -163,7 +163,8 @@ pub fn read_archive_segment(expected:ArchiveRange,mut reader:impl Read)
         }
         let mut bytes=vec![0;len];
         exact(&mut reader,&mut bytes)?;
-        if Sha256::digest(&bytes).as_slice()!=&frame[4..]{
+        let record_digest:[u8;32]=Sha256::digest(&bytes).into();
+        if record_digest!=frame[4..]{
             return Err(ArchiveSegmentError::Digest);
         }
         check_record(expected,index,&bytes)?;
@@ -182,4 +183,130 @@ pub fn read_archive_segment(expected:ArchiveRange,mut reader:impl Read)
     Ok(ArchiveSegment{manifest:ArchiveSegmentManifest{range:expected,records:count,
         payload_bytes:payload,encoded_bytes:HEADER+count*RECORD_HEADER+payload+CHECKSUM,
         digest:checksum},records})
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use crate::{history::{Operation,Event,RunKind,TextSpace,PositionKind,OP_SCHEMA,encode_operation},
+        catalog::{CatalogEvent,CatalogFact,EntityId,EntityKind,Field,Value},
+        mixed_journal::{CatalogEnvelope,CATALOG_ENVELOPE_SCHEMA,MixedOperation,encode_mixed}};
+    use std::collections::BTreeMap;
+    fn u(n:u128)->Uuid{Uuid::from_u128(n)}
+    fn range(first:u64,last:u64)->ArchiveRange{
+        ArchiveRange{scope:Scope{library:u(1),epoch:u(2)},origin:u(99),first,last}
+    }
+    fn id(seq:u64)->OpId{OpId{origin:u(99),seq}}
+    fn run(seq:u64)->Vec<u8>{
+        encode_operation(&Operation{scope:range(1,1).scope,id:id(seq),schema:OP_SCHEMA,
+            delivery:BTreeMap::new(),event:Event::RunStarted{profile:u(3),run:u(4),kind:RunKind::Initial,
+                space:TextSpace{edition:u(5),resource_hash:[6;32],byte_len:100}}}).unwrap()
+    }
+    fn pos(seq:u64,offset:u64)->Vec<u8>{
+        encode_operation(&Operation{scope:range(1,1).scope,id:id(seq),schema:OP_SCHEMA,
+            delivery:BTreeMap::new(),event:Event::PositionRecorded{run_start:id(1),session:u(7),
+                byte_offset:offset,kind:PositionKind::Active,supersedes:None}}).unwrap()
+    }
+    fn resign(bytes:&mut [u8]){
+        let end=bytes.len()-CHECKSUM;
+        let digest=Sha256::digest(&bytes[..end]);bytes[end..].copy_from_slice(&digest);
+    }
+    #[test]
+    fn golden_segment_preserves_original_canonical_record_bytes(){
+        let records=vec![run(1)];
+        let bytes=encode_archive_segment(range(1,1),&records).unwrap();
+        assert_eq!(bytes.len(),289);
+        assert_eq!(records[0].len(),153);
+        assert_eq!(format!("{:x}",Sha256::digest(&bytes[..bytes.len()-32])),
+            "73bb6719ad4a41849f63e8fd1cab9e0464565c90fa3cfe8ab1ef88fa15c38f45");
+        let segment=read_archive_segment(range(1,1),bytes.as_slice()).unwrap();
+        assert_eq!(segment.records(),records);
+        assert_eq!(segment.manifest().range,range(1,1));
+        assert_eq!(segment.manifest().payload_bytes,153);
+        assert_eq!(segment.manifest().encoded_bytes,289);
+        assert_eq!(segment.manifest().records,1);
+        assert_eq!(segment.manifest().digest.as_slice(),&bytes[bytes.len()-32..]);
+        assert_eq!(encode_archive_segment(range(1,1),segment.records()).unwrap(),bytes);
+    }
+
+    #[test]
+    fn mixed_segment_and_short_reads_preserve_opaque_records_in_order(){
+        let scope=range(1,3).scope;
+        let catalog=encode_mixed(&MixedOperation::Catalog(CatalogEnvelope{schema:CATALOG_ENVELOPE_SCHEMA,
+            delivery:BTreeMap::new(),fact:CatalogFact{scope,id:id(2),event:CatalogEvent::Create{
+                entity:EntityId{kind:EntityKind::Work,id:u(88)},parent:None,
+                fields:BTreeMap::from([(Field::Title,Value::Text("book".into()))])}}})).unwrap();
+        let records=vec![run(1),catalog,pos(3,10)];
+        let bytes=encode_archive_segment(range(1,3),&records).unwrap();
+        struct Short<R>(R);
+        impl<R:Read> Read for Short<R>{
+            fn read(&mut self,buf:&mut [u8])->io::Result<usize>{
+                let n=buf.len().min(3);self.0.read(&mut buf[..n])
+            }
+        }
+        let segment=read_archive_segment(range(1,3),Short(bytes.as_slice())).unwrap();
+        assert_eq!(segment.into_records(),records);
+        let mut reordered=records.clone();reordered.swap(0,1);
+        assert!(matches!(encode_archive_segment(range(1,3),&reordered),Err(ArchiveSegmentError::Key)));
+        let gap=vec![records[0].clone(),records[2].clone()];
+        assert!(encode_archive_segment(range(1,2),&gap).is_err());
+        assert!(encode_archive_segment(range(1,3),&gap).is_err());
+        let duplicate=vec![records[0].clone(),records[0].clone()];
+        assert!(encode_archive_segment(range(1,2),&duplicate).is_err());
+        // A non-prefix segment is evidence only, even without predecessor.
+        let tail=vec![records[2].clone()];
+        let bytes=encode_archive_segment(range(3,3),&tail).unwrap();
+        assert_eq!(read_archive_segment(range(3,3),bytes.as_slice()).unwrap().into_records(),tail);
+    }
+
+    #[test]
+    fn refuses_truncation_trailing_unknown_context_and_forged_frames(){
+        let records=vec![run(1),pos(2,10)];
+        let bytes=encode_archive_segment(range(1,2),&records).unwrap();
+        for len in 0..bytes.len(){
+            assert!(read_archive_segment(range(1,2),&bytes[..len]).is_err(),"accepted truncated length {len}");
+        }
+        let mut trailing=bytes.clone();trailing.push(0);
+        assert!(matches!(read_archive_segment(range(1,2),trailing.as_slice()),Err(ArchiveSegmentError::Trailing)));
+        let mut version=bytes.clone();version[5]=2;
+        assert!(matches!(read_archive_segment(range(1,2),version.as_slice()),Err(ArchiveSegmentError::Format)));
+        let wrong=ArchiveRange{origin:u(90),..range(1,2)};
+        assert!(matches!(read_archive_segment(wrong,bytes.as_slice()),Err(ArchiveSegmentError::Context)));
+        let wrong=ArchiveRange{scope:Scope{library:u(1),epoch:u(90)},..range(1,2)};
+        assert!(matches!(read_archive_segment(wrong,bytes.as_slice()),Err(ArchiveSegmentError::Context)));
+        let mut bad=bytes.clone();bad[HEADER+RECORD_HEADER]^=1;resign(&mut bad);
+        assert!(matches!(read_archive_segment(range(1,2),bad.as_slice()),Err(ArchiveSegmentError::Digest)));
+        let mut bad=bytes.clone();bad[HEADER..HEADER+4].copy_from_slice(&u32::MAX.to_be_bytes());
+        resign(&mut bad);
+        assert!(matches!(read_archive_segment(range(1,2),bad.as_slice()),Err(ArchiveSegmentError::Capacity)));
+        let mut bad=bytes.clone();
+        let start=HEADER+RECORD_HEADER;
+        let record=run(2);
+        bad[start..start+record.len()].copy_from_slice(&record);
+        bad[HEADER+4..start].copy_from_slice(&Sha256::digest(&record));resign(&mut bad);
+        assert!(matches!(read_archive_segment(range(1,2),bad.as_slice()),Err(ArchiveSegmentError::Key)));
+        // A self-consistent substitution with the same key is not detected
+        // without comparison to original bytes / separately trusted digest.
+        let forged=encode_archive_segment(range(1,2),&[run(1),pos(2,20)]).unwrap();
+        let original=read_archive_segment(range(1,2),bytes.as_slice()).unwrap();
+        let replaced=read_archive_segment(range(1,2),forged.as_slice()).unwrap();
+        assert_ne!(original.manifest().digest,replaced.manifest().digest);
+        assert_ne!(original.records(),replaced.records());
+    }
+
+    #[test]
+    fn exact_record_limit_and_payload_guard_precede_allocation(){
+        let records:Vec<_>=(1..=64).map(run).collect();
+        let bytes=encode_archive_segment(range(1,64),&records).unwrap();
+        assert_eq!(read_archive_segment(range(1,64),bytes.as_slice()).unwrap().records(),records);
+        assert!(matches!(range(1,65).record_count(),Err(ArchiveSegmentError::Capacity)));
+        assert!(range(0,1).record_count().is_err());
+        assert!(range(2,1).record_count().is_err());
+        assert!(range(MAX_INTEGER,MAX_INTEGER).record_count().is_ok());
+        assert!(range(MAX_INTEGER,MAX_INTEGER+1).record_count().is_err());
+        let mut header=bytes[..HEADER].to_vec();
+        header[64..68].copy_from_slice(&((MAX_ARCHIVE_SEGMENT_PAYLOAD+1) as u32).to_be_bytes());
+        assert!(matches!(read_archive_segment(range(1,64),header.as_slice()),Err(ArchiveSegmentError::Capacity)));
+        assert_eq!(MAX_ARCHIVE_SEGMENT_BYTES,1_050_980);
+    }
 }
