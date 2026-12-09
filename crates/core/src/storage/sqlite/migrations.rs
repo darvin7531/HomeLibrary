@@ -3,7 +3,7 @@ use rusqlite::{Connection, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-const MIGRATIONS: [&str; 13] = [
+const MIGRATIONS: &[&str] = &[
     include_str!("../../../migrations/001_initial.sql"),
     include_str!("../../../migrations/002_import_recovery.sql"),
     include_str!("../../../migrations/003_durable_jobs.sql"),
@@ -17,6 +17,8 @@ const MIGRATIONS: [&str; 13] = [
     include_str!("../../../migrations/011_mixed_journal.sql"),
     include_str!("../../../migrations/012_catalog_receipts.sql"),
     include_str!("../../../migrations/013_txt_catalog_link.sql"),
+    #[cfg(feature = "long-lived-journal")]
+    include_str!("../../../migrations/014_long_lived_journal.sql"),
 ];
 
 pub(super) const CURRENT: i64 = MIGRATIONS.len() as i64;
@@ -50,6 +52,17 @@ pub(super) fn validate(conn: &Connection) -> Result<i64> {
             }
         }
     }
+    // A v14 marker is required for every expanded root and snapshot.
+    // A v13 reader never reaches this check: it rejects user_version 14.
+    if version >= 14 {
+        let marker: (i64,i64,i64) = conn.query_row(
+            "SELECT count(*),coalesce(min(singleton),0),coalesce(min(max_records),0) FROM journal_capacity_profile",
+            [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))
+            .map_err(|e| Error::Schema(format!("journal capacity marker unavailable: {e}")))?;
+        if marker != (1,1,32768) {
+            return Err(Error::Schema("invalid journal capacity marker".into()));
+        }
+    }
     Ok(version)
 }
 
@@ -78,6 +91,8 @@ pub(super) fn apply(conn: &mut Connection) -> Result<()> {
         if violation {
             return Err(Error::Integrity("foreign key violation during migration".into()));
         }
+        // Verify the exact ledger and marker before committing the upgrade.
+        validate(&tx)?;
         tx.commit()?;
     }
     Ok(())
