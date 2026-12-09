@@ -4,6 +4,17 @@ use std::path::Path;
 use crate::history::{TextSpace,Scope,JournalScope,JournalReceipt,Replay,LocalHistoryCommand,Operation,DraftWrite,ProgressDraft,FreezeDraft,ProducerClaim,ProducerLease,check_batch};
 
 impl RuntimeHandle {
+    pub fn publish_archive_segment(&self,range:crate::mixed_journal::ArchiveRange)
+        ->Result<Ticket<crate::mixed_journal::ArchiveSegmentManifest>>{
+        range.record_count().map_err(|e|crate::Error::Invalid(e.to_string()))?;
+        self.submit(Lane::Bulk,move |lib|lib.publish_archive_segment(range))
+    }
+    pub fn check_published_archive_segment(&self,range:crate::mixed_journal::ArchiveRange)
+        ->Result<Ticket<crate::mixed_journal::ArchiveSegmentManifest>>{
+        range.record_count().map_err(|e|crate::Error::Invalid(e.to_string()))?;
+        self.submit(Lane::Bulk,move |lib|lib.check_published_archive_segment(range))
+    }
+
     pub fn build_archive_segment(&self,range:crate::mixed_journal::ArchiveRange)->Result<Ticket<Vec<u8>>>{
         range.record_count().map_err(|e|crate::Error::Invalid(e.to_string()))?;
         self.submit(Lane::Bulk,move |lib|lib.build_archive_segment(range))
