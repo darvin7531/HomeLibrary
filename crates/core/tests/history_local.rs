@@ -144,7 +144,7 @@ fn v6_unreceipted_local_origin_is_preserved_but_not_adopted(){
     use sha2::{Digest,Sha256};
     let digest:[u8;32]=Sha256::digest(&record).into();
     let db=Connection::open(root.join("library.db")).unwrap();
-    db.execute_batch("BEGIN; DROP TABLE catalog_local_request; DROP TABLE history_producer; DROP TABLE history_freeze; DROP TABLE history_draft; DROP TABLE history_local_request; DELETE FROM migration WHERE version>=7; PRAGMA user_version=6; COMMIT;").unwrap();
+    db.execute_batch("BEGIN; DROP TABLE txt_catalog_link; DROP TABLE catalog_local_request; DROP TABLE history_producer; DROP TABLE history_freeze; DROP TABLE history_draft; DROP TABLE history_local_request; DELETE FROM migration WHERE version>=7; PRAGMA user_version=6; COMMIT;").unwrap();
     db.execute("INSERT INTO history_operation VALUES (?1,?2,?3,1,?4,?5)",
         rusqlite::params![scope.library.as_bytes().as_slice(),scope.epoch.as_bytes().as_slice(),origin.as_bytes().as_slice(),&record,digest.as_slice()]).unwrap();drop(db);
     let mut lib=Library::open(root).unwrap();

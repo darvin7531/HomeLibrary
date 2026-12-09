@@ -91,8 +91,9 @@ pub(crate) fn recovery_plan_digest(plan:&RecoveryPlan)->Result<[u8;32]>{
     Ok(h.finalize().into())
 }
 
+type PreparedRecovery=(CatalogEnvelope,Vec<u8>,[u8;32]);
 pub(crate) fn prepare_recovery(preview:&RecoveryPreview,plan:&RecoveryPlan,origin:Uuid)
-    ->Result<Vec<(CatalogEnvelope,Vec<u8>,[u8;32])>>{
+    ->Result<Vec<PreparedRecovery>>{
     let digest=recovery_plan_digest(plan)?;
     if preview.source!=plan.source||preview.evidence_digest!=plan.evidence_digest{
         return Err("stale recovery evidence");
