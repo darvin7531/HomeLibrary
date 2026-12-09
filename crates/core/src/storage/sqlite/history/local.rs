@@ -61,8 +61,7 @@ pub(super) fn prepare_append(conn:&Connection,scope:Scope,origin:Uuid,profile:Uu
     let (total,bytes)=usage(conn)?;
     check_room(total,bytes,0)?;
     let last=local_prefix(conn,scope,origin)?;
-    let ops=load_mixed(conn,scope)?;
-    let state=replay_stored(scope,ops.clone())?;
+    let state=replay_stored(scope,load_mixed(conn,scope)?)?;
     if state.frontier(origin)!=last{
         return Err(Error::Integrity("local history prefix is not accepted".into()));
     }
@@ -92,7 +91,12 @@ pub(super) fn prepare_append(conn:&Connection,scope:Scope,origin:Uuid,profile:Uu
     let op=Operation{scope,id:OpId{origin,seq},schema:OP_SCHEMA,delivery:BTreeMap::new(),event};
     let encoded=encode_operation(&op).map_err(|e|Error::Invalid(format!("local operation: {e}")))?;
     check_room(total,bytes,encoded.len())?;
-    drop(state);
+    let ops=match state.into_complete_operations(){
+        Some(ops)=>ops,
+        // Pending/rejected facts are not all in the accepted map. Reload
+        // the complete checked inventory within this same transaction.
+        None=>load_mixed(conn,scope)?,
+    };
     let next=replay_stored(scope,ops.into_iter().chain([MixedOperation::History(op.clone())]).collect())?;
     if next.accepted_history(&op.id).is_none(){
         return Err(Error::Invalid("local operation has invalid or unresolved historical references".into()));

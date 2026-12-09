@@ -128,7 +128,9 @@ fn check_generation(e: &EntityView, expected: &GenerationContext) -> Result<()> 
     Ok(())
 }
 
-fn prepare(view: &CatalogView, command: &LocalCatalogCommand) -> Result<CatalogEvent> {
+// Only callers with a verified complete current view may use this helper.
+// Shape/budget/admission checks still require prospective replay.
+pub(crate) fn prepare_event_from_complete_view(view: &CatalogView, command: &LocalCatalogCommand) -> Result<CatalogEvent> {
     match command {
         LocalCatalogCommand::Create { entity: key, parent, fields } => {
             if view.entities.contains_key(key) {
@@ -196,7 +198,7 @@ pub fn prepare_catalog_command(scope: Scope, facts: &[CatalogFact], id: OpId,
     if facts.iter().any(|f| f.id.origin == id.origin && f.id.seq >= id.seq) {
         return Err(CatalogCommandError::StaleOperationId);
     }
-    let event = prepare(&view, command)?;
+    let event = prepare_event_from_complete_view(&view, command)?;
     drop(view);
     let fact = CatalogFact { scope, id, event };
     project_catalog(scope, facts.iter().cloned().chain([fact.clone()]))?;

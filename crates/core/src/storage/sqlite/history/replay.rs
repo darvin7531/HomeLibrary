@@ -37,6 +37,15 @@ impl JournalState {
             Self::Mixed(state)=>state.history(run),
         }
     }
+    // For a complete replay all input operations are in the accepted map.
+    // Incomplete states must reload original evidence, not filter it.
+    pub(super) fn into_complete_operations(self)->Option<Vec<MixedOperation>>{
+        if !self.complete(){return None;}
+        Some(match self{
+            Self::Legacy(state)=>state.accepted.into_values().map(MixedOperation::History).collect(),
+            Self::Mixed(state)=>state.into_complete_operations()?.into_values().collect(),
+        })
+    }
     fn complete(&self)->bool{
         match self {
             Self::Legacy(state)=>state.pending.is_empty()&&state.rejected.is_empty(),

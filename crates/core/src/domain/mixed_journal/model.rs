@@ -108,6 +108,13 @@ impl MixedReplay {
     pub fn pending(&self) -> &BTreeMap<OpId, BTreeSet<OpId>> { &self.pending }
     pub fn is_complete(&self) -> bool { self.pending.is_empty() && self.rejected.is_empty() && self.collisions.is_none() }
     pub fn collision_report(&self)->Option<&CollisionReport>{self.collisions.as_ref()}
+    // Only complete replay retains every unique input fact in accepted.
+    // Moving that inventory out avoids keeping another cloned journal
+    // while validating an append. An incomplete result loses evidence
+    // in this map, so it must never be used for prospective replay.
+    pub(crate) fn into_complete_operations(self)->Option<BTreeMap<OpId,MixedOperation>>{
+        if self.is_complete(){Some(self.accepted)}else{None}
+    }
     /// A possibly incomplete accepted-prefix view for recovery review only.
     /// Missing or stale fields/entities are possible. Never use as current
     /// catalog, local command preconditions, or automatic merge input.

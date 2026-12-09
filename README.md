@@ -145,3 +145,5 @@ E1.23b adds guarded current catalog run/start/resume and file-executor verificat
 E1.24a audits local author receipt bindings, reconstructible TXT publication association inventory, and heavy local inventory workload. See docs/e1.md.
 
 E1.24b adds opt-in release density, reading, authored-prefix, graph and aggregate-cap workloads. No production capacity or network admission claim.
+
+E1.24c reuses the already validated complete mixed catalog for local command preparation and avoids duplicate inventory copies during publication. Full prospective replay and receipt validation remain.

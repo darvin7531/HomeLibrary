@@ -92,8 +92,7 @@ impl Db{
         }
         let (mut total,mut used)=usage(&tx)?;
         let last=local_prefix(&tx,scope,origin)?;
-        let ops=load_mixed(&tx,scope)?;
-        let state=replay_mixed(scope,ops.iter().cloned()).map_err(|e|Error::Integrity(format!("mixed replay: {e}")))?;
+        let state=replay_mixed(scope,load_mixed(&tx,scope)?).map_err(|e|Error::Integrity(format!("mixed replay: {e}")))?;
         if !state.is_complete()||state.frontier().get(&origin).copied().unwrap_or(0)!=last{
             return Err(Error::Invalid("TXT publication requires complete accepted journal".into()));
         }
@@ -102,14 +101,15 @@ impl Db{
         if catalog.entities.contains_key(&work_key)||catalog.entities.contains_key(&edition_key){
             return Err(Error::Invalid("existing catalog identity requires explicit future attachment".into()));
         }
-        drop(state);
+        let ops=state.into_complete_operations()
+            .ok_or_else(||Error::Integrity("complete journal inventory unavailable".into()))?;
         let work_id=OpId{origin,seq:next_sequence(last)?};
         let edition_id=OpId{origin,seq:next_sequence(work_id.seq)?};
         let envelope=|id,event|MixedOperation::Catalog(CatalogEnvelope{schema:CATALOG_ENVELOPE_SCHEMA,
             fact:CatalogFact{scope,id,event},delivery:BTreeMap::new()});
         let new=[envelope(work_id,CatalogEvent::Create{entity:work_key,parent:None,fields:work_fields(&p)}),
             envelope(edition_id,CatalogEvent::Create{entity:edition_key,parent:Some(work_id),fields:Fields::new()})];
-        let state=replay_mixed(scope,ops.into_iter().chain(new.iter().cloned()))
+        let state=replay_mixed(scope,ops.into_values().chain(new.iter().cloned()))
             .map_err(|e|Error::Invalid(format!("TXT publication replay: {e}")))?;
         if !state.is_complete()||!state.accepted().contains_key(&edition_id){
             return Err(Error::Invalid("TXT publication not accepted".into()));
