@@ -1,4 +1,4 @@
-use super::{parse_uuid,draft::{read_draft,validate_run},local::{identity_uuid,load_ops}};
+use super::{parse_uuid,draft::{read_draft,validate_run},local::identity_uuid,replay::load_state};
 use crate::{Checkpoint,Error,Result,history::*};
 use crate::storage::sqlite::Db;
 use rusqlite::{Connection,OptionalExtension,TransactionBehavior,params};
@@ -59,8 +59,7 @@ impl Db {
             let count:i64=tx.query_row("SELECT count(*) FROM history_producer",[],|r|r.get(0))?;
             if count>=MAX_HISTORY_PRODUCERS as i64{return Err(Error::Invalid("producer capacity reached".into()));}
         }
-        let state=replay(scope,load_ops(&tx,scope)?)
-            .map_err(|e|Error::Integrity(format!("producer replay: {e}")))?;
+        let state=load_state(&tx,scope)?;
         validate_run(&state,&ProgressDraft{scope,edition:claim.edition,run_start:claim.run_start,
             session:claim.session,checkpoint:Checkpoint{byte_offset:0,revision:0}},&book,Some(profile))?;
         let generation=actual.checked_add(1).ok_or_else(||Error::Integrity("producer generation exhausted".into()))?;
@@ -86,8 +85,7 @@ impl Db {
             let ids=stmt.query_map(params![scope.library.as_bytes().as_slice(),scope.epoch.as_bytes().as_slice()],
                 |r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             if ids.is_empty(){continue;}
-            let state=replay(scope,load_ops(&self.conn,scope)?)
-                .map_err(|e|Error::Integrity(format!("producer replay: {e}")))?;
+            let state=load_state(&self.conn,scope)?;
             for id in ids{
                 let edition=identity_uuid(&id)?;
                 let lease=read_lease(&self.conn,scope,edition)?.ok_or_else(||Error::Integrity("producer missing".into()))?;

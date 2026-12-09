@@ -1,4 +1,4 @@
-use super::{parse_uuid,local::{identity_uuid,load_ops}};
+use super::{parse_uuid,local::identity_uuid,replay::{JournalState,load_state}};
 use crate::{Book,Checkpoint,Error,Result,history::*};
 use crate::storage::sqlite::{Db,progress::write_checkpoint};
 use rusqlite::{Connection,OptionalExtension,TransactionBehavior,params};
@@ -16,8 +16,8 @@ pub(super) fn read_draft(conn:&Connection,scope:Scope,edition:Uuid)->Result<Opti
     }).transpose()
 }
 
-pub(super) fn validate_run(state:&Replay,draft:&ProgressDraft,book:&Book,profile:Option<Uuid>)->Result<()>{
-    let Some(op)=state.accepted.get(&draft.run_start) else{
+pub(super) fn validate_run(state:&JournalState,draft:&ProgressDraft,book:&Book,profile:Option<Uuid>)->Result<()>{
+    let Some(op)=state.accepted_history(&draft.run_start) else{
         return Err(Error::Invalid("draft requires an accepted run".into()));
     };
     validate_run_fact(op,draft,book,profile)
@@ -95,10 +95,9 @@ impl Db {
             validate_run_fact(&c.fact,&draft,book,Some(profile))?;
         }else{
             self.draft_run_cache=None;
-            let state=replay(scope,load_ops(&tx,scope)?)
-                .map_err(|e|Error::Integrity(format!("history replay: {e}")))?;
+            let state=load_state(&tx,scope)?;
             validate_run(&state,&draft,book,Some(profile))?;
-            let fact=state.accepted.get(&draft.run_start).expect("validated run").clone();
+            let fact=state.accepted_history(&draft.run_start).expect("validated run").clone();
             self.draft_run_cache=Some(super::DraftRunCache{scope,data_version:version,fact});
         }
         let saved=write_checkpoint(&tx,&book.edition_id,write.byte_offset,write.expected_revision)?;
@@ -124,8 +123,7 @@ impl Db {
             let ids=stmt.query_map(params![scope.library.as_bytes().as_slice(),scope.epoch.as_bytes().as_slice()],
                 |r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             if ids.is_empty(){continue;}
-            let state=replay(scope,load_ops(&self.conn,scope)?)
-                .map_err(|e|Error::Integrity(format!("draft history replay: {e}")))?;
+            let state=load_state(&self.conn,scope)?;
             for id in ids {
                 let edition=identity_uuid(&id)?;
                 let draft=read_draft(&self.conn,scope,edition)?

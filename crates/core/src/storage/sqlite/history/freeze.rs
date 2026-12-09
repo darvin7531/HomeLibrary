@@ -1,4 +1,4 @@
-use super::{decoded,parse_uuid,draft::{read_draft,validate_run},local::{identity_uuid,load_ops,prepare_append}};
+use super::{decoded,parse_uuid,draft::{read_draft,validate_run},local::{identity_uuid,prepare_append},replay::{JournalState,load_state}};
 use crate::{Error,Result,history::*};
 use crate::storage::sqlite::Db;
 use rusqlite::{Connection,OptionalExtension,TransactionBehavior,params};
@@ -24,8 +24,8 @@ fn receipt(conn:&Connection,scope:Scope,request:Uuid)->Result<Option<Receipt>>{
     }).transpose()
 }
 
-fn validate_predecessor(state:&Replay,draft:&ProgressDraft,origin:Uuid,expected:Option<OpId>)->Result<()>{
-    let view=project_history_from_replay(state,draft.run_start)
+fn validate_predecessor(state:&JournalState,draft:&ProgressDraft,origin:Uuid,expected:Option<OpId>)->Result<()>{
+    let view=state.history(draft.run_start)
         .map_err(|e|Error::Integrity(format!("freeze history: {e}")))?;
     let heads:Vec<_>=view.candidates.iter().filter(|c|
         c.id.origin==origin&&c.session==draft.session&&c.kind==PositionKind::Active).map(|c|c.id).collect();
@@ -71,8 +71,7 @@ impl Db {
         if read_draft(&tx,scope,d.edition)?.as_ref()!=Some(d)||current!=d.checkpoint{
             return Err(Error::Invalid("draft changed; refresh before freezing".into()));
         }
-        let ops=load_ops(&tx,scope)?;
-        let state=replay(scope,ops).map_err(|e|Error::Integrity(format!("freeze replay: {e}")))?;
+        let state=load_state(&tx,scope)?;
         validate_run(&state,d,&book,Some(profile))?;
         validate_predecessor(&state,d,origin,freeze.supersedes)?;
         // Do not retain or reuse this pre-delete replay for prepare_append:

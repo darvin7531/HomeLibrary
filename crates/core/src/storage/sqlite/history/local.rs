@@ -1,4 +1,5 @@
-use super::{count,decoded,read_records,parse_uuid};
+use super::{usage,check_room,decoded_mixed,load_mixed,parse_uuid,replay::{JournalState,replay_stored}};
+use crate::mixed_journal::MixedOperation;
 use crate::{Error,Result,history::*};
 use crate::storage::sqlite::Db;
 use rusqlite::{Connection,OptionalExtension,TransactionBehavior,params};
@@ -11,15 +12,11 @@ pub(super) fn identity_uuid(value:&str)->Result<Uuid>{
     Ok(id)
 }
 
-pub(super) fn load_ops(conn:&Connection,scope:Scope)->Result<Vec<Operation>>{
-    read_records(conn,scope,|_,op|op)
-}
-
-fn validate_profile(event:&Event,state:&Replay,profile:Uuid)->Result<()>{
+fn validate_profile(event:&Event,state:&JournalState,profile:Uuid)->Result<()>{
     let owner=match event {
         Event::RunStarted{profile,..}=>Some(*profile),
         Event::PositionRecorded{run_start,..}|Event::TraversalRecorded{run_start,..}|
-        Event::ResumeChosen{run_start,..}=>state.accepted.get(run_start).and_then(|op|{
+        Event::ResumeChosen{run_start,..}=>state.accepted_history(run_start).and_then(|op|{
             if let Event::RunStarted{profile,..}=&op.event{Some(*profile)}else{None}
         }),
     };
@@ -43,7 +40,9 @@ pub(super) fn prepare_append(conn:&Connection,scope:Scope,origin:Uuid,profile:Uu
         params![lib,epoch,req],|r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,i64>(1)?,
             r.get::<_,Vec<u8>>(2)?,r.get::<_,Vec<u8>>(3)?))).optional()?;
     if let Some((old_origin,seq,record,digest))=old{
-        let op=decoded(scope,&old_origin,seq,&record,&digest)?;
+        let MixedOperation::History(op)=decoded_mixed(scope,&old_origin,seq,&record,&digest)? else{
+            return Err(Error::Invalid("local request ID belongs to a catalog command".into()));
+        };
         if op.id.origin!=origin||op.event!=intended{
             return Err(Error::Invalid("local request ID already used for a different command".into()));
         }
@@ -59,8 +58,8 @@ pub(super) fn prepare_append(conn:&Connection,scope:Scope,origin:Uuid,profile:Uu
     if let Some(run)=target && super::draft::has_run_draft(conn,scope,run)? {
         return Err(Error::Invalid("run has an unpublished draft; freeze required".into()));
     }
-    let total=count(conn)?;
-    if total>=MAX_JOURNAL_RECORDS{return Err(Error::Invalid("journal record capacity reached".into()));}
+    let (total,bytes)=usage(conn)?;
+    check_room(total,bytes,0)?;
     let (n,last):(i64,i64)=conn.query_row(
         "SELECT count(*),coalesce(max(seq),0) FROM history_operation
          WHERE library=?1 AND epoch=?2 AND origin=?3",params![lib,epoch,source],|r|Ok((r.get(0)?,r.get(1)?)))?;
@@ -72,9 +71,9 @@ pub(super) fn prepare_append(conn:&Connection,scope:Scope,origin:Uuid,profile:Uu
         // records. Never silently adopt them as author receipts.
         return Err(Error::Integrity("local journal has gaps or unreceipted operations".into()));
     }
-    let ops=load_ops(conn,scope)?;
-    let state=replay(scope,ops.clone()).map_err(|e|Error::Integrity(format!("history replay: {e}")))?;
-    if state.frontier.get(&origin).copied().unwrap_or(0)!=last as u64{
+    let ops=load_mixed(conn,scope)?;
+    let state=replay_stored(scope,ops.clone())?;
+    if state.frontier(origin)!=last as u64{
         return Err(Error::Integrity("local history prefix is not accepted".into()));
     }
     validate_profile(&intended,&state,profile)?;
@@ -86,22 +85,23 @@ pub(super) fn prepare_append(conn:&Connection,scope:Scope,origin:Uuid,profile:Uu
             _=>None,
         };
         if let Some(run)=run
-            && let Some(Operation{event:Event::RunStarted{space,..},..})=state.accepted.get(&run)
+            && let Some(Operation{event:Event::RunStarted{space,..},..})=state.accepted_history(&run)
             && super::producer::read_lease(conn,scope,space.edition)?.is_some(){
             return Err(Error::Invalid("managed edition requires fenced progress".into()));
         }
     }
     let event=match command{
         LocalHistoryCommand::Record(_)=>intended,
-        LocalHistoryCommand::Choose{expected,selected}=>prepare_choice(scope,ops.clone(),expected,*selected)
+        LocalHistoryCommand::Choose{expected,selected}=>state.prepare_choice(scope,expected,*selected)
             .map_err(|e|Error::Invalid(format!("resume choice: {e}")))?,
     };
     let seq=last.checked_add(1).ok_or_else(||Error::Integrity("local sequence overflow".into()))? as u64;
     let op=Operation{scope,id:OpId{origin,seq},schema:OP_SCHEMA,delivery:BTreeMap::new(),event};
     let encoded=encode_operation(&op).map_err(|e|Error::Invalid(format!("local operation: {e}")))?;
-    let next=replay(scope,ops.into_iter().chain([op.clone()]))
-        .map_err(|e|Error::Invalid(format!("local operation replay: {e}")))?;
-    if !next.accepted.contains_key(&op.id){
+    check_room(total,bytes,encoded.len())?;
+    drop(state);
+    let next=replay_stored(scope,ops.into_iter().chain([MixedOperation::History(op.clone())]).collect())?;
+    if next.accepted_history(&op.id).is_none(){
         return Err(Error::Invalid("local operation has invalid or unresolved historical references".into()));
     }
     let digest:[u8;32]=Sha256::digest(&encoded).into();

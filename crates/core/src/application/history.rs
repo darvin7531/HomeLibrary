@@ -1,5 +1,5 @@
 use super::Library;
-use crate::{Error,Result,history::*};
+use crate::{Result,history::*,mixed_journal::MixedReplay};
 
 impl Library {
     /// Explicit local initialization; not a membership or pairing operation.
@@ -57,15 +57,12 @@ impl Library {
         self.db.history_draft(scope,edition)
     }
 
-    /// Includes archived read-only scope records after isolated restore.
+    /// Legacy-only scope API: reject mixed scopes rather than filtering
+    /// sequence predecessors. Includes archived read-only scopes.
     pub fn history_records(&self,scope:Scope)->Result<Vec<Vec<u8>>>{self.db.history_records(scope)}
-
-    /// Rebuild the experimental projection from durable bytes. No local
-    /// checkpoint mutation or persistent accepted frontier.
-    pub fn history_replay(&self,scope:Scope)->Result<Replay>{
-        let records=self.history_records(scope)?;
-        let ops=records.iter().map(|r|decode_operation(scope,r)
-            .map_err(|e|Error::Integrity(format!("stored history: {e}")))).collect::<Result<Vec<_>>>()?;
-        replay(scope,ops).map_err(|e|Error::Integrity(format!("history replay: {e}")))
-    }
+    pub fn history_replay(&self,scope:Scope)->Result<Replay>{self.db.history_replay(scope)}
+    /// Full immutable records, including catalog and archived evidence.
+    /// No trust admission or durable ACK.
+    pub fn mixed_records(&self,scope:Scope)->Result<Vec<Vec<u8>>>{self.db.mixed_records(scope)}
+    pub fn mixed_replay(&self,scope:Scope)->Result<MixedReplay>{self.db.mixed_replay(scope)}
 }

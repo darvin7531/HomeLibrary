@@ -32,3 +32,5 @@ pub use draft::{DraftWrite,ProgressDraft,FreezeDraft,MAX_HISTORY_DRAFTS};
 pub use producer::{ProducerClaim,ProducerLease,MAX_HISTORY_PRODUCERS};
 
 pub(crate) use replay::{validate as validate_history_operation, semantics as history_semantics};
+
+pub(crate) use choice::prepare_choice_from_context;

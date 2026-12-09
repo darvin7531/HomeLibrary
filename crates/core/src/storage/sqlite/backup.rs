@@ -49,7 +49,7 @@ impl Db {
         }
         let db = Self { conn, draft_run_cache: None };
         db.identity()?;
-        if version>=6 {db.verify_history()?;}
+        if version>=6 {db.verify_history(version)?;}
         if version>=7 {db.verify_local_requests()?;}
         if version>=8 {db.verify_drafts()?;}
         if version>=9 {db.verify_freezes()?;}
