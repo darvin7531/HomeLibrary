@@ -14,6 +14,7 @@ pub(super) fn identity_uuid(value:&str)->Result<Uuid>{
 
 fn validate_profile(event:&Event,state:&JournalState,profile:Uuid)->Result<()>{
     let owner=match event {
+        Event::SharedResumeChosen{..}=>return Err(Error::Invalid("shared choice requires guarded authoring".into())),
         Event::RunStarted{profile,..}=>Some(*profile),
         Event::PositionRecorded{run_start,..}|Event::TraversalRecorded{run_start,..}|
         Event::ResumeChosen{run_start,..}=>state.accepted_history(run_start).and_then(|op|{
@@ -51,6 +52,7 @@ pub(super) fn prepare_append(conn:&Connection,scope:Scope,origin:Uuid,profile:Uu
     // Do not publish positions or choices past an unpublished draft.
     // A successful earlier request retry was handled above.
     let target=match &intended {
+        Event::SharedResumeChosen{..}=>return Err(Error::Invalid("shared choice requires guarded authoring".into())),
         Event::RunStarted{..}=>None,
         Event::PositionRecorded{run_start,..}|Event::TraversalRecorded{run_start,..}|
         Event::ResumeChosen{run_start,..}=>Some(*run_start),
