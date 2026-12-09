@@ -94,6 +94,14 @@ pub(super) fn run(library: &mut Library, scheduler: &Scheduler, before: impl FnM
                     active = true;
                     dispatch(&sender, IoJob::Stage(request));
                 }
+                Work::RetryImport(id, reply) => {
+                    assert!(!active);
+                    reply.start();
+                    match library.prepare_retry(&id) {
+                        Ok(intent) => { active = true; dispatch(&sender, IoJob::Publish(intent, reply)); }
+                        Err(error) => reply.finish(Err(error)),
+                    }
+                }
                 Work::Read(id, reply) => {
                     assert!(!active);
                     reply.start();

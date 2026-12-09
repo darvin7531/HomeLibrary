@@ -42,3 +42,21 @@ pub struct BackupReport {
     pub bytes: u64,
     pub unfinished_imports: usize,
 }
+
+/// Cursor for a single E0 data root, valid until an external DB rewrite.
+/// None means end of this pass, not that every job succeeded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryPage {
+    pub job_ids: Vec<String>,
+    pub next_after: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecoveryReport {
+    pub attempted: usize,
+    pub completed: usize,
+    pub interrupted: usize,
+    pub next_after: Option<i64>,
+}
+
+pub const STARTUP_RECOVERY_LIMIT: usize = 8;

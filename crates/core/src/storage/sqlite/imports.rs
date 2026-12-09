@@ -1,5 +1,5 @@
 use super::{Db, catalog::{SELECT, book}};
-use crate::{Book, Error, Result, ImportStatus};
+use crate::{Book, Error, Result, ImportStatus, RecoveryPage};
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
@@ -20,14 +20,30 @@ impl Db {
         Ok(())
     }
 
-    pub(crate) fn unfinished_imports(&self) -> Result<Vec<ImportIntent>> {
+    pub(crate) fn recovery_page(&self, after: i64, limit: usize) -> Result<RecoveryPage> {
+        if after < 0 || !(1..=64).contains(&limit) {
+            return Err(Error::Invalid("recovery requires nonnegative cursor and limit 1..=64".into()));
+        }
+        // Keyset traversal: failures before the cursor cannot starve later jobs.
+        // No deletion or rowid reuse is supported in E0.
         let mut stmt = self.conn.prepare(
-            "SELECT id,hash,bytes,title,stage_id FROM import_job WHERE state='pending' OR (state='interrupted' AND title IS NOT NULL AND stage_id IS NOT NULL) ORDER BY rowid",
+            "SELECT rowid,id FROM import_job WHERE rowid>?1 AND (state='pending' OR (state='interrupted' AND title IS NOT NULL AND stage_id IS NOT NULL)) ORDER BY rowid LIMIT ?2",
         )?;
-        let rows = stmt.query_map([], |r| Ok(ImportIntent {
-            id:r.get(0)?, hash:r.get(1)?, bytes:r.get(2)?, title:r.get(3)?, stage_id:r.get(4)?,
-        }))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        let mut rows = stmt.query_map(params![after, (limit + 1) as i64], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let more = rows.len() > limit;
+        if more { rows.pop(); }
+        let next_after = if more { rows.last().map(|(rowid, _)| *rowid) } else { None };
+        Ok(RecoveryPage { job_ids: rows.into_iter().map(|(_, id)| id).collect(), next_after })
+    }
+
+    pub(crate) fn unfinished_import(&self, id: &str) -> Result<ImportIntent> {
+        self.conn.query_row(
+            "SELECT id,hash,bytes,title,stage_id FROM import_job WHERE id=?1 AND state IN ('pending','interrupted')",
+            [id],
+            |r| Ok(ImportIntent { id:r.get(0)?, hash:r.get(1)?, bytes:r.get(2)?, title:r.get(3)?, stage_id:r.get(4)? }),
+        ).optional()?.ok_or_else(|| Error::NotFound(format!("unfinished import {id}")))
     }
 
     pub(crate) fn interrupt_import(&self, id: &str, reason: &str) -> Result<()> {

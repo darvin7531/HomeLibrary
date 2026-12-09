@@ -30,6 +30,9 @@ enum Command {
     Resume { edition_id: String },
     Verify,
     Imports,
+    RecoveryStatus,
+    Recover { #[arg(long, default_value_t = 0)] after: i64, #[arg(long, default_value_t = 8)] limit: usize },
+    RetryImport { id: String },
     Backup { destination: PathBuf },
     VerifyBackup { snapshot: PathBuf },
     RestoreBackup { snapshot: PathBuf },
@@ -71,6 +74,21 @@ fn run(args: Args) -> Result<()> {
         Command::Resume { edition_id } => println!("{:?}", library.resume(&edition_id)?.wait()?),
         Command::Imports => {
             for job in library.import_status()?.wait()? { println!("{:?}", job); }
+        }
+        Command::RecoveryStatus => println!("{:?}", library.startup_recovery()?.wait()?),
+        Command::RetryImport { id } => println!("{:?}", library.retry_import(id)?.wait()?),
+        Command::Recover { after, limit } => {
+            let page = library.recovery_page(after, limit)?.wait()?;
+            let mut failed = 0;
+            for id in page.job_ids {
+                match library.retry_import(&id)?.wait() {
+                    Ok(book) => println!("{id}: completed {}", book.edition_id),
+                    Err(error @ (Error::Sqlite(_) | Error::WorkerStopped)) => return Err(error),
+                    Err(error) => { failed += 1; eprintln!("{id}: {error}"); }
+                }
+            }
+            println!("next_after={:?}; interrupted={failed}", page.next_after);
+            if failed > 0 { return Err(Error::Integrity("some import retries remain interrupted".into())); }
         }
         Command::Backup { destination } => println!("{:?}", library.backup(destination)?.wait()?),
         Command::VerifyBackup { .. } | Command::RestoreBackup { .. } => unreachable!(),

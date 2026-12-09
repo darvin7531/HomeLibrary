@@ -1,5 +1,5 @@
 use super::Library;
-use crate::{Book, Error, ImportStatus, Result, storage::cas::Cas};
+use crate::{Book, Error, ImportStatus, RecoveryPage, RecoveryReport, Result, storage::cas::Cas};
 pub(crate) use crate::storage::sqlite::ImportIntent;
 use std::path::Path;
 use uuid::Uuid;
@@ -86,16 +86,40 @@ impl Library {
         Ok(book)
     }
 
+    pub fn recovery_page(&self, after: i64, limit: usize) -> Result<RecoveryPage> {
+        self.db.recovery_page(after, limit)
+    }
+
+    pub fn startup_recovery(&self) -> RecoveryReport {
+        self.startup_recovery.clone()
+    }
+
+    pub(crate) fn prepare_retry(&self, id: &str) -> Result<ImportIntent> {
+        let intent = self.db.unfinished_import(id)?;
+        if intent.title.is_none() || intent.stage_id.is_none() {
+            self.db.interrupt_import(id, "legacy intent: reimport source to retry")?;
+            return Err(Error::Invalid("legacy intent: reimport source to retry".into()));
+        }
+        Ok(intent)
+    }
+
+    /// Retry an existing durable intent, never create a second job.
+    pub fn retry_import(&mut self, id: &str) -> Result<Book> {
+        let intent = self.prepare_retry(id)?;
+        self.complete_import(&intent)
+    }
+
     pub(super) fn recover_imports(&mut self) -> Result<()> {
-        for intent in self.db.unfinished_imports()? {
-            if intent.title.is_none() || intent.stage_id.is_none() {
-                self.db.interrupt_import(&intent.id, "legacy intent: reimport source to retry")?;
-                continue;
-            }
-            if let Err(e @ Error::Sqlite(_)) = self.complete_import(&intent) {
-                return Err(e);
+        let page = self.recovery_page(0, crate::STARTUP_RECOVERY_LIMIT)?;
+        let mut report = RecoveryReport { attempted: page.job_ids.len(), next_after: page.next_after, ..RecoveryReport::default() };
+        for id in page.job_ids {
+            match self.retry_import(&id) {
+                Ok(_) => report.completed += 1,
+                Err(e @ Error::Sqlite(_)) => return Err(e),
+                Err(_) => report.interrupted += 1,
             }
         }
+        self.startup_recovery = report;
         Ok(())
     }
 

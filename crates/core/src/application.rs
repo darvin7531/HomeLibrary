@@ -1,6 +1,6 @@
 //! Synchronous E0 facade: one owner per data root. No network or UI.
 use crate::storage::{RootLock, cas::Cas, sqlite::Db};
-use crate::{Book, DiskPolicy, Error, Identity, Result};
+use crate::{Book, DiskPolicy, Error, Identity, RecoveryReport, Result};
 use std::path::Path;
 pub(crate) mod imports;
 pub(crate) mod backup;
@@ -11,6 +11,7 @@ pub struct Library {
     root: std::path::PathBuf,
     db: Db,
     disk_policy: DiskPolicy,
+    startup_recovery: RecoveryReport,
     cas: Cas,
     checkpoint_cache: checkpoint::CheckpointCache,
     // Drop the database before releasing the process lock.
@@ -55,7 +56,7 @@ impl Library {
             marker.sync_all()?;
             crate::storage::sync_dir(root)?;
         }
-        let mut library = Self { root: canonical_root, db, disk_policy, cas, checkpoint_cache: checkpoint::CheckpointCache::default(), _lock: lock };
+        let mut library = Self { root: canonical_root, db, disk_policy, startup_recovery: RecoveryReport::default(), cas, checkpoint_cache: checkpoint::CheckpointCache::default(), _lock: lock };
         library.recover_imports()?;
         Ok(library)
     }
