@@ -31,3 +31,15 @@ pub struct CatalogSharedReadingState {
     pub history:crate::history::SharedHistory,
     pub drafts:Vec<crate::history::ProgressDraft>,
 }
+
+impl CatalogSharedReadingState {
+    /// Preflight only against this verified snapshot. The future durable
+    /// writer must obtain a fresh snapshot and revalidate atomically.
+    pub fn prepare_shared_choice(&self,expected:&crate::history::SharedChoiceContext,selected:OpId)
+        ->Result<crate::history::SharedChoiceIntent,crate::history::SharedChoiceError>{
+        if !self.drafts.is_empty(){
+            return Err(crate::history::SharedChoiceError::Incomplete);
+        }
+        self.history.prepare_shared_choice(expected,selected)
+    }
+}
