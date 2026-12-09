@@ -468,3 +468,58 @@ fn shared_catalog_read_refuses_corrupt_asset_and_blocks_choice_for_other_run_dra
     assert_eq!(lib.mixed_records(scope).unwrap(),before);
     assert_eq!(lib.catalog_shared_reading_state(scope,space.edition,anchor.id).unwrap(),view);
 }
+
+
+#[test]
+fn received_shared_choice_survives_reopen_and_derived_rebuild_but_local_bypass_refuses(){
+    use crate::{history::*,mixed_journal::encode_mixed};
+    use sha2::{Digest,Sha256};
+    use std::collections::BTreeMap;
+    use uuid::Uuid;
+    let u=Uuid::from_u128;
+    let dir=tempdir().unwrap();let root=dir.path().join("live");let source=dir.path().join("book.txt");
+    let text="Hello, мир!";
+    std::fs::write(&source,text).unwrap();
+    let mut lib=Library::open(&root).unwrap();let book=lib.import_txt(&source).unwrap();let scope=lib.init_history().unwrap();
+    let profile=Uuid::parse_str(&lib.identity().unwrap().profile_id).unwrap();
+    let space=TextSpace{edition:Uuid::parse_str(&book.edition_id).unwrap(),
+        resource_hash:Sha256::digest(text.as_bytes()).into(),byte_len:book.bytes as u64};
+    lib.publish_txt_catalog(scope,&space,u(1),u(2)).unwrap();
+    let anchor=lib.start_catalog_run(scope,u(3),&space,u(4),RunKind::Initial).unwrap();
+    let local=lib.history_append(scope,u(5),&LocalHistoryCommand::Record(Event::PositionRecorded{
+        run_start:anchor.id,session:u(6),byte_offset:7,kind:PositionKind::Active,supersedes:None})).unwrap();
+    let remote=OpId{origin:u(100),seq:1};let pos=OpId{origin:u(100),seq:2};
+    let op=|id,event|Operation{scope,id,schema:OP_SCHEMA,delivery:BTreeMap::new(),event};
+    let records=vec![
+        encode_mixed(&op(remote,Event::RunStarted{profile,run:u(101),kind:RunKind::Initial,
+            space:TextSpace{edition:u(102),..space.clone()}}).into()).unwrap(),
+        encode_mixed(&op(pos,Event::PositionRecorded{run_start:remote,session:u(103),byte_offset:9,
+            kind:PositionKind::Active,supersedes:None}).into()).unwrap()];
+    lib.mixed_store(scope,&records).unwrap();
+    let view=lib.catalog_shared_reading_state(scope,space.edition,anchor.id).unwrap();
+    let intent=view.prepare_shared_choice(&view.history.choice_context(),local.id).unwrap();
+    let original=lib.mixed_records(scope).unwrap();
+    assert!(lib.history_append(scope,u(99),&LocalHistoryCommand::Record(intent.event())).is_err());
+    assert_eq!(lib.mixed_records(scope).unwrap(),original);
+    let old_index=lib.rebuild_journal_index(scope).unwrap();
+    let decision=OpId{origin:u(100),seq:3};
+    let bytes=encode_operation(&op(decision,intent.event())).unwrap();
+    lib.mixed_store(scope,&[bytes.clone()]).unwrap();
+    let update=lib.update_journal_index(scope).unwrap();
+    assert_eq!(update.inserted,1);
+    assert_eq!(update.report.records,old_index.records+1);
+    assert!(update.affected.contains(&decision));
+    lib.verify_journal_index(scope).unwrap();
+    lib.rebuild_projection_revision(scope).unwrap();
+    let checked=lib.verify_projection_revision(scope).unwrap();
+    assert_eq!(checked.state().verified_initial(anchor.id,text.as_bytes()).unwrap().shared_choices,
+        std::collections::BTreeSet::from([decision]));
+    let view=lib.catalog_shared_reading_state(scope,space.edition,anchor.id).unwrap();
+    assert_eq!(view.history.recommendation,Recommendation::Auto{candidate:local.id,byte_offset:7,
+        reason:ResumeReason::ExplicitChoice});
+    let inventory=lib.mixed_records(scope).unwrap();drop(lib);
+    let lib=Library::open(&root).unwrap();
+    assert_eq!(lib.mixed_records(scope).unwrap(),inventory);
+    assert!(inventory.contains(&bytes));
+    assert_eq!(lib.catalog_shared_reading_state(scope,space.edition,anchor.id).unwrap(),view);
+}

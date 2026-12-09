@@ -56,6 +56,7 @@ pub(crate) fn validate(scope:Scope,op:&Operation)->Result<(),ReplayError>{
             ||supersedes_choices.len()>MAX_CHOICE_REFERENCES||!candidates.contains(selected)){
         return Err(invalid("invalid choice context"));
     }
+    if !super::shared_choice::valid_envelope(&op.event){return Err(invalid("invalid shared choice context"));}
     if op.required().any(|dep|!valid_key(dep)||(dep.origin==id.origin&&dep.seq>=id.seq)){
         return Err(invalid("invalid dependency or own future reference"));
     }
@@ -74,7 +75,7 @@ pub(crate) fn validate(scope:Scope,op:&Operation)->Result<(),ReplayError>{
                 return Err(invalid("invalid traversal declaration"));
             }
         }
-        Event::ResumeChosen{..}=>{}
+        Event::ResumeChosen{..}|Event::SharedResumeChosen{..}=>{}
     }
     Ok(())
 }
@@ -99,6 +100,7 @@ pub(crate) fn semantics(op:&Operation,accepted:&BTreeMap<OpId,Operation>)->Resul
             }
         }
     }
+    super::shared_choice::semantics(&op.event,accepted)?;
     if let Some(position)=op.event.position(){
         // Validate against the historical run and explicit predecessor,
         // never the currently recommended position.

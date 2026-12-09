@@ -111,12 +111,12 @@ fn check_edges(conn:&Connection,f:&IndexedFact,write:bool)->Result<()>{
 }
 fn manifest(conn:&Connection,r:&JournalIndexReport,write:bool)->Result<()>{
     if write{
-        conn.execute("INSERT INTO manifest VALUES(1,1,?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+        conn.execute("INSERT INTO manifest VALUES(1,2,?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![r.scope.library.as_bytes().as_slice(),r.scope.epoch.as_bytes().as_slice(),r.source_digest.as_slice(),
                 r.records as i64,r.encoded_bytes as i64,r.value_bytes as i64,r.catalog_edges as i64,r.required_edges as i64,
                 r.catalog_records as i64,r.fits_replay_budget])?;
     }else{
-        let matched:bool=conn.query_row("SELECT count(*)=1 FROM manifest WHERE singleton=1 AND version=1
+        let matched:bool=conn.query_row("SELECT count(*)=1 FROM manifest WHERE singleton=1 AND version=2
             AND library=?1 AND epoch=?2 AND digest=?3 AND records=?4 AND encoded_bytes=?5 AND value_bytes=?6
             AND catalog_edges=?7 AND required_edges=?8 AND catalog_records=?9 AND fits_budget=?10",
             params![r.scope.library.as_bytes().as_slice(),r.scope.epoch.as_bytes().as_slice(),r.source_digest.as_slice(),

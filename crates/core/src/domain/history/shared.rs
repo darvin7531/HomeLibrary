@@ -39,6 +39,8 @@ pub struct SharedHistory {
     /// Applicable exact-run choices. They are never silently overridden by
     /// the shared automatic recommendation.
     pub local_choices: BTreeSet<OpId>,
+    /// Applicable shared choice heads; never suppress original position evidence.
+    pub shared_choices: BTreeSet<OpId>,
     pub recommendation: Recommendation,
 }
 
@@ -120,8 +122,11 @@ fn project_initial(scope:Scope,state:&Replay,anchor:OpId,text:&str,hash:[u8;32],
     }
     candidates.sort_by_key(|c|c.id);
     coverage_events.sort_unstable();
+    let (shared_choices,explicit)=super::shared_choice::applicable(&state.accepted,&runs,&candidates,&local_choices);
     let recommendation=if !complete||!state.pending.is_empty()||!state.rejected.is_empty(){
         Recommendation::Incomplete
+    }else if let Some(recommendation)=explicit{
+        recommendation
     }else if runs.len()==1{
         single_recommendation
     }else if !local_choices.is_empty() {
@@ -132,5 +137,5 @@ fn project_initial(scope:Scope,state:&Replay,anchor:OpId,text:&str,hash:[u8;32],
         choose(&candidates,false)
     };
     Ok(SharedHistory{scope,runs,coverage:normalize(coverage),coverage_events,candidates,
-        candidate_runs,local_choices,recommendation})
+        candidate_runs,local_choices,shared_choices,recommendation})
 }

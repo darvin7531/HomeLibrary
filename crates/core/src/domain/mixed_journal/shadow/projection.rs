@@ -113,6 +113,7 @@ pub(super) fn run_key(op:&Operation)->OpId{
         Event::RunStarted{..}=>op.id,
         Event::PositionRecorded{run_start,..}|Event::TraversalRecorded{run_start,..}|
         Event::ResumeChosen{run_start,..}=>*run_start,
+        Event::SharedResumeChosen{runs,..}=>*runs.first().expect("validated shared class"),
     }
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -179,6 +180,7 @@ pub(super) fn compare_history_batch(runs:&RunIndex,candidate:&MixedReplay,refere
             Event::PositionRecorded{run_start,..}=>*run_start,
             Event::TraversalRecorded{run_start,..}=>*run_start,
             Event::ResumeChosen{run_start,..}=>*run_start,
+            Event::SharedResumeChosen{runs,..}=>*runs.first().expect("validated shared class"),
         };
         if requested.contains(&run){
             partitions.entry(run).or_default().insert(*id,h.clone());

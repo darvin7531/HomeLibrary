@@ -1,7 +1,7 @@
--- Disposable single-scope derived database, format 1. No canonical payload.
+-- Disposable single-scope derived database, format 2. No canonical payload.
 CREATE TABLE manifest(
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-    version INTEGER NOT NULL CHECK(version=1),
+    version INTEGER NOT NULL CHECK(version=2),
     library BLOB NOT NULL CHECK(length(library)=16),
     epoch BLOB NOT NULL CHECK(length(epoch)=16),
     digest BLOB NOT NULL CHECK(length(digest)=32),
@@ -16,7 +16,7 @@ CREATE TABLE manifest(
 CREATE TABLE fact(
     origin BLOB NOT NULL CHECK(length(origin)=16),
     seq INTEGER NOT NULL CHECK(seq>0),
-    tag INTEGER NOT NULL CHECK(tag IN(1,2,3,4,11,12,13,14)),
+    tag INTEGER NOT NULL CHECK(tag IN(1,2,3,4,5,11,12,13,14)),
     digest BLOB NOT NULL CHECK(length(digest)=32),
     encoded_bytes INTEGER NOT NULL CHECK(encoded_bytes>0),
     value_bytes INTEGER NOT NULL CHECK(value_bytes>=0),
