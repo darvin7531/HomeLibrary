@@ -143,13 +143,16 @@ impl Db{
         Ok(Some(checked_link(&self.conn,scope,&p,&s)?))
     }
     pub(crate) fn visible_txt_link(&self,scope:Scope,edition:Uuid)->Result<TxtCatalogLink>{
+        self.visible_txt_state(scope,edition).map(|(link,_)|link)
+    }
+    pub(crate) fn visible_txt_state(&self,scope:Scope,edition:Uuid)->Result<(TxtCatalogLink,crate::mixed_journal::MixedReplay)>{
         if !self.checked_scopes()?.iter().any(|s|s.active&&s.scope==scope){
             return Err(Error::Invalid("TXT read requires active scope".into()));
         }
         let link=self.txt_catalog_link(scope,edition)?.ok_or_else(||Error::NotFound("TXT catalog link".into()))?;
         let state=self.mixed_replay(scope)?;
         validate_visible(&link,&state)?;
-        Ok(link)
+        Ok((link,state))
     }
     pub(in crate::storage::sqlite) fn verify_txt_links(&self)->Result<()>{
         let mut stmt=self.conn.prepare("SELECT library,epoch,edition_id FROM txt_catalog_link LIMIT ?1")?;

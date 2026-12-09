@@ -100,3 +100,17 @@ fn runtime_start_resume_and_corrupt_file(){
     assert_eq!(h.mixed_records(scope).unwrap().wait().unwrap().len(),3);
     rt.shutdown().unwrap();
 }
+
+#[test]
+fn normalized_coverage_cannot_hide_invalid_original_utf8_boundary(){
+    let dir=tempdir().unwrap();let (mut lib,scope,_,space,_)=fixture(dir.path());
+    let run=lib.start_catalog_run(scope,u(3),&space,u(100),RunKind::Initial).unwrap();
+    let a=lib.history_append(scope,u(4),&LocalHistoryCommand::Record(Event::TraversalRecorded{
+        run_start:run.id,session:u(11),interval:Interval{start:0,end:8},supersedes:None})).unwrap();
+    lib.history_append(scope,u(5),&LocalHistoryCommand::Record(Event::TraversalRecorded{
+        run_start:run.id,session:u(11),interval:Interval{start:8,end:9},supersedes:Some(a.id)})).unwrap();
+    let state=lib.mixed_replay(scope).unwrap().history(run.id).unwrap();
+    assert_eq!(state.coverage,vec![Interval{start:0,end:9}]);
+    assert!(matches!(state.recommendation,Recommendation::Auto{byte_offset:9,..}));
+    assert!(lib.catalog_reading_state(scope,space.edition,run.id).is_err());
+}

@@ -82,12 +82,26 @@ impl Library{
     }
     pub(crate) fn finish_catalog_state(&self,scope:Scope,edition:Uuid,run_start:OpId,book:&Book,text:&str)
         ->Result<CatalogReadingState>{
-        self.finish_catalog_read(scope,edition,book)?;
-        let link=self.db.visible_txt_link(scope,edition)?;
+        // One complete projection for visibility and the exact run; avoid
+        // repeated full replay of the same durable scope at completion.
+        let (link,state)=self.db.visible_txt_state(scope,edition)?;
+        same(book,&self.prepare_txt_publication(&link.space)?)?;
         let profile=Uuid::parse_str(&self.identity()?.profile_id)
             .map_err(|_|Error::Integrity("invalid local profile".into()))?;
-        let state=self.db.mixed_replay(scope)?;
         run_matches(&state,run_start,&link.space,profile)?;
+        // Validate every original position/traversal, including superseded
+        // facts: normalized coverage can hide an invalid interior endpoint.
+        for op in state.accepted().values(){
+            if let MixedOperation::History(op)=op{
+                match &op.event{
+                    Event::PositionRecorded{run_start:r,byte_offset,..} if *r==run_start=>boundary(text,*byte_offset)?,
+                    Event::TraversalRecorded{run_start:r,interval,..} if *r==run_start=>{
+                        boundary(text,interval.start)?;boundary(text,interval.end)?;
+                    }
+                    _=>{}
+                }
+            }
+        }
         let mut history=state.history(run_start).map_err(|e|Error::Invalid(format!("history: {e}")))?;
         for candidate in &history.candidates{boundary(text,candidate.offset)?;}
         for span in &history.coverage{boundary(text,span.start)?;boundary(text,span.end)?;}
