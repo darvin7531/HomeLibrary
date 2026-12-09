@@ -8,6 +8,8 @@ mod shadow;
 pub use shadow::{ShadowReplay,ShadowReplayError,ShadowReplayUpdate,ShadowReplayProfile};
 pub use index::{JournalIndexReport,JournalIndexUpdate};
 pub(crate) use index::IndexedFact;
+mod retention;
+pub use retention::{RetentionInventory,RetentionUsage,RetainedScope,RetainedOrigin,RetainedLocalRows};
 mod recovery;
 mod txt_bridge;
 pub use txt_bridge::{TxtCatalogLink,CatalogReadingState,CatalogSharedReadingState,CatalogSharedChoice};
