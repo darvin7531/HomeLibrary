@@ -1,11 +1,11 @@
 //! Versioned, disposable status evidence for a reference-checked shadow.
 //! No I/O, no persisted authority and no fast cold-start path. Verification
 //! rebuilds the reference from the actual source and compares every byte.
-use super::{ShadowReplay, ShadowReplayError, digest_and_size};
+use super::{Facts, ShadowReplay, ShadowReplayError, collect, digest_and_size, replay_mixed};
 use crate::{
     catalog::{CatalogError, EntityId, EntityKind},
     history::{OpId, Rejection, Scope},
-    mixed_journal::{MixedOperation, MixedRejection, ReplayBudget},
+    mixed_journal::{MixedOperation, MixedRejection, MixedReplay, ReplayBudget},
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -75,69 +75,100 @@ fn check_size(size: usize) -> Result<()> {
     Ok(())
 }
 
+// Source summary must be obtained from the same validated immutable inventory
+// passed to the full reference replay. No persisted header is trusted.
+struct SourceSummary {
+    budget: ReplayBudget,
+    digest: [u8;32],
+    encoded_bytes: usize,
+}
+impl SourceSummary {
+    fn from_facts(scope: Scope, facts: &Facts) -> Result<Self> {
+        let mut budget = ReplayBudget::default();
+        for op in facts.values() {
+            budget.include(scope, op)?;
+        }
+        let (digest, encoded_bytes) = digest_and_size(scope, facts)?;
+        Ok(Self { budget, digest, encoded_bytes })
+    }
+}
+fn encode_revision(scope: Scope, source: SourceSummary, state: &MixedReplay) -> Result<Vec<u8>> {
+    let SourceSummary { budget, digest: source_digest, encoded_bytes } = source;
+    let (records, values, catalog_edges, mixed_edges, has_catalog) = budget.totals();
+    let mut out = Vec::new();
+    out.extend_from_slice(FORMAT);
+    out.extend_from_slice(&REDUCER_VERSION.to_be_bytes());
+    out.extend_from_slice(scope.library.as_bytes());
+    out.extend_from_slice(scope.epoch.as_bytes());
+    out.extend_from_slice(&source_digest);
+    for total in [records, encoded_bytes, values, catalog_edges, mixed_edges] {
+        count(&mut out, total);
+    }
+    out.push(u8::from(has_catalog));
+    out.push(u8::from(state.is_complete()));
+
+    count(&mut out, state.accepted().len());
+    for id in state.accepted().keys() {
+        key(&mut out, *id);
+    }
+    count(&mut out, state.rejected().len());
+    for (id, reason) in state.rejected() {
+        key(&mut out, *id);
+        rejection(&mut out, reason)?;
+        check_size(out.len())?;
+    }
+    count(&mut out, state.pending().len());
+    for (id, missing) in state.pending() {
+        key(&mut out, *id);
+        keys(&mut out, missing);
+        check_size(out.len())?;
+    }
+    count(&mut out, state.frontier().len());
+    for (origin, seq) in state.frontier() {
+        out.extend_from_slice(origin.as_bytes());
+        out.extend_from_slice(&seq.to_be_bytes());
+    }
+    match state.collision_report() {
+        None => out.push(0),
+        Some(report) => {
+            out.push(1);
+            count(&mut out, report.creations().len());
+            for (id, roots) in report.creations() {
+                entity(&mut out, *id);
+                keys(&mut out, roots);
+            }
+            keys(&mut out, report.blocked());
+        }
+    }
+    // A checksum helps detect damage but is not a proof of semantics.
+    // The verifier compares the entire independently regenerated body.
+    check_size(out.len().saturating_add(32))?;
+    let checksum = Sha256::digest(&out);
+    out.extend_from_slice(&checksum);
+    Ok(out)
+}
+
 impl ShadowReplay {
     pub(crate) const MAX_PROJECTION_REVISION_BYTES: usize = MAX_REVISION_BYTES;
+
+    /// One-shot status-only build. Consume the checked inventory into the
+    /// same full reference reducer instead of retaining a shadow session and
+    /// cloning its entire source. No incremental state or RunIndex needed.
+    pub(crate) fn build_projection_revision(
+        scope: Scope, input: impl IntoIterator<Item = MixedOperation>,
+    ) -> Result<Vec<u8>> {
+        let facts = collect(scope, input)?;
+        let summary = SourceSummary::from_facts(scope, &facts)?;
+        let state = replay_mixed(scope, facts.into_values())?;
+        encode_revision(scope, summary, &state)
+    }
+
     /// Canonical status-only evidence at this diagnostic session's last
     /// verified snapshot. It may already be stale relative to storage.
     /// No operation payloads, materialized metadata or HistoryView are stored.
     pub fn projection_revision(&self) -> Result<Vec<u8>> {
-        let mut budget = ReplayBudget::default();
-        for op in self.evidence.values() {
-            budget.include(self.scope, op)?;
-        }
-        let (source_digest, encoded_bytes) = digest_and_size(self.scope, &self.evidence)?;
-        let (records, values, catalog_edges, mixed_edges, has_catalog) = budget.totals();
-        let mut out = Vec::new();
-        out.extend_from_slice(FORMAT);
-        out.extend_from_slice(&REDUCER_VERSION.to_be_bytes());
-        out.extend_from_slice(self.scope.library.as_bytes());
-        out.extend_from_slice(self.scope.epoch.as_bytes());
-        out.extend_from_slice(&source_digest);
-        for total in [records, encoded_bytes, values, catalog_edges, mixed_edges] {
-            count(&mut out, total);
-        }
-        out.push(u8::from(has_catalog));
-        out.push(u8::from(self.state.is_complete()));
-
-        count(&mut out, self.state.accepted().len());
-        for id in self.state.accepted().keys() {
-            key(&mut out, *id);
-        }
-        count(&mut out, self.state.rejected().len());
-        for (id, reason) in self.state.rejected() {
-            key(&mut out, *id);
-            rejection(&mut out, reason)?;
-            check_size(out.len())?;
-        }
-        count(&mut out, self.state.pending().len());
-        for (id, missing) in self.state.pending() {
-            key(&mut out, *id);
-            keys(&mut out, missing);
-            check_size(out.len())?;
-        }
-        count(&mut out, self.state.frontier().len());
-        for (origin, seq) in self.state.frontier() {
-            out.extend_from_slice(origin.as_bytes());
-            out.extend_from_slice(&seq.to_be_bytes());
-        }
-        match self.state.collision_report() {
-            None => out.push(0),
-            Some(report) => {
-                out.push(1);
-                count(&mut out, report.creations().len());
-                for (id, roots) in report.creations() {
-                    entity(&mut out, *id);
-                    keys(&mut out, roots);
-                }
-                keys(&mut out, report.blocked());
-            }
-        }
-        // A checksum helps detect damage but is not a proof of semantics.
-        // The verifier compares the entire independently regenerated body.
-        check_size(out.len().saturating_add(32))?;
-        let checksum = Sha256::digest(&out);
-        out.extend_from_slice(&checksum);
-        Ok(out)
+        let summary = SourceSummary::from_facts(self.scope, &self.evidence)?;
+        encode_revision(self.scope, summary, &self.state)
     }
 
     /// Rejects any non-identical revision, including a forged valid checksum,
@@ -192,6 +223,34 @@ mod tests {
             } }, delivery: BTreeMap::new() })
     }
 
+
+
+    #[test]
+    fn one_shot_revision_preserves_exact_session_bytes_and_admission() {
+        for facts in [
+            vec![],
+            vec![run(), pos(2, 10), create(40)],
+            vec![run(), pos(2, 101), pos(3, 10), create(40), create(41)],
+            vec![pos(3, 10)],
+        ] {
+            let session = ShadowReplay::bootstrap(scope(), facts.clone()).unwrap();
+            let expected = session.projection_revision().unwrap();
+            assert_eq!(ShadowReplay::build_projection_revision(scope(), facts.clone()).unwrap(), expected);
+            let mut reordered = facts;
+            reordered.reverse();
+            if let Some(first) = reordered.first().cloned() {
+                reordered.push(first);
+            }
+            assert_eq!(ShadowReplay::build_projection_revision(scope(), reordered).unwrap(), expected);
+        }
+        let conflicting = vec![run(), pos(2, 10), pos(2, 11)];
+        assert_eq!(
+            ShadowReplay::build_projection_revision(scope(), conflicting.clone()).unwrap_err(),
+            ShadowReplay::bootstrap(scope(), conflicting).err().unwrap(),
+        );
+        let other = Scope { library: u(99), epoch: u(2) };
+        assert!(ShadowReplay::build_projection_revision(other, [run()]).is_err());
+    }
 
     #[test]
     fn v1_header_matches_independent_canonical_source_inventory() {
