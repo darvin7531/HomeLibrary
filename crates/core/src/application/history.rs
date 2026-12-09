@@ -2,6 +2,18 @@ use super::Library;
 use crate::{Result,history::*,mixed_journal::MixedReplay};
 
 impl Library {
+    /// Publish a sealed diagnostic copy of this exact canonical range.
+    /// No source removal; existing mismatching files are never replaced.
+    pub fn publish_archive_segment(&self,range:crate::mixed_journal::ArchiveRange)
+        ->Result<crate::mixed_journal::ArchiveSegmentManifest>{
+        self.db.publish_archive_segment(range,&self.root,self.disk_policy)
+    }
+    /// Recheck a published copy against the current authoritative source.
+    pub fn check_published_archive_segment(&self,range:crate::mixed_journal::ArchiveRange)
+        ->Result<crate::mixed_journal::ArchiveSegmentManifest>{
+        self.db.check_published_archive_segment(range,&self.root)
+    }
+
     /// Export one bounded canonical range without moving any source rows.
     pub fn build_archive_segment(&self,range:crate::mixed_journal::ArchiveRange)->Result<Vec<u8>>{
         self.db.build_archive_segment(range)
