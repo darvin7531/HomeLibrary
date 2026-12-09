@@ -20,6 +20,7 @@ pub(crate) use projection::from_replay as project_history_from_replay;
 pub use choice::{ChoiceContext, ChoiceError, prepare_choice};
 pub use equivalence::{RunRelation, compare_runs};
 
+pub(crate) use shared::from_accepted as project_verified_initial_from_accepted;
 pub use shared::{SharedHistory, SharedHistoryError, MAX_SHARED_RUNS, MAX_VERIFIED_TEXT_BYTES, project_verified_initial};
 
 pub use codec::{CodecError, MAX_OPERATION_BYTES, encode_operation, decode_operation};
