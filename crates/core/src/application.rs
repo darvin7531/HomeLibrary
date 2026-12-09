@@ -20,6 +20,8 @@ impl Library {
         // create .owner.lock inside an immutable snapshot.
         reject_snapshot_root(root)?;
         let lock = RootLock::acquire(root)?;
+        let canonical_root = root.canonicalize()?;
+        let root = canonical_root.as_path();
         reject_snapshot_root(root)?;
         let initialized = root.join(".initialized").try_exists()?;
         let db_path = root.join("library.db");
@@ -45,7 +47,7 @@ impl Library {
             marker.sync_all()?;
             crate::storage::sync_dir(root)?;
         }
-        let mut library = Self { root: root.canonicalize()?, db, cas, _lock: lock };
+        let mut library = Self { root: canonical_root, db, cas, _lock: lock };
         library.recover_imports()?;
         Ok(library)
     }

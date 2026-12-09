@@ -30,6 +30,15 @@ impl Db {
             }
         }
         conn.pragma_update(None, "synchronous", "FULL")?;
+        let version = migrations::validate(&conn)?;
+        if version > 0 && version < migrations::CURRENT {
+            // The caller holds the root lock and has created CAS directories.
+            // No schema change is attempted until a complete verified snapshot exists.
+            let root = path.parent().ok_or_else(|| Error::Invalid("database has no parent".into()))?;
+            let old = Self { conn };
+            super::backup::before_migration(&old, root, version, migrations::CURRENT)?;
+            conn = old.conn;
+        }
         migrations::apply(&mut conn)?;
         let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {

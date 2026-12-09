@@ -152,19 +152,43 @@ fn copy_data_dirs(source: &Path, target: &Path) -> Result<()> {
 
 pub(crate) fn create(db: &Db, source: &Path, target: &Path) -> Result<BackupReport> {
     let target = new_root(target, source)?;
+    create_at(db, source, &target)
+}
+
+// The only allowed nested destination is an application-owned migration
+// snapshot directory. It is not part of the CAS/staging inventory.
+pub(crate) fn before_migration(db: &Db, source: &Path, from: i64, to: i64) -> Result<()> {
+    let source = source.canonicalize()?;
+    let parent = source.join(".migration-backups");
+    match fs::create_dir(&parent) {
+        Ok(()) => super::sync_dir(&source)?,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e.into()),
+    }
+    directory(&parent)?;
+    let target = parent.join(format!("v{from}-to-v{to}-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&target)?;
+    super::sync_dir(&parent)?;
+    create_at(db, &source, &target)?;
+    // Re-read the completed on-disk manifest before allowing migration.
+    verify(&target)?;
+    Ok(())
+}
+
+fn create_at(db: &Db, source: &Path, target: &Path) -> Result<BackupReport> {
     // Permanent directory type marker: failed backups cannot be opened as
     // normal libraries, even if they already contain a valid database.
     let mut marker = OpenOptions::new().write(true).create_new(true).open(target.join(BACKUP_MARKER))?;
     marker.write_all(HEADER.as_bytes())?;
     marker.sync_all()?;
-    super::sync_dir(&target)?;
+    super::sync_dir(target)?;
     // Single synchronous Library owner excludes imports/eviction while copying.
     db.snapshot_database(&target.join("library.db"))?;
-    copy_data_dirs(source, &target)?;
-    let entries = inventory(&target)?;
-    let report = validate_contents(&target, &entries)?;
+    copy_data_dirs(source, target)?;
+    let entries = inventory(target)?;
+    let report = validate_contents(target, &entries)?;
     // Manifest published last, atomically and without overwrite.
-    let mut marker = tempfile::NamedTempFile::new_in(&target)?;
+    let mut marker = tempfile::NamedTempFile::new_in(target)?;
     marker.write_all(manifest(&entries).as_bytes())?;
     marker.as_file().sync_all()?;
     marker.persist_noclobber(target.join(MANIFEST)).map_err(|e| e.error)?;

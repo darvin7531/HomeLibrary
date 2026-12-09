@@ -33,3 +33,7 @@ cargo run -p homelibrary-cli -- --root ./demo backup ./snapshot
 cargo run -p homelibrary-cli -- --root ./demo verify-backup ./snapshot
 cargo run -p homelibrary-cli -- --root ./restored restore-backup ./snapshot
 ```
+
+### Automatic upgrade protection
+
+Before upgrading an existing supported schema, HomeLibrary creates and verifies a complete old-schema snapshot under `.migration-backups/vOLD-to-vNEW-UUID/` inside the data root. A fresh database does not need a backup. If a verified snapshot cannot be created (including missing/corrupt catalog files), the migration is refused and the previous schema remains. Old snapshots are never automatically removed. Restore an old snapshot into a new directory using the same restore command; opening the restored library upgrades it safely. This same-disk snapshot protects against migration errors, not disk loss.

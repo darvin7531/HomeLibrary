@@ -1,0 +1,67 @@
+use homelibrary_core::Library;
+use rusqlite::Connection;
+use std::{fs, path::PathBuf, process::{Command, Stdio}, thread, time::{Duration, Instant}};
+use tempfile::tempdir;
+
+#[test]
+fn checkpoint_child() {
+    let Some(root) = std::env::var_os("HOMELIBRARY_CHECKPOINT_ROOT") else { return };
+    let root = PathBuf::from(root);
+    let id = std::env::var("HOMELIBRARY_CHECKPOINT_ID").unwrap();
+    if std::env::var_os("HOMELIBRARY_CHECKPOINT_COMMIT").is_some() {
+        let mut library = Library::open(&root).unwrap();
+        library.save_checkpoint(&id, 9, 1).unwrap();
+        fs::write(root.join("ready"), b"committed").unwrap();
+        loop { thread::park(); }
+    } else {
+        // Test the actual SQLite transaction boundary without a production fault hook.
+        // No other library owner is running in this isolated fixture.
+        let mut conn = Connection::open(root.join("library.db")).unwrap();
+        conn.pragma_update(None,"synchronous","FULL").unwrap();
+        let tx = conn.transaction().unwrap();
+        tx.execute("UPDATE checkpoint SET byte_offset=9,revision=2 WHERE edition_id=?1",[&id]).unwrap();
+        fs::write(root.join("ready"), b"uncommitted").unwrap();
+        loop { thread::park(); }
+    }
+}
+
+fn kill_checkpoint(committed: bool) {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let source = root.join("source.txt");
+    fs::write(&source,"Hello, мир!").unwrap();
+    let mut lib = Library::open(root).unwrap();
+    let book = lib.import_txt(&source).unwrap();
+    lib.save_checkpoint(&book.edition_id,7,0).unwrap();
+    drop(lib);
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact","checkpoint_child","--nocapture"])
+        .env("HOMELIBRARY_CHECKPOINT_ROOT",root)
+        .env("HOMELIBRARY_CHECKPOINT_ID",&book.edition_id)
+        .env_remove("HOMELIBRARY_CHECKPOINT_COMMIT")
+        .stdout(Stdio::null()).stderr(Stdio::inherit());
+    if committed { cmd.env("HOMELIBRARY_CHECKPOINT_COMMIT","1"); }
+    let mut child = cmd.spawn().unwrap();
+    let deadline = Instant::now()+Duration::from_secs(15);
+    while !root.join("ready").exists() {
+        if child.try_wait().unwrap().is_some() { panic!("child exited before checkpoint boundary"); }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("child timeout");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+    let lib = Library::open(root).unwrap();
+    let cp = lib.resume(&book.edition_id).unwrap();
+    assert_eq!((cp.byte_offset,cp.revision), if committed {(9,2)} else {(7,1)});
+    assert!(lib.verify().unwrap()[0].valid);
+}
+
+#[test]
+fn committed_checkpoint_survives_kill() { kill_checkpoint(true); }
+
+#[test]
+fn uncommitted_checkpoint_is_rolled_back() { kill_checkpoint(false); }

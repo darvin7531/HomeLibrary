@@ -8,9 +8,12 @@ const MIGRATIONS: [&str; 2] = [
     include_str!("../../../migrations/002_import_recovery.sql"),
 ];
 
-pub(super) fn apply(conn: &mut Connection) -> Result<()> {
+pub(super) const CURRENT: i64 = MIGRATIONS.len() as i64;
+
+// Validation never modifies the database, including old snapshots.
+pub(super) fn validate(conn: &Connection) -> Result<i64> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if !(0..=2).contains(&version) {
+    if !(0..=CURRENT).contains(&version) {
         return Err(Error::Schema(format!("unknown user_version {version}")));
     }
     if version == 0 {
@@ -36,7 +39,12 @@ pub(super) fn apply(conn: &mut Connection) -> Result<()> {
             }
         }
     }
-    if version < 2 {
+    Ok(version)
+}
+
+pub(super) fn apply(conn: &mut Connection) -> Result<()> {
+    let version = validate(conn)?;
+    if version < CURRENT {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         for (index, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
             let next = index as i64 + 1;

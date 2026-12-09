@@ -13,18 +13,16 @@ impl Db {
     }
 
     pub(crate) fn inspect_snapshot(path: &Path) -> Result<Vec<Book>> {
-        let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         // Snapshots are standalone, not a copied live WAL database.
         let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
         if !mode.eq_ignore_ascii_case("delete") {
             return Err(Error::Integrity("snapshot must use standalone DELETE journal mode".into()));
         }
-        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version != 2 {
-            return Err(Error::Schema(format!("unsupported snapshot schema {version}")));
+        let version = migrations::validate(&conn)?;
+        if version == 0 {
+            return Err(Error::Schema("uninitialized snapshot".into()));
         }
-        // At schema v2 apply only checks the migration ledger.
-        migrations::apply(&mut conn)?;
         let integrity: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
         if integrity != "ok" {
             return Err(Error::Integrity(format!("snapshot SQLite: {integrity}")));
