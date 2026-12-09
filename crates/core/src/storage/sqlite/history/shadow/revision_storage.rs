@@ -28,34 +28,42 @@ fn regular_target(path: &Path) -> Result<()> {
 fn stamp(m: &fs::Metadata) -> (u64, u64, u64, i64, i64, i64, i64) {
     (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec())
 }
-fn read_revision(path: &Path) -> Result<Vec<u8>> {
+// Compare exact bytes, not just checksums. A fixed-size buffer avoids a
+// second allocation proportional to the (potentially large pending) revision.
+const COMPARE_CHUNK: usize = 64 * 1024;
+fn equal_file(path: &Path, revision: &[u8]) -> Result<()> {
     let before = fs::symlink_metadata(path)?;
     if !before.is_file() || before.len() > limit() {
         return Err(invalid("invalid file type or size"));
     }
-    let file = File::open(path)?;
+    let mismatch = || invalid("revision differs from checked source; rebuild required");
+    if before.len() != revision.len() as u64 {
+        return Err(mismatch());
+    }
+    let mut file = File::open(path)?;
     let opened = file.metadata()?;
     if !opened.is_file() || stamp(&opened) != stamp(&before) {
         return Err(invalid("file changed before read"));
     }
-    let mut bytes = Vec::new();
-    (&file).take(limit() + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 != before.len()
+    let mut buffer = [0u8; COMPARE_CHUNK];
+    for expected in revision.chunks(COMPARE_CHUNK) {
+        let actual = &mut buffer[..expected.len()];
+        file.read_exact(actual)?;
+        if actual != expected {
+            return Err(mismatch());
+        }
+    }
+    // Require EOF even if the file grew during the read.
+    if file.read(&mut buffer[..1])? != 0
         || stamp(&file.metadata()?) != stamp(&before)
         || stamp(&fs::symlink_metadata(path)?) != stamp(&before)
     {
         return Err(invalid("file changed during read"));
     }
-    Ok(bytes)
+    Ok(())
 }
 fn expected(shadow: &ShadowReplay) -> Result<Vec<u8>> {
     shadow.projection_revision().map_err(|e| invalid(&e.to_string()))
-}
-fn equal_file(path: &Path, revision: &[u8]) -> Result<()> {
-    if read_revision(path)?.as_slice() != revision {
-        return Err(invalid("revision differs from checked source; rebuild required"));
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,6 +164,32 @@ mod tests {
             event: Event::PositionRecorded { run_start: id(1), session: u(4), byte_offset: offset,
                 kind: PositionKind::Active, supersedes: None }
         }.into()).unwrap()
+    }
+
+
+    #[test]
+    fn exact_comparison_checks_chunk_boundaries_length_and_last_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(NAME);
+        for len in [0, 1, COMPARE_CHUNK-1, COMPARE_CHUNK, COMPARE_CHUNK+1, 2*COMPARE_CHUNK+17] {
+            let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            fs::write(&path, &bytes).unwrap();
+            equal_file(&path, &bytes).unwrap();
+            if len > 0 {
+                for offset in [0, (COMPARE_CHUNK-1).min(len-1), COMPARE_CHUNK.min(len-1), len-1] {
+                    let mut wrong = bytes.clone();
+                    wrong[offset] ^= 1;
+                    fs::write(&path, wrong).unwrap();
+                    assert!(equal_file(&path, &bytes).is_err());
+                }
+                fs::write(&path, &bytes[..len-1]).unwrap();
+                assert!(equal_file(&path, &bytes).is_err());
+            }
+            let mut extended = bytes.clone();
+            extended.push(0);
+            fs::write(&path, extended).unwrap();
+            assert!(equal_file(&path, &bytes).is_err());
+        }
     }
 
     #[test]
