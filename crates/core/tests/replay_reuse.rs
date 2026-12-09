@@ -1,5 +1,5 @@
 use homelibrary_core::{Library,catalog::*,history::*,mixed_journal::*};
-use std::collections::{BTreeMap,BTreeSet};
+use std::collections::BTreeMap;
 use tempfile::tempdir;
 use uuid::Uuid;
 fn u(n:u128)->Uuid{Uuid::from_u128(n)}
@@ -104,4 +104,32 @@ fn prospective_shared_budget_still_rejects_before_receipt_and_preserves_every_re
     let cmd=LocalCatalogCommand::Create{entity:work(9000),parent:None,fields:Fields::new()};
     assert_eq!(lib.catalog_append(scope,u(1),&cmd).unwrap().fact.id.seq,1);
     assert!(lib.mixed_replay(scope).unwrap().is_complete());
+}
+
+#[test]
+fn incomplete_history_append_reloads_all_evidence_and_unblocks_late_dependency(){
+    let dir=tempdir().unwrap();let mut lib=Library::open(dir.path()).unwrap();let scope=lib.init_history().unwrap();
+    let origin=Uuid::parse_str(&lib.identity().unwrap().origin_id).unwrap();
+    let profile=Uuid::parse_str(&lib.identity().unwrap().profile_id).unwrap();
+    let start=OpId{origin,seq:1};
+    let late=Operation{scope,id:key(80,1),schema:OP_SCHEMA,delivery:BTreeMap::new(),
+        event:Event::PositionRecorded{run_start:start,session:u(55),byte_offset:20,kind:PositionKind::Active,supersedes:None}};
+    let bad=raw(scope,key(90,1),CatalogEvent::Delete{entity:work(50),generation:start});
+    let good=raw(scope,key(100,1),CatalogEvent::Create{entity:work(51),parent:None,fields:seed("independent")});
+    let records=vec![encode_operation(&late).unwrap(),encode_mixed(&bad).unwrap(),encode_mixed(&good).unwrap()];
+    lib.mixed_store(scope,&records).unwrap();
+    let state=lib.mixed_replay(scope).unwrap();assert!(!state.is_complete());assert_eq!(state.pending().len(),2);
+    let run=lib.history_append(scope,u(1),&LocalHistoryCommand::Record(Event::RunStarted{
+        profile,run:u(200),kind:RunKind::Initial,space:TextSpace{edition:u(201),resource_hash:[7;32],byte_len:100}})).unwrap();
+    assert_eq!(run.id,start);
+    let expected=replay_mixed(scope,[late.clone().into(),bad.clone(),good.clone(),run.clone().into()]).unwrap();
+    let actual=lib.mixed_replay(scope).unwrap();assert_eq!(actual,expected);
+    assert!(actual.accepted().contains_key(&late.id));assert_eq!(actual.rejected()[&bad.id()],MixedRejection::CrossDomainReference);
+    assert_eq!(actual.history(start).unwrap().recommendation,Recommendation::Incomplete);
+    let stored=lib.mixed_records(scope).unwrap();assert_eq!(stored.len(),4);
+    for record in records{assert!(stored.contains(&record));}
+    let second=lib.history_append(scope,u(2),&LocalHistoryCommand::Record(Event::PositionRecorded{
+        run_start:start,session:u(56),byte_offset:30,kind:PositionKind::Active,supersedes:None})).unwrap();
+    assert_eq!(second.id.seq,2);assert_eq!(lib.mixed_replay(scope).unwrap().rejected(),actual.rejected());
+    assert_eq!(lib.mixed_records(scope).unwrap().len(),5);
 }

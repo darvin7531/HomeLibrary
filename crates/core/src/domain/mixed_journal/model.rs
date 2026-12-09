@@ -113,7 +113,7 @@ impl MixedReplay {
     // while validating an append. An incomplete result loses evidence
     // in this map, so it must never be used for prospective replay.
     pub(crate) fn into_complete_operations(self)->Option<BTreeMap<OpId,MixedOperation>>{
-        self.is_complete().then(||self.accepted)
+        if self.is_complete(){Some(self.accepted)}else{None}
     }
     /// A possibly incomplete accepted-prefix view for recovery review only.
     /// Missing or stale fields/entities are possible. Never use as current
