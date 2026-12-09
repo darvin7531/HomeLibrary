@@ -13,6 +13,15 @@ jobs:
       - run: cargo +stable check --locked --workspace --all-targets
       - run: cargo +stable test --locked --workspace
       - run: cargo +stable clippy --locked --workspace --all-targets
+      - name: E0 release workload (1000 TXT books)
+        run: |
+          set -o pipefail
+          cargo +stable run --locked --release -p homelibrary-core --example e0_benchmark | tee e0-benchmark.txt
+      - name: Save E0 workload results
+        uses: actions/upload-artifact@v4
+        with:
+          name: e0-benchmark
+          path: e0-benchmark.txt
       - name: Save resolved lockfile for review
         uses: actions/upload-artifact@v4
         with:
