@@ -21,3 +21,13 @@ pub struct CatalogReadingState {
     pub history:crate::history::HistoryView,
     pub draft:Option<crate::history::ProgressDraft>,
 }
+
+/// Exact-coordinate initial-run view anchored to one visible local TXT link.
+/// Drafts are local, unpublished evidence; they never become shared coverage
+/// or candidate positions. A draft on any participating edition suppresses auto.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct CatalogSharedReadingState {
+    pub link:TxtCatalogLink,
+    pub history:crate::history::SharedHistory,
+    pub drafts:Vec<crate::history::ProgressDraft>,
+}
