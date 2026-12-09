@@ -17,10 +17,10 @@ impl Default for DiskPolicy {
 
 impl DiskPolicy {
     pub(crate) fn check_limit(self, bytes: u64) -> Result<()> {
-        if let Some(limit) = self.max_payload_bytes {
-            if bytes > limit {
-                return Err(Error::PayloadLimit { requested: bytes, limit });
-            }
+        if let Some(limit) = self.max_payload_bytes
+            && bytes > limit
+        {
+            return Err(Error::PayloadLimit { requested: bytes, limit });
         }
         Ok(())
     }
