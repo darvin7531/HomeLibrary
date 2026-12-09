@@ -19,6 +19,13 @@ impl RuntimeHandle {
         command.intended(scope)?;
         self.submit(Lane::Bulk,move |lib|lib.history_append(scope,request,&command))
     }
+    pub fn catalog_append(&self,scope:Scope,request:uuid::Uuid,command:crate::catalog::LocalCatalogCommand)
+        ->Result<Ticket<crate::mixed_journal::CatalogEnvelope>>{
+        if request.is_nil(){return Err(crate::Error::Invalid("nil local catalog request".into()));}
+        crate::catalog::catalog_command_digest(scope,&command)
+            .map_err(|e|crate::Error::Invalid(format!("catalog command: {e}")))?;
+        self.submit(Lane::Bulk,move |lib|lib.catalog_append(scope,request,&command))
+    }
     pub fn save_history_checkpoint(&self,write:DraftWrite)->Result<Ticket<ProgressDraft>>{
         self.submit(Lane::Control,move |lib|lib.save_history_checkpoint(&write))
     }

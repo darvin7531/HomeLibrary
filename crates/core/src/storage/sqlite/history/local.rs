@@ -30,7 +30,7 @@ pub(super) fn prepare_append(conn:&Connection,scope:Scope,origin:Uuid,profile:Uu
     command:&LocalHistoryCommand,from_freeze:bool)->Result<Operation>{
     let intended=command.intended(scope)?;
     let lib=scope.library.as_bytes().as_slice();let epoch=scope.epoch.as_bytes().as_slice();
-    let source=origin.as_bytes().as_slice();let req=request.as_bytes().as_slice();
+    let req=request.as_bytes().as_slice();
     // A retry is checked before current context validation. An already
     // committed command must return its original result even after new events.
     let old=conn.query_row(
@@ -60,20 +60,10 @@ pub(super) fn prepare_append(conn:&Connection,scope:Scope,origin:Uuid,profile:Uu
     }
     let (total,bytes)=usage(conn)?;
     check_room(total,bytes,0)?;
-    let (n,last):(i64,i64)=conn.query_row(
-        "SELECT count(*),coalesce(max(seq),0) FROM history_operation
-         WHERE library=?1 AND epoch=?2 AND origin=?3",params![lib,epoch,source],|r|Ok((r.get(0)?,r.get(1)?)))?;
-    let receipts:i64=conn.query_row(
-        "SELECT count(*) FROM history_local_request WHERE library=?1 AND epoch=?2 AND origin=?3",
-        params![lib,epoch,source],|r|r.get(0))?;
-    if n!=last||n!=receipts{
-        // A v6 experiment could have inserted caller-chosen local-origin
-        // records. Never silently adopt them as author receipts.
-        return Err(Error::Integrity("local journal has gaps or unreceipted operations".into()));
-    }
+    let last=local_prefix(conn,scope,origin)?;
     let ops=load_mixed(conn,scope)?;
     let state=replay_stored(scope,ops.clone())?;
-    if state.frontier(origin)!=last as u64{
+    if state.frontier(origin)!=last{
         return Err(Error::Integrity("local history prefix is not accepted".into()));
     }
     validate_profile(&intended,&state,profile)?;
@@ -95,7 +85,7 @@ pub(super) fn prepare_append(conn:&Connection,scope:Scope,origin:Uuid,profile:Uu
         LocalHistoryCommand::Choose{expected,selected}=>state.prepare_choice(scope,expected,*selected)
             .map_err(|e|Error::Invalid(format!("resume choice: {e}")))?,
     };
-    let seq=last.checked_add(1).ok_or_else(||Error::Integrity("local sequence overflow".into()))? as u64;
+    let seq=next_sequence(last)?;
     let op=Operation{scope,id:OpId{origin,seq},schema:OP_SCHEMA,delivery:BTreeMap::new(),event};
     let encoded=encode_operation(&op).map_err(|e|Error::Invalid(format!("local operation: {e}")))?;
     check_room(total,bytes,encoded.len())?;
@@ -104,15 +94,50 @@ pub(super) fn prepare_append(conn:&Connection,scope:Scope,origin:Uuid,profile:Uu
     if next.accepted_history(&op.id).is_none(){
         return Err(Error::Invalid("local operation has invalid or unresolved historical references".into()));
     }
-    let digest:[u8;32]=Sha256::digest(&encoded).into();
-    conn.execute("INSERT INTO history_operation(library,epoch,origin,seq,record,digest) VALUES (?1,?2,?3,?4,?5,?6)",
-        params![lib,epoch,source,seq as i64,encoded,digest.as_slice()])?;
-    conn.execute("INSERT INTO history_local_request(library,epoch,request,origin,seq) VALUES (?1,?2,?3,?4,?5)",
-        params![lib,epoch,req,source,seq as i64])?;
+    insert_local(conn,scope,op.id,request,&encoded)?;
     Ok(op)
 }
 
 use sha2::{Digest,Sha256};
+
+// Both domains allocate from the same immutable prefix, under the caller's
+// immediate transaction. There is no separate sequence counter.
+pub(super) fn local_prefix(conn:&Connection,scope:Scope,origin:Uuid)->Result<u64>{
+    let lib=scope.library.as_bytes().as_slice();let epoch=scope.epoch.as_bytes().as_slice();
+    let source=origin.as_bytes().as_slice();
+    let (n,last):(i64,i64)=conn.query_row(
+        "SELECT count(*),coalesce(max(seq),0) FROM history_operation
+         WHERE library=?1 AND epoch=?2 AND origin=?3",params![lib,epoch,source],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let receipts:i64=conn.query_row(
+        "SELECT count(*) FROM history_local_request WHERE library=?1 AND epoch=?2 AND origin=?3",
+        params![lib,epoch,source],|r|r.get(0))?;
+    if n!=last||n!=receipts||last<0{
+        return Err(Error::Integrity("local journal has gaps or unreceipted operations".into()));
+    }
+    // A catalog receipt needs its additional immutable intent binding.
+    let unbound:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM history_local_request r
+        JOIN history_operation o USING(library,epoch,origin,seq)
+        LEFT JOIN catalog_local_request c USING(library,epoch,request)
+        WHERE r.library=?1 AND r.epoch=?2 AND r.origin=?3
+          AND substr(o.record,1,4)=X'484C4331' AND c.request IS NULL)",
+        params![lib,epoch,source],|r|r.get(0))?;
+    if unbound{return Err(Error::Integrity("local catalog receipt has no intent binding".into()));}
+    Ok(last as u64)
+}
+pub(super) fn next_sequence(last:u64)->Result<u64>{
+    last.checked_add(1).filter(|seq|*seq<=MAX_INTEGER)
+        .ok_or_else(||Error::Integrity("local sequence overflow".into()))
+}
+pub(super) fn insert_local(conn:&Connection,scope:Scope,id:OpId,request:Uuid,encoded:&[u8])->Result<()>{
+    let lib=scope.library.as_bytes().as_slice();let epoch=scope.epoch.as_bytes().as_slice();
+    let origin=id.origin.as_bytes().as_slice();let req=request.as_bytes().as_slice();
+    let digest:[u8;32]=Sha256::digest(encoded).into();
+    conn.execute("INSERT INTO history_operation(library,epoch,origin,seq,record,digest) VALUES (?1,?2,?3,?4,?5,?6)",
+        params![lib,epoch,origin,id.seq as i64,encoded,digest.as_slice()])?;
+    conn.execute("INSERT INTO history_local_request(library,epoch,request,origin,seq) VALUES (?1,?2,?3,?4,?5)",
+        params![lib,epoch,req,origin,id.seq as i64])?;
+    Ok(())
+}
 
 impl Db{
     pub(crate) fn history_append(&mut self,scope:Scope,request:Uuid,command:&LocalHistoryCommand)->Result<Operation>{

@@ -119,7 +119,7 @@ fn upgrade_v5_retains_book_and_checkpoint_and_creates_empty_journal(){
     let mut lib=Library::open(&root).unwrap();let book=lib.import_txt(&source).unwrap();
     let saved=lib.save_checkpoint(&book.edition_id,3,0).unwrap();let identity=lib.identity().unwrap();drop(lib);
     let db=Connection::open(root.join("library.db")).unwrap();
-    db.execute_batch("BEGIN; DROP TABLE history_producer; DROP TABLE history_freeze; DROP TABLE history_draft; DROP TABLE history_local_request; DROP TABLE history_operation; DROP TABLE history_scope;
+    db.execute_batch("BEGIN; DROP TABLE catalog_local_request; DROP TABLE history_producer; DROP TABLE history_freeze; DROP TABLE history_draft; DROP TABLE history_local_request; DROP TABLE history_operation; DROP TABLE history_scope;
         DELETE FROM migration WHERE version>=6; PRAGMA user_version=5; COMMIT;").unwrap();drop(db);
     let mut lib=Library::open(&root).unwrap();
     assert_eq!(lib.identity().unwrap(),identity);assert_eq!(lib.resume(&book.edition_id).unwrap(),saved);

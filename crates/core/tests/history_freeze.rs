@@ -128,7 +128,7 @@ fn v8_pending_draft_survives_migration_and_can_freeze(){
     let dir=tempdir().unwrap();let root=dir.path().join("live");
     let (mut lib,w)=setup(&root,&dir.path().join("book.txt"));let draft=lib.save_history_checkpoint(&w).unwrap();drop(lib);
     let db=Connection::open(root.join("library.db")).unwrap();
-    db.execute_batch("BEGIN; DROP TABLE history_producer; DROP TABLE history_freeze; DELETE FROM migration WHERE version>=9; PRAGMA user_version=8; COMMIT;").unwrap();drop(db);
+    db.execute_batch("BEGIN; DROP TABLE catalog_local_request; DROP TABLE history_producer; DROP TABLE history_freeze; DELETE FROM migration WHERE version>=9; PRAGMA user_version=8; COMMIT;").unwrap();drop(db);
     let mut lib=Library::open(&root).unwrap();
     assert_eq!(lib.history_draft(w.scope,w.edition).unwrap(),Some(draft.clone()));
     assert_eq!(lib.freeze_history_draft(&freeze(draft,2,None)).unwrap().id.seq,2);

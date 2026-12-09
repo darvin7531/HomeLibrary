@@ -127,3 +127,5 @@ E1.16 adds canonical HLC1 catalog records (32 KiB bound) alongside unchanged HLJ
 E1.17 migrates SQLite to v11, preserving immutable history bytes, digests, receipts, drafts, freezes and producer fences. Schema capacity supports HLJ1 (4 KiB) and HLC1 (32 KiB); catalog ingestion is not enabled yet. See docs/e1.md.
 
 E1.18 adds durable mixed record readers and replay-aware history consumers; legacy-only APIs refuse mixed scopes. Catalog ingress remains disabled. See docs/e1.md.
+
+E1.19 adds durable local catalog commands and full-intent receipts (SQLite v12) on the shared origin sequence. No remote catalog ingestion or legacy TXT inventory mutation. See docs/e1.md.

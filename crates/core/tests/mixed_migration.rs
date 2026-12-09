@@ -100,9 +100,9 @@ fn populated_v10_upgrade_preserves_every_row_and_old_snapshot_then_continues() {
     let snap=snapshot(&root);
     assert_eq!(Library::verify_backup(&snap).unwrap().books,1);
     let old=read(&snap.join("library.db"));let live=read(&root.join("library.db"));
-    assert_eq!(version(&old),10);assert_eq!(version(&live),11);fk(&live);
+    assert_eq!(version(&old),10);assert_eq!(version(&live),12);fk(&live);
     for table in TABLES { assert_rows(&old,&live,table); }
-    assert_eq!(live.query_row("SELECT count(*) FROM migration",[],|r|r.get::<_,i64>(0)).unwrap(),11);
+    assert_eq!(live.query_row("SELECT count(*) FROM migration",[],|r|r.get::<_,i64>(0)).unwrap(),12);
     for (i,sql) in V10.iter().enumerate() {
         assert_eq!(live.query_row("SELECT checksum FROM migration WHERE version=?1",[i as i64+1],|r|r.get::<_,String>(0)).unwrap(),
             format!("{:x}",Sha256::digest(sql.as_bytes())));
@@ -168,7 +168,7 @@ fn v11_constraints_accept_bounded_formats_but_legacy_api_rejects_catalog() {
     assert!(lib.history_store(scope,std::slice::from_ref(&record)).is_err());
     assert!(lib.history_records(scope).unwrap().is_empty());drop(lib);
     let db=Connection::open(root.join("library.db")).unwrap();
-    db.pragma_update(None,"foreign_keys","ON").unwrap();assert_eq!(version(&db),11);
+    db.pragma_update(None,"foreign_keys","ON").unwrap();assert_eq!(version(&db),12);
     // Isolated transaction: DDL capacity only; no supported HLC1 writer yet.
     db.execute_batch("BEGIN").unwrap();
     let insert=|seq:i64,bytes:&[u8]|db.execute("INSERT INTO history_operation VALUES (?1,?2,?3,?4,?5,zeroblob(32))",

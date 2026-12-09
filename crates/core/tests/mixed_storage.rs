@@ -67,7 +67,12 @@ fn mixed_local_prefix_preserves_authoring_freeze_retry_choice_and_restore(){
     let edition=Uuid::parse_str(&book.edition_id).unwrap();let identity=lib.identity().unwrap();
     let origin=Uuid::parse_str(&identity.origin_id).unwrap();let profile=Uuid::parse_str(&identity.profile_id).unwrap();
     let scope=lib.init_history().unwrap();
-    let c=cat(scope,key(origin,1));let bytes=insert_fixture(&root,&c,Some(u(1)));
+    let c=cat(scope,key(origin,1));
+    let MixedOperation::Catalog(c)=c else{unreachable!()};
+    let CatalogEvent::Create{entity,fields,..}=c.fact.event.clone() else{unreachable!()};
+    let created=lib.catalog_append(scope,u(1),&LocalCatalogCommand::Create{entity,parent:None,fields}).unwrap();
+    assert_eq!(created,c);
+    let bytes=encode_mixed(&MixedOperation::Catalog(created)).unwrap();
     let cmd=LocalHistoryCommand::Record(start(scope,key(origin,2),profile,edition).event);
     assert!(lib.history_append(scope,u(1),&cmd).is_err());
     let run=lib.history_append(scope,u(2),&cmd).unwrap();assert_eq!(run.id.seq,2);

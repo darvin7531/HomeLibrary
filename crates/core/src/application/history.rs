@@ -18,6 +18,11 @@ impl Library {
         self.db.history_append(scope,request,command)
     }
 
+    /// Author a local catalog fact and its full-intent receipt atomically.
+    /// Does not mutate the legacy TXT catalog or remove asset bytes.
+    pub fn catalog_append(&mut self,scope:Scope,request:uuid::Uuid,command:&crate::catalog::LocalCatalogCommand)
+        ->Result<crate::mixed_journal::CatalogEnvelope>{self.db.catalog_append(scope,request,command)}
+
     /// Atomically save a verified local TXT checkpoint and unpublished draft.
     pub fn save_history_checkpoint(&mut self,write:&DraftWrite)->Result<ProgressDraft>{
         let id=write.edition.to_string();
