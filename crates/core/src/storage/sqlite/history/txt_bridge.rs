@@ -253,6 +253,12 @@ fn verify_publication_pairs(conn:&Connection,filter:Option<(Scope,Uuid)>)->Resul
     Ok(())
 }
 
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+enum SharedCommitBoundary { OperationInserted, ReceiptInserted, Committed }
+
+#[cfg(test)]
+mod shared_crash_tests;
+
 // Both fresh publication and receipt lookup use the same checked active
 // scope and identity within the immediate transaction.
 fn shared_author(conn:&Connection,scope:Scope)->Result<(Uuid,Uuid)>{
@@ -301,6 +307,12 @@ impl Db{
     /// same transaction as allocation and receipt publication.
     pub(crate) fn commit_shared_choice(&mut self,command:&CatalogSharedChoice,
         prepared:&TxtCatalogLink,text:&str)->Result<Operation>{
+        self.commit_shared_choice_with(command,prepared,text,|_|Ok(()))
+    }
+
+    fn commit_shared_choice_with(&mut self,command:&CatalogSharedChoice,
+        prepared:&TxtCatalogLink,text:&str,mut observe:impl FnMut(SharedCommitBoundary)->Result<()>)
+        ->Result<Operation>{
         command.validate()?;
         let scope=command.intent.context.scope;
         self.draft_run_cache=None;
@@ -347,7 +359,11 @@ impl Db{
         if !next.is_complete()||!next.accepted().contains_key(&op.id){
             return Err(Error::Invalid("shared choice not accepted".into()));
         }
-        insert_local(&tx,scope,op.id,command.request,&encoded)?;
-        tx.commit()?;Ok(op)
+        super::local::insert_local_with(&tx,scope,op.id,command.request,&encoded,
+            ||observe(SharedCommitBoundary::OperationInserted))?;
+        observe(SharedCommitBoundary::ReceiptInserted)?;
+        tx.commit()?;
+        observe(SharedCommitBoundary::Committed)?;
+        Ok(op)
     }
 }
