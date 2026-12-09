@@ -2,6 +2,13 @@ use super::Library;
 use crate::{Result,history::*,mixed_journal::MixedReplay};
 
 impl Library {
+    /// Reference-checked replay of a sealed historical prefix and SQL tail.
+    /// This does not relocate or delete canonical evidence.
+    pub fn replay_archive_checkpoint(&self,plan:crate::mixed_journal::ArchiveCheckpointPlan)
+        ->Result<crate::mixed_journal::ArchiveCheckpointReplay>{
+        self.db.replay_archive_checkpoint(plan,&self.root)
+    }
+
     /// Publish a sealed diagnostic copy of this exact canonical range.
     /// No source removal; existing mismatching files are never replaced.
     pub fn publish_archive_segment(&self,range:crate::mixed_journal::ArchiveRange)
