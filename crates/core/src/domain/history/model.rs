@@ -39,6 +39,13 @@ pub enum PositionKind {
     Active,
 }
 
+/// Half-open TXT byte interval [start,end). Validation belongs to replay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Interval {
+    pub start: u64,
+    pub end: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     RunStarted {
@@ -57,6 +64,39 @@ pub enum Event {
         /// from the delivery frontier. Coverage is a later slice.
         supersedes: Option<OpId>,
     },
+    /// A declared observed continuous forward traversal, with its endpoint
+    /// as an active position. The evidence producer is not implemented yet.
+    /// Schema 1 experimental evidence policy is fixed for this event.
+    TraversalRecorded {
+        run_start: OpId,
+        session: Uuid,
+        interval: Interval,
+        supersedes: Option<OpId>,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Position {
+    pub run_start: OpId,
+    pub session: Uuid,
+    pub offset: u64,
+    pub kind: PositionKind,
+    pub supersedes: Option<OpId>,
+    pub interval: Option<Interval>,
+}
+
+impl Event {
+    pub(super) fn position(&self) -> Option<Position> {
+        match self {
+            Self::RunStarted{..} => None,
+            Self::PositionRecorded{run_start,session,byte_offset,kind,supersedes} =>
+                Some(Position { run_start:*run_start,session:*session,offset:*byte_offset,
+                    kind:*kind,supersedes:*supersedes,interval:None }),
+            Self::TraversalRecorded{run_start,session,interval,supersedes} =>
+                Some(Position { run_start:*run_start,session:*session,offset:interval.end,
+                    kind:PositionKind::Active,supersedes:*supersedes,interval:Some(*interval) }),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,10 +112,8 @@ pub struct Operation {
 impl Operation {
     pub(super) fn required(&self) -> impl Iterator<Item=OpId> + '_ {
         let predecessor=(self.id.seq>1).then(|| OpId{origin:self.id.origin,seq:self.id.seq-1});
-        let (run, supersedes)=match &self.event {
-            Event::RunStarted{..}=>(None,None),
-            Event::PositionRecorded{run_start,supersedes,..}=>(Some(*run_start),*supersedes),
-        };
+        let (run, supersedes)=self.event.position()
+            .map_or((None,None),|p|(Some(p.run_start),p.supersedes));
         predecessor.into_iter()
             .chain(self.delivery.iter().map(|(origin,seq)|OpId{origin:*origin,seq:*seq}))
             .chain(run)

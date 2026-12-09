@@ -25,6 +25,7 @@ pub enum Rejection {
     NotRunStart,
     OffsetOutsideSpace,
     InvalidSupersession,
+    InvalidCoverage,
 }
 
 /// In-memory reference result, not a durable ACK or a production journal.
@@ -61,23 +62,33 @@ fn validate(scope:Scope,op:&Operation)->Result<(),ReplayError>{
         Event::PositionRecorded{session,byte_offset,..}=>{
             if session.is_nil()||*byte_offset>MAX_INTEGER{return Err(invalid("invalid position declaration"));}
         }
+        Event::TraversalRecorded{session,interval,..}=>{
+            if session.is_nil()||interval.start>MAX_INTEGER||interval.end>MAX_INTEGER{
+                return Err(invalid("invalid traversal declaration"));
+            }
+        }
     }
     Ok(())
 }
 
 fn semantics(op:&Operation,accepted:&BTreeMap<OpId,Operation>)->Result<(),Rejection>{
-    if let Event::PositionRecorded{run_start,session,byte_offset,kind,supersedes}=&op.event{
-        // References are ready by construction. Validate historical facts,
-        // never receiver's currently preferred position or wall-clock order.
-        let Event::RunStarted{space,..}=&accepted[run_start].event else{
+    if let Some(position)=op.event.position(){
+        // Validate against the historical run and explicit predecessor,
+        // never the currently recommended position.
+        let Event::RunStarted{space,..}=&accepted[&position.run_start].event else{
             return Err(Rejection::NotRunStart);
         };
-        if *byte_offset>space.byte_len{return Err(Rejection::OffsetOutsideSpace);}
-        if let Some(previous)=supersedes{
-            match &accepted[previous].event{
-                Event::PositionRecorded{run_start:r,session:s,kind:k,..}
-                    if r==run_start&&s==session&&k==kind=>{},
-                _=>return Err(Rejection::InvalidSupersession),
+        if let Some(span)=position.interval
+            && (span.start>=span.end||span.end>space.byte_len){
+            return Err(Rejection::InvalidCoverage);
+        }
+        if position.offset>space.byte_len{return Err(Rejection::OffsetOutsideSpace);}
+        if let Some(previous)=position.supersedes{
+            let Some(prior)=accepted[&previous].event.position() else{
+                return Err(Rejection::InvalidSupersession);
+            };
+            if prior.run_start!=position.run_start||prior.session!=position.session||prior.kind!=position.kind{
+                return Err(Rejection::InvalidSupersession);
             }
         }
     }
