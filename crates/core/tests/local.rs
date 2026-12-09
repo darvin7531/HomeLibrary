@@ -73,7 +73,7 @@ fn interrupted_import_is_retained_and_retryable() {
     fs::write(&src, "hello").unwrap();
     drop(Library::open(&root).unwrap());
     let db = rusqlite::Connection::open(root.join("library.db")).unwrap();
-    db.execute("INSERT INTO import_job VALUES ('old',?1,5,'pending')", ["a".repeat(64)]).unwrap();
+    db.execute("INSERT INTO import_job(id,hash,bytes,state) VALUES ('old',?1,5,'pending')", ["a".repeat(64)]).unwrap();
     drop(db);
     let mut lib = Library::open(&root).unwrap();
     assert!(lib.list().unwrap().is_empty());

@@ -4,11 +4,12 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
+use uuid::Uuid;
 
 const MAX_TEXT: u64 = 16 * 1024 * 1024;
 
 pub(crate) struct Staged {
-    file: NamedTempFile,
+    pub id: String,
     pub hash: String,
     pub bytes: i64,
 }
@@ -36,10 +37,10 @@ impl Cas {
     }
 
     pub(crate) fn stage(&self, source: &Path) -> Result<Staged> {
-        let mut source = File::open(source)?;
-        if !source.metadata()?.is_file() {
+        if !fs::metadata(source)?.is_file() {
             return Err(Error::Invalid("source must be a regular file".into()));
         }
+        let mut source = File::open(source)?;
         let mut file = NamedTempFile::new_in(&self.staging)?;
         let mut hasher = Sha256::new();
         let mut total = 0u64;
@@ -67,28 +68,65 @@ impl Cas {
             } else {
                 e.into()
             })?;
+        let id = Uuid::new_v4().to_string();
+        file.persist_noclobber(self.stage_path(&id)?).map_err(|e| e.error)?;
         super::sync_dir(&self.staging)?;
-        Ok(Staged { file, hash: format!("{:x}", hasher.finalize()), bytes: total as i64 })
+        Ok(Staged { id, hash: format!("{:x}", hasher.finalize()), bytes: total as i64 })
     }
 
-    pub(crate) fn publish(&self, staged: &Staged) -> Result<()> {
-        let dest = self.path(&staged.hash)?;
-        // Atomic no-clobber publication on the same filesystem.
-        match fs::hard_link(staged.file.path(), &dest) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.into()),
+    fn stage_path(&self, id: &str) -> Result<PathBuf> {
+        if Uuid::parse_str(id).ok().map(|u| u.to_string()).as_deref() != Some(id) {
+            return Err(Error::Integrity("invalid stage identity".into()));
         }
-        self.read_text(&staged.hash, staged.bytes)?;
+        Ok(self.staging.join(format!("{id}.part")))
+    }
+
+    pub(crate) fn publish(&self, stage_id: &str, hash: &str, bytes: i64) -> Result<()> {
+        let dest = self.path(hash)?;
+        let stage = self.stage_path(stage_id)?;
+        match self.read_text(hash, bytes) {
+            Ok(_) => {}
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                Self::verify_text(&stage, hash, bytes)?;
+                File::open(&stage)?.sync_all()?;
+                match fs::hard_link(&stage, &dest) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e.into()),
+                }
+                self.read_text(hash, bytes)?;
+            }
+            Err(e) => return Err(e),
+        }
+        File::open(&dest)?.sync_all()?;
         super::sync_dir(&self.objects)?;
         Ok(())
     }
 
+    pub(crate) fn cleanup_stage(&self, id: &str, hash: &str, bytes: i64) -> Result<()> {
+        let path = self.stage_path(id)?;
+        // Never remove a stage whose bytes no longer match the committed intent.
+        match Self::verify_text(&path, hash, bytes) {
+            Ok(_) => {}
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        fs::remove_file(path)?;
+        super::sync_dir(&self.staging)
+    }
+
     pub(crate) fn read_text(&self, hash: &str, bytes: i64) -> Result<String> {
+        Self::verify_text(&self.path(hash)?, hash, bytes)
+    }
+
+    fn verify_text(path: &Path, hash: &str, bytes: i64) -> Result<String> {
         if bytes <= 0 || bytes as u64 > MAX_TEXT {
             return Err(Error::Integrity("invalid stored TXT size".into()));
         }
-        let file = File::open(self.path(hash)?)?;
+        if !fs::metadata(path)?.is_file() {
+            return Err(Error::Integrity("object is not a regular file".into()));
+        }
+        let file = File::open(path)?;
         let mut data = Vec::new();
         file.take(bytes as u64 + 1).read_to_end(&mut data)?;
         if data.len() as i64 != bytes || format!("{:x}", Sha256::digest(&data)) != hash {

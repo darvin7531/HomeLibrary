@@ -19,3 +19,7 @@ cargo run -p homelibrary-cli -- --root ./demo verify
 Position is a UTF-8 **byte offset** for the E0 text fixture only, not a page number. Only nonempty UTF-8 TXT up to 16 MiB is accepted; no DRM, audio or EPUB support yet. Imports preserve originals. Same bytes in one root reuse the edition. Two roots are independent. Verify reports missing/corrupt originals without deleting metadata. Never use a network filesystem or an untrusted data root.
 
 E0 uses a synchronous exclusive root owner (single SQLite writer), bundled SQLite, durable CAS publication and transactional checkpoints. No network, cryptographic trust, replication journal, Tauri or Android integration yet. IDs are local UUIDs, not enrolled device identities. No automatic original deletion. See [E0 scope and limitations](docs/e0.md). Cargo.lock is committed from the successful Linux CI build. CI uses --locked. See the Actions runs for verified build and test status.
+
+### Interrupted imports
+
+On startup, E0 retries recoverable durable import intents using retained staged or published bytes. Inspect jobs with `cargo run -p homelibrary-cli -- --root ./demo imports`. Missing or invalid data is retained as interrupted. Schema v2 adds recovery metadata without changing migration v1.

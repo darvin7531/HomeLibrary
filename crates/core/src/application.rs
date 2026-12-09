@@ -2,6 +2,7 @@
 use crate::storage::{RootLock, cas::Cas, sqlite::Db};
 use crate::{Book, Checkpoint, Error, Identity, Result, Verification};
 use std::path::Path;
+mod imports;
 
 pub struct Library {
     db: Db,
@@ -38,7 +39,9 @@ impl Library {
             marker.sync_all()?;
             crate::storage::sync_dir(root)?;
         }
-        Ok(Self { db, cas, _lock: lock })
+        let mut library = Self { db, cas, _lock: lock };
+        library.recover_imports()?;
+        Ok(library)
     }
 
     pub fn identity(&self) -> Result<Identity> {
@@ -47,20 +50,6 @@ impl Library {
 
     pub fn list(&self) -> Result<Vec<Book>> {
         self.db.list()
-    }
-
-    pub fn import_txt(&mut self, source: impl AsRef<Path>) -> Result<Book> {
-        let source = source.as_ref();
-        if !source.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("txt")) {
-            return Err(Error::Invalid("E0 imports TXT only".into()));
-        }
-        let title = source.file_stem().and_then(|s| s.to_str())
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| Error::Invalid("missing UTF-8 title".into()))?;
-        let staged = self.cas.stage(source)?;
-        let job = self.db.begin_import(&staged.hash, staged.bytes)?;
-        self.cas.publish(&staged)?;
-        self.db.finish_import(&job, title, &staged.hash, staged.bytes)
     }
 
     pub fn read_text(&self, id: &str) -> Result<String> {

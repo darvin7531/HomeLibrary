@@ -25,6 +25,7 @@ enum Command {
     },
     Resume { edition_id: String },
     Verify,
+    Imports,
 }
 
 fn run(args: Args) -> Result<()> {
@@ -46,6 +47,9 @@ fn run(args: Args) -> Result<()> {
             println!("{:?}", library.save_checkpoint(&edition_id, offset, expected)?);
         }
         Command::Resume { edition_id } => println!("{:?}", library.resume(&edition_id)?),
+        Command::Imports => {
+            for job in library.import_status()? { println!("{:?}", job); }
+        }
         Command::Verify => {
             let reports = library.verify()?;
             for report in &reports {

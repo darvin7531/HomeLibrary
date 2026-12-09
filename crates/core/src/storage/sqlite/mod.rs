@@ -1,4 +1,6 @@
 mod catalog;
+mod imports;
+pub(crate) use imports::ImportIntent;
 mod migrations;
 mod progress;
 
@@ -26,13 +28,13 @@ impl Db {
                 return Err(Error::Integrity("initialized database lost its schema; restore required".into()));
             }
         }
+        conn.pragma_update(None, "synchronous", "FULL")?;
         migrations::apply(&mut conn)?;
         let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(Error::Schema("WAL mode unavailable".into()));
         }
         conn.pragma_update(None, "synchronous", "FULL")?;
-        conn.execute("UPDATE import_job SET state='interrupted' WHERE state='pending'", [])?;
         Ok(Self { conn })
     }
 

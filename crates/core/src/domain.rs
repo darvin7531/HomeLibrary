@@ -26,3 +26,11 @@ pub struct Verification {
     pub valid: bool,
     pub detail: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportStatus {
+    pub id: String,
+    pub title: Option<String>,
+    pub state: String,
+    pub error: Option<String>,
+}
