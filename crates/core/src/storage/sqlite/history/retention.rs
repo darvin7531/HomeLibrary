@@ -96,6 +96,62 @@ impl Db{
     }
 }
 
+
+impl Db{
+    pub(crate) fn analyze_retention_cut(&self,cut:crate::mixed_journal::RetentionCut)
+        ->Result<crate::mixed_journal::RetentionCutReport>{
+        use crate::{history::{OpId,MAX_INTEGER},mixed_journal::{RetentionPin,analyze_retention_cut}};
+        cut.validate()?;
+        let stamp=self.read_stamp()?;
+        let scope=cut.scope;
+        self.check_read_scope(scope)?;
+        let mut digest=Sha256::new();
+        digest.update(b"HomeLibrary/retention-inventory/v1");
+        digest.update(scope.library.as_bytes());digest.update(scope.epoch.as_bytes());
+        let inventory=read_records(&self.conn,scope,|record,op|{
+            let id=op.id();
+            digest.update(id.origin.as_bytes());digest.update(id.seq.to_be_bytes());
+            digest.update((record.len() as u32).to_be_bytes());digest.update(Sha256::digest(&record));
+            Ok((id,(op,record.len())))
+        })?.into_iter().collect::<BTreeMap<_,_>>();
+        // Exact scope joins resolve request-based pins to their original
+        // operation. LEFT JOIN intentionally refuses dangling bindings.
+        let mut pins=BTreeMap::<OpId,std::collections::BTreeSet<RetentionPin>>::new();
+        let queries=[
+            (RetentionPin::Request,"SELECT origin,seq FROM history_local_request WHERE library=?1 AND epoch=?2 LIMIT ?3"),
+            (RetentionPin::CatalogBinding,"SELECT r.origin,r.seq FROM catalog_local_request c LEFT JOIN history_local_request r USING(library,epoch,request) WHERE c.library=?1 AND c.epoch=?2 LIMIT ?3"),
+            (RetentionPin::Freeze,"SELECT r.origin,r.seq FROM history_freeze f LEFT JOIN history_local_request r USING(library,epoch,request) WHERE f.library=?1 AND f.epoch=?2 LIMIT ?3"),
+            (RetentionPin::Draft,"SELECT run_origin,run_seq FROM history_draft WHERE library=?1 AND epoch=?2 LIMIT ?3"),
+            (RetentionPin::Producer,"SELECT run_origin,run_seq FROM history_producer WHERE library=?1 AND epoch=?2 LIMIT ?3"),
+            (RetentionPin::TxtLink,"SELECT r.origin,r.seq FROM txt_catalog_link l LEFT JOIN history_local_request r ON r.library=l.library AND r.epoch=l.epoch AND r.request=l.work_request WHERE l.library=?1 AND l.epoch=?2 LIMIT ?3"),
+            (RetentionPin::TxtLink,"SELECT r.origin,r.seq FROM txt_catalog_link l LEFT JOIN history_local_request r ON r.library=l.library AND r.epoch=l.epoch AND r.request=l.edition_request WHERE l.library=?1 AND l.epoch=?2 LIMIT ?3"),
+        ];
+        for (kind,sql) in queries{
+            let mut stmt=self.conn.prepare(sql)?;
+            let mut rows=stmt.query(params![scope.library.as_bytes().as_slice(),
+                scope.epoch.as_bytes().as_slice(),(MAX_JOURNAL_RECORDS+1) as i64])?;
+            let mut count=0;
+            while let Some(row)=rows.next()?{
+                count+=1;
+                if count>MAX_JOURNAL_RECORDS{return Err(invalid("local pin capacity exceeded"));}
+                let origin:Option<Vec<u8>>=row.get(0)?;
+                let seq:Option<i64>=row.get(1)?;
+                let (Some(origin),Some(seq))=(origin,seq) else{return Err(invalid("missing local pin target"));};
+                let id=OpId{origin:super::parse_uuid(&origin)?,seq:seq as u64};
+                if !(1..=MAX_INTEGER).contains(&id.seq)||!inventory.contains_key(&id){
+                    return Err(invalid("missing local pin operation"));
+                }
+                if cut.contains(id){pins.entry(id).or_default().insert(kind);}
+            }
+        }
+        let mut report=analyze_retention_cut(cut,digest.finalize().into(),inventory)
+            .map_err(|e|invalid(&e.to_string()))?;
+        report.pins=pins;
+        if self.read_stamp()?!=stamp{return Err(invalid("source changed during cut scan; retry"));}
+        Ok(report)
+    }
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
