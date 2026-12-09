@@ -12,6 +12,13 @@ impl Library {
         self.db.history_store(scope,records)
     }
 
+    /// Store canonical mixed records as durable local evidence only.
+    /// No peer authentication, authorization, semantic ACK or network API.
+    /// Pending/rejected facts and projection errors are not acceptance.
+    pub fn mixed_store(&mut self,scope:Scope,records:&[Vec<u8>])->Result<JournalReceipt>{
+        self.db.mixed_store(scope,records)
+    }
+
     /// Allocate the local origin's next sequence and commit the immutable
     /// operation plus request receipt in one transaction. Retry with same ID.
     pub fn history_append(&mut self,scope:Scope,request:uuid::Uuid,command:&LocalHistoryCommand)->Result<Operation>{

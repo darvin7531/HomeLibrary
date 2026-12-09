@@ -41,7 +41,7 @@ fn legacy_read_apis_refuse_mixed_scope_and_runtime_returns_full_evidence(){
     let mut lib=Library::open(root).unwrap();let scope=lib.init_history().unwrap();
     let a=cat(scope,key(u(20),1));let bytes=encode_mixed(&a).unwrap();
     assert!(lib.history_store(scope,std::slice::from_ref(&bytes)).is_err());
-    insert_fixture(root,&a,None);
+    lib.mixed_store(scope,std::slice::from_ref(&bytes)).unwrap();
     let h=start(scope,key(u(20),2),u(30),u(31));
     let p=pos(scope,key(u(20),3),h.id);
     lib.history_store(scope,&[encode_operation(&p).unwrap(),encode_operation(&h).unwrap()]).unwrap();
@@ -109,7 +109,7 @@ fn incomplete_catalog_blocks_new_choice_but_does_not_invent_history_gaps(){
     let run=lib.history_append(scope,u(1),&LocalHistoryCommand::Record(start(scope,key(origin,1),profile,u(31)).event)).unwrap();
     let p=lib.history_append(scope,u(2),&LocalHistoryCommand::Record(pos(scope,key(origin,2),run.id).event)).unwrap();
     let expected=lib.history_replay(scope).unwrap();let context=project_history(scope,expected.accepted.into_values(),run.id).unwrap().choice_context;
-    let gap=cat(scope,key(u(60),2));insert_fixture(root,&gap,None);
+    let gap=cat(scope,key(u(60),2));lib.mixed_store(scope,&[encode_mixed(&gap).unwrap()]).unwrap();
     let state=lib.mixed_replay(scope).unwrap();
     assert!(state.catalog().is_none());assert_eq!(state.history(run.id).unwrap().recommendation,Recommendation::Incomplete);
     assert!(lib.history_append(scope,u(3),&LocalHistoryCommand::Choose{expected:context,selected:p.id}).is_err());
@@ -144,7 +144,7 @@ fn warm_draft_cache_rechecks_mixed_evidence_after_external_commit(){
     fs::write(&source,b"abcdefghij").unwrap();let mut lib=Library::open(&root).unwrap();
     let book=lib.import_txt(&source).unwrap();let edition=Uuid::parse_str(&book.edition_id).unwrap();
     let profile=Uuid::parse_str(&lib.identity().unwrap().profile_id).unwrap();let scope=lib.init_history().unwrap();
-    let remote=cat(scope,key(u(20),1));insert_fixture(&root,&remote,None);
+    let remote=cat(scope,key(u(20),1));lib.mixed_store(scope,&[encode_mixed(&remote).unwrap()]).unwrap();
     let run=lib.history_append(scope,u(1),&LocalHistoryCommand::Record(start(scope,key(u(90),1),profile,edition).event)).unwrap();
     let mut w=DraftWrite{scope,edition,run_start:run.id,session:u(501),byte_offset:2,expected_revision:0};
     let draft=lib.save_history_checkpoint(&w).unwrap();
