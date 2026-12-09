@@ -43,3 +43,30 @@ impl CatalogSharedReadingState {
         self.history.prepare_shared_choice(expected,selected)
     }
 }
+
+/// Local publication command. The request binds the immutable choice intent;
+/// edition and anchor select a verified local asset for new publication only.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct CatalogSharedChoice {
+    pub request:Uuid,
+    pub edition:Uuid,
+    pub anchor:OpId,
+    pub intent:crate::history::SharedChoiceIntent,
+}
+
+impl CatalogSharedChoice {
+    pub(crate) fn validate(&self)->crate::Result<()>{
+        use crate::history::{MAX_CHOICE_REFERENCES,MAX_SHARED_RUNS,MAX_SHARED_CHOICE_REFERENCES,SHARED_CHOICE_POLICY,MAX_INTEGER};
+        let c=&self.intent.context;
+        let valid=|id:&OpId| !id.origin.is_nil()&&(1..=MAX_INTEGER).contains(&id.seq);
+        if self.request.is_nil()||self.edition.is_nil()||c.scope.library.is_nil()||c.scope.epoch.is_nil()
+            ||c.policy!=SHARED_CHOICE_POLICY||!c.runs.contains(&self.anchor)||!c.candidates.contains(&self.intent.selected)
+            ||c.runs.len()>MAX_SHARED_RUNS||c.candidates.len()>MAX_CHOICE_REFERENCES
+            ||c.local_choices.len()>MAX_CHOICE_REFERENCES||c.shared_choices.len()>MAX_CHOICE_REFERENCES
+            ||c.runs.len()+c.candidates.len()+c.local_choices.len()+c.shared_choices.len()>MAX_SHARED_CHOICE_REFERENCES
+            ||!c.runs.iter().chain(&c.candidates).chain(&c.local_choices).chain(&c.shared_choices).all(valid){
+            return Err(crate::Error::Invalid("invalid shared choice command".into()));
+        }
+        Ok(())
+    }
+}

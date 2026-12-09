@@ -92,6 +92,13 @@ impl RuntimeHandle {
         self.scheduler.push_work(Lane::Bulk,Work::VerifiedTxt(Box::new(super::io::TxtRequest::SharedResume{scope,edition,anchor,reply})))?;
         Ok(ticket)
     }
+    pub fn choose_catalog_shared_resume(&self,command:crate::mixed_journal::CatalogSharedChoice)
+        ->Result<Ticket<Operation>>{
+        command.validate()?;
+        let (ticket,reply)=super::ticket::pair();
+        self.scheduler.push_work(Lane::Bulk,Work::VerifiedTxt(Box::new(super::io::TxtRequest::SharedChoose{command,reply})))?;
+        Ok(ticket)
+    }
     pub fn recovery_preview(&self,source:Scope)->Result<Ticket<crate::mixed_journal::RecoveryPreview>>{
         self.submit(Lane::Bulk,move |lib|lib.recovery_preview(source))
     }

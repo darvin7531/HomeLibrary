@@ -2,7 +2,7 @@
 //! history evidence. The file worker verifies immutable bytes, then the
 //! owner checks the current link and scope again before returning/committing.
 use super::Library;
-use crate::{Book,Error,Result,history::*,mixed_journal::{TxtCatalogLink,CatalogReadingState,CatalogSharedReadingState,MixedOperation,MixedReplay}};
+use crate::{Book,Error,Result,history::*,mixed_journal::{TxtCatalogLink,CatalogReadingState,CatalogSharedReadingState,CatalogSharedChoice,MixedOperation,MixedReplay}};
 use uuid::Uuid;
 use crate::storage::sqlite::ReadStamp;
 
@@ -247,5 +247,29 @@ impl Library{
         let prepared=self.prepare_catalog_read(scope,edition,None)?;
         let text=self.read_files().read(&prepared.book)?;
         self.finish_catalog_shared_state(scope,edition,anchor,prepared,&text)
+    }
+
+    pub(crate) fn shared_choice_receipt(&mut self,command:&CatalogSharedChoice)->Result<Option<Operation>>{
+        self.db.shared_choice_receipt(command)
+    }
+
+    pub(crate) fn finish_shared_choice(&mut self,command:&CatalogSharedChoice,
+        prepared:PreparedCatalogRead,text:&str)->Result<Operation>{
+        if prepared.link.scope!=command.intent.context.scope||prepared.link.space.edition!=command.edition
+            ||prepared.resume.is_some(){
+            return Err(Error::Integrity("shared choice observation context mismatch".into()));
+        }
+        // The transaction rechecks the exact link, class, local profile
+        // and drafts; the prepared observation is not commit authority.
+        self.db.commit_shared_choice(command,&prepared.link,text)
+    }
+
+    /// Publish one explicit decision. Successful retries return the exact
+    /// historical receipt without reopening the book or applying a seek.
+    pub fn choose_catalog_shared_resume(&mut self,command:&CatalogSharedChoice)->Result<Operation>{
+        if let Some(op)=self.shared_choice_receipt(command)?{return Ok(op);}
+        let prepared=self.prepare_catalog_read(command.intent.context.scope,command.edition,None)?;
+        let text=self.read_files().read(&prepared.book)?;
+        self.finish_shared_choice(command,prepared,&text)
     }
 }

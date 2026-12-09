@@ -135,6 +135,18 @@ pub(super) fn run(library: &mut Library, scheduler: &Scheduler, before: impl FnM
                     assert!(!active);
                     request.start();
                     assert!(txt_observation.is_none());
+                    // Idempotent receipt lookup needs no file phase. New
+                    // publication still passes through verified TXT I/O.
+                    if let TxtRequest::SharedChoose{command,..}=&*request{
+                        match library.shared_choice_receipt(command){
+                            Ok(Some(op))=>{
+                                let TxtRequest::SharedChoose{reply,..}=*request else{unreachable!()};
+                                reply.finish(Ok(op));continue;
+                            }
+                            Err(error)=>{request.fail(error);continue;}
+                            Ok(None)=>{}
+                        }
+                    }
                     match request.prepare(library){
                         Ok((book,observation))=>{
                             txt_observation=observation;
@@ -191,7 +203,7 @@ pub(super) fn run(library: &mut Library, scheduler: &Scheduler, before: impl FnM
 }
 
 use crate::{history::{Scope,TextSpace,RunKind,Operation,OpId},
-    mixed_journal::{TxtCatalogLink,CatalogReadingState,CatalogSharedReadingState}};
+    mixed_journal::{TxtCatalogLink,CatalogReadingState,CatalogSharedReadingState,CatalogSharedChoice}};
 use uuid::Uuid;
 
 // One bounded file phase shared with ordinary reads. No SQLite capability
@@ -202,17 +214,18 @@ pub(super) enum TxtRequest{
     Start{scope:Scope,request:Uuid,space:TextSpace,run:Uuid,kind:RunKind,reply:Reply<Operation>},
     Resume{scope:Scope,edition:Uuid,run_start:OpId,reply:Reply<CatalogReadingState>},
     SharedResume{scope:Scope,edition:Uuid,anchor:OpId,reply:Reply<CatalogSharedReadingState>},
+    SharedChoose{command:CatalogSharedChoice,reply:Reply<Operation>},
 }
 impl TxtRequest{
     fn start(&self){match self{
         Self::Read{reply,..}=>reply.start(),Self::Publish{reply,..}=>reply.start(),
         Self::Start{reply,..}=>reply.start(),Self::Resume{reply,..}=>reply.start(),
-        Self::SharedResume{reply,..}=>reply.start(),
+        Self::SharedResume{reply,..}=>reply.start(),Self::SharedChoose{reply,..}=>reply.start(),
     }}
     fn fail(self,error:crate::Error){match self{
         Self::Read{reply,..}=>reply.finish(Err(error)),Self::Publish{reply,..}=>reply.finish(Err(error)),
         Self::Start{reply,..}=>reply.finish(Err(error)),Self::Resume{reply,..}=>reply.finish(Err(error)),
-        Self::SharedResume{reply,..}=>reply.finish(Err(error)),
+        Self::SharedResume{reply,..}=>reply.finish(Err(error)),Self::SharedChoose{reply,..}=>reply.finish(Err(error)),
     }}
     fn prepare(&self,lib:&Library)->Result<(Book,Option<PreparedCatalogRead>)>{
         let prepared=match self{
@@ -220,6 +233,7 @@ impl TxtRequest{
             Self::Start{scope,space,..}=>lib.prepare_catalog_start(*scope,space)?,
             Self::Read{scope,edition,..}|Self::SharedResume{scope,edition,..}=>lib.prepare_catalog_read(*scope,*edition,None)?,
             Self::Resume{scope,edition,run_start,..}=>lib.prepare_catalog_read(*scope,*edition,Some(*run_start))?,
+            Self::SharedChoose{command,..}=>lib.prepare_catalog_read(command.intent.context.scope,command.edition,None)?,
         };
         Ok((prepared.book.clone(),Some(prepared)))
     }
@@ -242,6 +256,7 @@ impl TxtRequest{
                 reply.finish(lib.finish_catalog_state(scope,edition,run_start,prepared,&text)),
             Self::SharedResume{scope,edition,anchor,reply}=>
                 reply.finish(lib.finish_catalog_shared_state(scope,edition,anchor,prepared,&text)),
+            Self::SharedChoose{command,reply}=>reply.finish(lib.finish_shared_choice(&command,prepared,&text)),
             Self::Publish{..}=>unreachable!("publication handled"),
         }
     }
