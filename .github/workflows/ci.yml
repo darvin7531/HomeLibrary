@@ -156,8 +156,8 @@ jobs:
           legacy="$PWD/legacy-v13/target/debug/homelibrary-cli"
           cargo +stable run --locked -p homelibrary-core --no-default-features --example capacity_compatibility -- seed "$fixture/live" "$fixture/book.txt"
           "$legacy" --root "$fixture/live" list
-          cargo +stable run --locked -p homelibrary-core --example capacity_compatibility -- upgrade
-          cargo +stable run --locked -p homelibrary-cli -- --root "$fixture/live" list "$fixture/live" "$fixture/backup"
+          cargo +stable run --locked -p homelibrary-core --example capacity_compatibility -- upgrade "$fixture/live" "$fixture/backup"
+          cargo +stable run --locked -p homelibrary-cli -- --root "$fixture/live" list
           sha256sum "$fixture/live/library.db" "$fixture/backup/library.db" "$fixture/backup.restored/library.db" > "$fixture/before.sha256"
           refuse() {
             if "$legacy" "$@" > "$fixture/refusal.txt" 2>&1; then
