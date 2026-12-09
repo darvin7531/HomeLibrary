@@ -1,8 +1,10 @@
 //! Experimental shadow incremental admission. No durable or current-state
 //! authority. Full reference parity is mandatory before publishing a result.
 use super::{model::*,replay::{validate,replay_mixed},budget::ReplayBudget,JournalIndexUpdate,encode_mixed};
-use crate::{catalog::{CatalogReducer,CatalogEvent,CatalogError,EntityId},
-    history::{self,OpId,Operation,Scope}};
+use crate::{catalog::{CatalogEvent,EntityId},
+    history::{self,OpId,Operation,Scope,HistoryView,HistoryError}};
+mod projection;
+use projection::{RunIndex,materialize,catalog_semantics,run_key};
 use sha2::{Digest,Sha256};
 use std::collections::{BTreeMap,BTreeSet,VecDeque};
 use thiserror::Error;
@@ -30,8 +32,18 @@ pub struct ShadowReplayUpdate{
     pub affected:BTreeSet<OpId>,
     /// Affected ready operations whose semantics were evaluated or collided.
     pub evaluated:usize,
-    /// Previously accepted catalog facts replayed only to seed the reducer.
+    /// Compatibility metric: no whole-catalog reseed in this implementation.
     pub reseeded_catalog:usize,
+    /// Entities with a changed accepted fact inventory, including removal.
+    pub rebuilt_entities:BTreeSet<EntityId>,
+    /// Accepted catalog facts applied in rebuilt entity reducers (including
+    /// any explicit parent creation used to seed an Edition).
+    pub projected_catalog_facts:usize,
+    /// Surviving editions whose parent visibility flag changed.
+    pub parent_visibility_changed:BTreeSet<EntityId>,
+    /// Runs whose accepted fact inventory changed. Global completeness is
+    /// separate: even unrelated runs may lose automatic recommendation.
+    pub changed_runs:BTreeSet<OpId>,
     pub retracted:BTreeSet<OpId>,
     pub newly_accepted:BTreeSet<OpId>,
 }
@@ -43,6 +55,7 @@ pub struct ShadowReplay{
     scope:Scope,
     evidence:Facts,
     state:MixedReplay,
+    runs:RunIndex,
 }
 fn collect(scope:Scope,input:impl IntoIterator<Item=MixedOperation>)->Result<Facts>{
     if scope.library.is_nil()||scope.epoch.is_nil(){return Err(MixedError::InvalidScope.into());}
@@ -82,42 +95,6 @@ fn closure(mut roots:BTreeSet<OpId>,reverse:&Graph)->BTreeSet<OpId>{
     roots
 }
 
-// Rehydrate the existing catalog reducer from the unaffected accepted
-// subset in semantic topological order. It has no inverse operation yet.
-// No unaffected history semantics are rerun.
-fn seed_catalog(accepted:&Facts)->Result<(CatalogReducer,usize)>{
-    let mut pending=BTreeMap::new();let mut reverse=Graph::new();let mut ready=BTreeSet::new();
-    for (id,op) in accepted{
-        if let MixedOperation::Catalog(c)=op{
-            let deps=c.fact.event.dependencies();
-            for d in &deps{
-                if !matches!(accepted.get(d),Some(MixedOperation::Catalog(_))){
-                    return Err(ShadowReplayError::Parity("unaffected catalog prerequisite missing"));
-                }
-                reverse.entry(*d).or_default().insert(*id);
-            }
-            if deps.is_empty(){ready.insert(*id);}
-            pending.insert(*id,deps.len());
-        }
-    }
-    let count=pending.len();let mut reducer=CatalogReducer::default();
-    while let Some(id)=ready.pop_first(){
-        pending.remove(&id);
-        let Some(MixedOperation::Catalog(c))=accepted.get(&id)else{
-            return Err(ShadowReplayError::Parity("catalog seed identity"));
-        };
-        reducer.apply(c.fact.clone()).map_err(MixedError::from)?;
-        if let Some(waiters)=reverse.remove(&id){
-            for next in waiters{
-                let n=pending.get_mut(&next).ok_or(ShadowReplayError::Parity("catalog seed waiter"))?;
-                *n-=1;if *n==0{ready.insert(next);}
-            }
-        }
-    }
-    if !pending.is_empty(){return Err(ShadowReplayError::Parity("catalog seed cycle"));}
-    Ok((reducer,count))
-}
-
 fn digest(scope:Scope,facts:&Facts)->Result<[u8;32]>{
     let mut h=Sha256::new();h.update(b"HomeLibrary/derived-index/v1");
     h.update(scope.library.as_bytes());h.update(scope.epoch.as_bytes());
@@ -133,12 +110,18 @@ impl ShadowReplay{
     pub fn bootstrap(scope:Scope,input:impl IntoIterator<Item=MixedOperation>)->Result<Self>{
         let evidence=collect(scope,input)?;
         let state=replay_mixed(scope,evidence.values().cloned())?;
-        Ok(Self{scope,evidence,state})
+        let runs=RunIndex::from_accepted(&state.accepted);
+        Ok(Self{scope,evidence,state,runs})
     }
     pub fn scope(&self)->Scope{self.scope}
     /// Reference-checked diagnostic state at the last successful snapshot.
     /// It is not necessarily current after further source changes.
     pub fn state(&self)->&MixedReplay{&self.state}
+    /// Project only this exact run's accepted facts; global incompleteness
+    /// still suppresses automatic recommendations, even for an untouched run.
+    pub fn history(&self,run_start:OpId)->std::result::Result<HistoryView,HistoryError>{
+        self.runs.history(&self.state,run_start)
+    }
     pub fn refresh(&mut self,input:impl IntoIterator<Item=MixedOperation>)->Result<ShadowReplayUpdate>{
         self.refresh_inner(input,None)
     }
@@ -162,16 +145,16 @@ impl ShadowReplay{
             if ids.iter().any(|id|new.contains(id)){roots.extend(ids);}
         }
         let affected=closure(roots,&reverse);
-        if let Some(index)=index{
-            if index.report.scope!=self.scope||!index.report.fits_replay_budget||
+        if let Some(index)=index
+            && (index.report.scope!=self.scope||!index.report.fits_replay_budget||
                 index.report.records!=facts.len()||index.inserted!=inserted||index.affected!=affected||
-                index.report.source_digest!=digest(self.scope,&facts)?{
-                return Err(ShadowReplayError::IndexMismatch);
-            }
+                index.report.source_digest!=digest(self.scope,&facts)?){
+            return Err(ShadowReplayError::IndexMismatch);
         }
         if inserted==0{
             return Ok(ShadowReplayUpdate{inserted,affected,evaluated:0,reseeded_catalog:0,
-                retracted:BTreeSet::new(),newly_accepted:BTreeSet::new()});
+                rebuilt_entities:BTreeSet::new(),projected_catalog_facts:0,parent_visibility_changed:BTreeSet::new(),
+                changed_runs:BTreeSet::new(),retracted:BTreeSet::new(),newly_accepted:BTreeSet::new()});
         }
         creations.retain(|_,ids|ids.len()>1);
         let collision_roots=creations.iter().flat_map(|(entity,ids)|ids.iter().map(move |id|(*id,*entity)))
@@ -189,7 +172,6 @@ impl ShadowReplay{
         // Reverse closure ensures preserved facts have no dependency on
         // an invalidated/new fact. An existing accepted/rejected status
         // is preserved only outside that closure.
-        let (mut reducer,reseeded_catalog)=seed_catalog(&accepted)?;
         let mut history_facts=accepted.iter().filter_map(|(id,op)|match op{
             MixedOperation::History(h)=>Some((*id,h.clone())),_=>None,
         }).collect::<BTreeMap<OpId,Operation>>();
@@ -216,10 +198,7 @@ impl ShadowReplay{
                     MixedOperation::Catalog(c)=>{
                         if c.fact.event.dependencies().iter().any(|d|!matches!(accepted.get(d),Some(MixedOperation::Catalog(_)))){
                             Err(MixedRejection::CrossDomainReference)
-                        }else{match reducer.apply(c.fact.clone()){
-                            Ok(())=>Ok(()),Err(e @ CatalogError::Invalid(..))=>Err(MixedRejection::Catalog(e)),
-                            Err(e)=>return Err(MixedError::from(e).into()),
-                        }}
+                        }else{catalog_semantics(&c.fact,&accepted).map_err(MixedRejection::Catalog)}
                     }
                 }
             };
@@ -237,14 +216,35 @@ impl ShadowReplay{
         }
         let mut frontier=BTreeMap::new();
         for id in accepted.keys(){frontier.insert(id.origin,id.seq);}
-        let candidate=MixedReplay{accepted,frontier,rejected,pending,catalog:reducer.finish(),collisions};
+        let retracted=self.state.accepted.keys().filter(|id|!accepted.contains_key(id)).copied().collect::<BTreeSet<_>>();
+        let newly_accepted=accepted.keys().filter(|id|!self.state.accepted.contains_key(id)).copied().collect::<BTreeSet<_>>();
+        let mut rebuilt_entities=BTreeSet::new();let mut changed_runs=BTreeSet::new();
+        for id in retracted.iter().chain(&newly_accepted){
+            match &facts[id]{
+                MixedOperation::Catalog(c)=>{rebuilt_entities.insert(c.fact.event.entity());}
+                MixedOperation::History(h)=>{changed_runs.insert(run_key(h));}
+            }
+        }
+        let (catalog,projected_catalog_facts,parent_visibility_changed)=
+            materialize(self.scope,&self.state.catalog,&accepted,&rebuilt_entities)?;
+        let runs=self.runs.updated(&accepted,&retracted,&newly_accepted)?;
+        let candidate=MixedReplay{accepted,frontier,rejected,pending,catalog,collisions};
         // Drop graph/history copies before running independent reference.
         drop(reverse);drop(history_facts);
         let reference=replay_mixed(self.scope,facts.values().cloned())?;
         if candidate!=reference{return Err(ShadowReplayError::Parity("complete mixed result differs"));}
-        let retracted=self.state.accepted.keys().filter(|id|!candidate.accepted.contains_key(id)).copied().collect();
-        let newly_accepted=candidate.accepted.keys().filter(|id|!self.state.accepted.contains_key(id)).copied().collect();
-        self.evidence=facts;self.state=candidate;
-        Ok(ShadowReplayUpdate{inserted,affected,evaluated,reseeded_catalog,retracted,newly_accepted})
+        if runs!=RunIndex::from_accepted(&reference.accepted){
+            return Err(ShadowReplayError::Parity("run membership differs"));
+        }
+        // Every changed surviving run has the same full history view,
+        // including coverage and explicit choices, as the reference.
+        for run in &changed_runs{
+            if runs.history(&candidate,*run)!=reference.history(*run){
+                return Err(ShadowReplayError::Parity("run projection differs"));
+            }
+        }
+        self.evidence=facts;self.state=candidate;self.runs=runs;
+        Ok(ShadowReplayUpdate{inserted,affected,evaluated,reseeded_catalog:0,
+            rebuilt_entities,projected_catalog_facts,parent_visibility_changed,changed_runs,retracted,newly_accepted})
     }
 }

@@ -65,7 +65,7 @@ pub enum CatalogEvent {
 }
 
 impl CatalogEvent {
-    pub(super) fn entity(&self) -> EntityId {
+    pub(crate) fn entity(&self) -> EntityId {
         match self {
             Self::Create { entity, .. } | Self::Patch { entity, .. } |
             Self::Delete { entity, .. } | Self::NewGeneration { entity, .. } => *entity,
