@@ -128,6 +128,7 @@ impl RunIndex{
         }
         index
     }
+    pub fn run_ids(&self)->impl Iterator<Item=OpId>+'_ {self.members.keys().copied()}
     fn insert(&mut self,id:OpId,run:OpId){
         self.members.entry(run).or_default().insert(id);self.reverse.insert(id,run);
     }
@@ -159,4 +160,47 @@ impl RunIndex{
         if !state.is_complete(){view.recommendation=Recommendation::Incomplete;}
         Ok(view)
     }
+}
+
+// Reference partition is built from the independently replayed accepted
+// inventory, NOT from the incremental RunIndex or the affected closure.
+// Partition once, rather than copying all accepted history for every run.
+// Projection remains the same reference function as MixedReplay::history.
+pub(super) fn compare_history_batch(runs:&RunIndex,candidate:&MixedReplay,reference:&MixedReplay,
+    requested:&BTreeSet<OpId>)->Result<(usize,usize)>{
+    if requested.is_empty(){return Ok((0,0));}
+    let mut partitions=BTreeMap::<OpId,BTreeMap<OpId,Operation>>::new();
+    let mut scanned=0;let mut partitioned=0;
+    for (id,op) in &reference.accepted{
+        scanned+=1;
+        let MixedOperation::History(h)=op else{continue};
+        let run=match &h.event{
+            Event::RunStarted{..}=>*id,
+            Event::PositionRecorded{run_start,..}=>*run_start,
+            Event::TraversalRecorded{run_start,..}=>*run_start,
+            Event::ResumeChosen{run_start,..}=>*run_start,
+        };
+        if requested.contains(&run){
+            partitions.entry(run).or_default().insert(*id,h.clone());
+            partitioned+=1;
+        }
+    }
+    for run in requested{
+        let expected=match reference.accepted.get(run){
+            Some(MixedOperation::History(h)) if matches!(h.event,Event::RunStarted{..})=>{
+                let accepted=partitions.remove(run).ok_or(ShadowReplayError::Parity("reference run partition missing"))?;
+                let state=history::Replay{accepted,frontier:BTreeMap::new(),rejected:BTreeMap::new(),pending:BTreeMap::new()};
+                history::project_history_from_replay(&state,*run).map(|mut view|{
+                    if !reference.is_complete(){view.recommendation=Recommendation::Incomplete;}
+                    view
+                })
+            }
+            Some(MixedOperation::History(_))=>Err(HistoryError::NotRun(*run)),
+            _=>Err(HistoryError::UnknownRun(*run)),
+        };
+        if runs.history(candidate,*run)!=expected{
+            return Err(ShadowReplayError::Parity("run projection differs"));
+        }
+    }
+    Ok((scanned,partitioned))
 }

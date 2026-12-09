@@ -157,3 +157,5 @@ E1.25b supports explicit incremental sidecar writes with full source parity and 
 E1.25c1 adds reference-checked shadow incremental admission and sidecar delta parity. Current authoritative replay unchanged; catalog materialization remains full.
 
 E1.25c2 shadow refresh materializes changed catalog entities only and indexes exact accepted run membership, with independent full reference parity.
+
+E1.25c3a batches shadow history parity checks and records phase-specific diagnostic measurements. Durable projection storage is a separate follow-up.
