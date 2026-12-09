@@ -70,7 +70,12 @@ pub fn prepare_choice(scope:Scope,input:impl IntoIterator<Item=Operation>,
     let state=replay(scope,input).map_err(HistoryError::from)?;
     if !state.pending.is_empty()||!state.rejected.is_empty(){return Err(ChoiceError::Incomplete);}
     let view=from_replay(&state,expected.run_start)?;
-    if &view.choice_context!=expected{return Err(ChoiceError::Stale);}
+    prepare_choice_from_context(&view.choice_context,expected,selected)
+}
+// Used only after a complete validated replay and a fresh projection.
+pub(crate) fn prepare_choice_from_context(current:&ChoiceContext,expected:&ChoiceContext,selected:OpId)
+    ->Result<Event,ChoiceError>{
+    if current!=expected{return Err(ChoiceError::Stale);}
     if !expected.candidates.contains(&selected){return Err(ChoiceError::UnknownCandidate);}
     if expected.candidates.len()>MAX_CHOICE_REFERENCES||expected.choices.len()>MAX_CHOICE_REFERENCES{
         return Err(ChoiceError::Capacity);

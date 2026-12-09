@@ -48,6 +48,12 @@ impl RuntimeHandle {
     pub fn history_replay(&self,scope:Scope)->Result<Ticket<Replay>>{
         self.submit(Lane::Bulk,move |lib|lib.history_replay(scope))
     }
+    pub fn mixed_records(&self,scope:Scope)->Result<Ticket<Vec<Vec<u8>>>>{
+        self.submit(Lane::Bulk,move |lib|lib.mixed_records(scope))
+    }
+    pub fn mixed_replay(&self,scope:Scope)->Result<Ticket<crate::mixed_journal::MixedReplay>>{
+        self.submit(Lane::Bulk,move |lib|lib.mixed_replay(scope))
+    }
     pub fn identity(&self) -> Result<Ticket<Identity>> {
         self.submit(Lane::Control, |lib| lib.identity())
     }

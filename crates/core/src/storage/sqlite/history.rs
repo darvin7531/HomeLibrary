@@ -3,7 +3,8 @@ mod local;
 mod draft;
 mod freeze;
 mod producer;
-use crate::{Error,Result,history::*};
+mod replay;
+use crate::{Error,Result,history::*,mixed_journal::{MixedOperation, MixedReplay, decode_mixed, replay_mixed, MAX_MIXED_RECORD_BYTES}};
 use rusqlite::{Connection,OptionalExtension,TransactionBehavior,params};
 use sha2::{Digest,Sha256};
 use uuid::Uuid;
@@ -34,42 +35,73 @@ fn scopes(conn:&Connection)->Result<Vec<JournalScope>>{
     Ok(result)
 }
 
-fn count(conn:&Connection)->Result<usize>{
-    let n:i64=conn.query_row("SELECT count(*) FROM history_operation",[],|r|r.get(0))?;
+// Bound all retained scopes, including archived records. All legacy
+// history records fit under this additional aggregate ceiling.
+const MAX_JOURNAL_BYTES:usize=64*1024*1024;
+fn usage(conn:&Connection)->Result<(usize,usize)>{
+    let (n,bytes):(i64,i64)=conn.query_row("SELECT count(*),coalesce(sum(length(record)),0) FROM history_operation",[],
+        |r|Ok((r.get(0)?,r.get(1)?)))?;
     let n=usize::try_from(n).map_err(|_|Error::Integrity("invalid journal count".into()))?;
-    if n>MAX_JOURNAL_RECORDS{return Err(Error::Integrity("journal record capacity exceeded".into()));}
-    Ok(n)
+    let bytes=usize::try_from(bytes).map_err(|_|Error::Integrity("invalid journal byte count".into()))?;
+    if n>MAX_JOURNAL_RECORDS||bytes>MAX_JOURNAL_BYTES{return Err(Error::Integrity("journal capacity exceeded".into()));}
+    Ok((n,bytes))
 }
-
-fn decoded(scope:Scope,origin:&[u8],seq:i64,record:&[u8],digest:&[u8])->Result<Operation>{
+fn check_room(total:usize,bytes:usize,additional:usize)->Result<()>{
+    if total>=MAX_JOURNAL_RECORDS||additional>MAX_JOURNAL_BYTES.saturating_sub(bytes){
+        return Err(Error::Invalid("journal capacity reached".into()));
+    }
+    Ok(())
+}
+fn decoded_mixed(scope:Scope,origin:&[u8],seq:i64,record:&[u8],digest:&[u8])->Result<MixedOperation>{
+    if record.len()>MAX_MIXED_RECORD_BYTES{return Err(Error::Integrity("journal record size exceeded".into()));}
     let actual:[u8;32]=Sha256::digest(record).into();
     if actual.as_slice()!=digest{return Err(Error::Integrity("journal record digest mismatch".into()));}
-    let op=decode_operation(scope,record).map_err(|e|Error::Integrity(format!("stored journal record: {e}")))?;
-    if op.id.origin!=parse_uuid(origin)?||i64::try_from(op.id.seq).ok()!=Some(seq){
+    let op=decode_mixed(scope,record).map_err(|e|Error::Integrity(format!("stored journal record: {e}")))?;
+    let id=op.id();
+    if id.origin!=parse_uuid(origin)?||i64::try_from(id.seq).ok()!=Some(seq){
         return Err(Error::Integrity("journal record key mismatch".into()));
     }
     Ok(op)
 }
+fn require_history(op:MixedOperation)->Result<Operation>{
+    match op {
+        MixedOperation::History(op)=>Ok(op),
+        MixedOperation::Catalog(_)=>Err(Error::Integrity("expected history record, found catalog record".into())),
+    }
+}
+// Freeze receipt references must remain typed history facts.
+fn decoded(scope:Scope,origin:&[u8],seq:i64,record:&[u8],digest:&[u8])->Result<Operation>{
+    require_history(decoded_mixed(scope,origin,seq,record,digest)?)
+}
 
 // Both callers share the exact same bounded row validation. Typed consumers
 // keep the already decoded operation instead of decoding canonical bytes twice.
-fn read_records<T>(conn:&Connection,scope:Scope,mut map:impl FnMut(Vec<u8>,Operation)->T)->Result<Vec<T>>{
+fn read_records<T>(conn:&Connection,scope:Scope,mut map:impl FnMut(Vec<u8>,MixedOperation)->Result<T>)->Result<Vec<T>>{
     let mut stmt=conn.prepare("SELECT origin,seq,record,digest FROM history_operation
         WHERE library=?1 AND epoch=?2 ORDER BY origin,seq LIMIT ?3")?;
     let mut rows=stmt.query(params![scope.library.as_bytes().as_slice(),scope.epoch.as_bytes().as_slice(),(MAX_JOURNAL_RECORDS+1) as i64])?;
     let mut result=Vec::new();
+    let mut bytes=0usize;
     while let Some(row)=rows.next()?{
         if result.len()>=MAX_JOURNAL_RECORDS{return Err(Error::Integrity("journal record capacity exceeded".into()));}
         let origin:Vec<u8>=row.get(0)?;let seq:i64=row.get(1)?;
         let record:Vec<u8>=row.get(2)?;let digest:Vec<u8>=row.get(3)?;
-        let op=decoded(scope,&origin,seq,&record,&digest)?;
-        result.push(map(record,op));
+        if record.len()>MAX_JOURNAL_BYTES.saturating_sub(bytes){return Err(Error::Integrity("journal byte capacity exceeded".into()));}
+        bytes+=record.len();
+        let op=decoded_mixed(scope,&origin,seq,&record,&digest)?;
+        result.push(map(record,op)?);
     }
     Ok(result)
 }
 
-fn records(conn:&Connection,scope:Scope)->Result<Vec<Vec<u8>>>{
-    read_records(conn,scope,|record,_|record)
+fn legacy_record(op:MixedOperation)->Result<Operation>{
+    match op {
+        MixedOperation::History(op)=>Ok(op),
+        MixedOperation::Catalog(_)=>Err(Error::Invalid("mixed scope requires mixed journal API".into())),
+    }
+}
+fn load_mixed(conn:&Connection,scope:Scope)->Result<Vec<MixedOperation>>{
+    read_records(conn,scope,|_,op|Ok(op))
 }
 
 impl Db {
@@ -121,7 +153,7 @@ impl Db {
         // Invalidate before any potential journal mutation, even on failure.
         self.draft_run_cache=None;
         let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut total=count(&tx)?;
+        let (mut total,mut bytes)=usage(&tx)?;
         let mut receipt=JournalReceipt{inserted:0,duplicates:0};
         for (op,record) in ops.iter().zip(input){
             let lib=scope.library.as_bytes().as_slice();let epoch=scope.epoch.as_bytes().as_slice();
@@ -130,34 +162,56 @@ impl Db {
                 "SELECT record,digest FROM history_operation WHERE library=?1 AND epoch=?2 AND origin=?3 AND seq=?4",
                 params![lib,epoch,origin,seq],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
             if let Some((old,digest))=old{
-                decoded(scope,origin,seq,&old,&digest)?;
+                decoded_mixed(scope,origin,seq,&old,&digest)?;
                 if old!=*record{return Err(Error::Integrity(format!("conflicting immutable journal operation {:?}",op.id)));}
                 receipt.duplicates+=1;
             }else{
-                if total>=MAX_JOURNAL_RECORDS{return Err(Error::Invalid("journal record capacity reached".into()));}
+                check_room(total,bytes,record.len())?;
                 let digest:[u8;32]=Sha256::digest(record).into();
                 tx.execute("INSERT INTO history_operation(library,epoch,origin,seq,record,digest) VALUES (?1,?2,?3,?4,?5,?6)",
                     params![lib,epoch,origin,seq,record,digest.as_slice()])?;
-                total+=1;receipt.inserted+=1;
+                total+=1;bytes+=record.len();receipt.inserted+=1;
             }
         }
         tx.commit()?;
         Ok(receipt)
     }
 
-    pub(crate) fn history_records(&self,scope:Scope)->Result<Vec<Vec<u8>>>{
+    fn check_read_scope(&self,scope:Scope)->Result<()>{
         if !self.checked_scopes()?.iter().any(|s|s.scope==scope){
             return Err(Error::Invalid("unknown journal scope".into()));
         }
-        count(&self.conn)?;
-        records(&self.conn,scope)
+        usage(&self.conn)?;
+        Ok(())
     }
-
-    pub(super) fn verify_history(&self)->Result<()>{
+    pub(crate) fn history_records(&self,scope:Scope)->Result<Vec<Vec<u8>>>{
+        self.check_read_scope(scope)?;
+        read_records(&self.conn,scope,|record,op|{legacy_record(op)?;Ok(record)})
+    }
+    pub(crate) fn history_replay(&self,scope:Scope)->Result<Replay>{
+        self.check_read_scope(scope)?;
+        let ops=read_records(&self.conn,scope,|_,op|legacy_record(op))?;
+        crate::history::replay(scope,ops).map_err(|e|Error::Integrity(format!("history replay: {e}")))
+    }
+    pub(crate) fn mixed_records(&self,scope:Scope)->Result<Vec<Vec<u8>>>{
+        self.check_read_scope(scope)?;
+        read_records(&self.conn,scope,|record,_|Ok(record))
+    }
+    pub(crate) fn mixed_replay(&self,scope:Scope)->Result<MixedReplay>{
+        self.check_read_scope(scope)?;
+        replay_mixed(scope,load_mixed(&self.conn,scope)?).map_err(|e|Error::Integrity(format!("mixed replay: {e}")))
+    }
+    pub(super) fn verify_history(&self,version:i64)->Result<()>{
         let entries=self.checked_scopes()?;
-        let total=count(&self.conn)?;
+        let (total,_)=usage(&self.conn)?;
         let mut seen=0;
-        for entry in entries{seen+=records(&self.conn,entry.scope)?.len();}
+        for entry in entries{
+            // Historical v6..v10 snapshots never supported HLC1.
+            seen+=read_records(&self.conn,entry.scope,|_,op|{
+                if version<11{require_history(op)?;}
+                Ok(())
+            })?.len();
+        }
         if seen!=total{return Err(Error::Integrity("journal scope inventory mismatch".into()));}
         Ok(())
     }
