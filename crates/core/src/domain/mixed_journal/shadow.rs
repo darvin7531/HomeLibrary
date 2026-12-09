@@ -4,7 +4,8 @@ use super::{model::*,replay::{validate,replay_mixed},budget::ReplayBudget,Journa
 use crate::{catalog::{CatalogEvent,EntityId},
     history::{self,OpId,Operation,Scope,HistoryView,HistoryError}};
 mod projection;
-use projection::{RunIndex,materialize,catalog_semantics,run_key};
+use projection::{RunIndex,materialize,catalog_semantics,run_key,compare_history_batch};
+use std::time::{Duration,Instant};
 use sha2::{Digest,Sha256};
 use std::collections::{BTreeMap,BTreeSet,VecDeque};
 use thiserror::Error;
@@ -48,6 +49,25 @@ pub struct ShadowReplayUpdate{
     pub newly_accepted:BTreeSet<OpId>,
 }
 
+/// Measurements of the last successful diagnostic refresh, not an SLA.
+/// Timings exclude storage reads and the separate on-disk index update.
+#[derive(Debug,Clone,Default)]
+pub struct ShadowReplayProfile{
+    pub source_validation:Duration,
+    pub dependency_analysis:Duration,
+    pub status_evaluation:Duration,
+    pub entity_projection:Duration,
+    pub reference_replay:Duration,
+    pub history_parity:Duration,
+    pub total:Duration,
+    /// Number of exact run results compared (including removed runs).
+    pub compared_runs:usize,
+    /// Number of accepted mixed records visited during reference partitioning.
+    pub reference_history_scanned:usize,
+    /// Number of history facts copied into selected reference run partitions.
+    pub reference_history_partitioned:usize,
+}
+
 /// In-memory, bounded, single-scope experimental session. Retains the full
 /// immutable typed inventory and previous reference-checked outcome. Do not
 /// persist as authority. A failed refresh leaves the previous session intact.
@@ -56,6 +76,7 @@ pub struct ShadowReplay{
     evidence:Facts,
     state:MixedReplay,
     runs:RunIndex,
+    last_profile:Option<ShadowReplayProfile>,
 }
 fn collect(scope:Scope,input:impl IntoIterator<Item=MixedOperation>)->Result<Facts>{
     if scope.library.is_nil()||scope.epoch.is_nil(){return Err(MixedError::InvalidScope.into());}
@@ -111,9 +132,11 @@ impl ShadowReplay{
         let evidence=collect(scope,input)?;
         let state=replay_mixed(scope,evidence.values().cloned())?;
         let runs=RunIndex::from_accepted(&state.accepted);
-        Ok(Self{scope,evidence,state,runs})
+        Ok(Self{scope,evidence,state,runs,last_profile:None})
     }
     pub fn scope(&self)->Scope{self.scope}
+    /// A failed refresh does not overwrite the last successful measurement.
+    pub fn last_profile(&self)->Option<&ShadowReplayProfile>{self.last_profile.as_ref()}
     /// Reference-checked diagnostic state at the last successful snapshot.
     /// It is not necessarily current after further source changes.
     pub fn state(&self)->&MixedReplay{&self.state}
@@ -131,12 +154,15 @@ impl ShadowReplay{
         ->Result<ShadowReplayUpdate>{self.refresh_inner(input,Some(index))}
     fn refresh_inner(&mut self,input:impl IntoIterator<Item=MixedOperation>,index:Option<&JournalIndexUpdate>)
         ->Result<ShadowReplayUpdate>{
+        let total=Instant::now();let mut profile=ShadowReplayProfile::default();
+        let phase=Instant::now();
         let facts=collect(self.scope,input)?;
         for (id,old) in &self.evidence{
             if facts.get(id)!=Some(old){return Err(ShadowReplayError::SourceChanged(*id));}
         }
         let new=facts.keys().filter(|id|!self.evidence.contains_key(id)).copied().collect::<BTreeSet<_>>();
         let inserted=new.len();
+        profile.source_validation=phase.elapsed();let phase=Instant::now();
         let (reverse,mut creations)=graphs(&facts);
         let mut roots=new.clone();
         // An arrival may introduce a collision even when its own predecessor
@@ -151,11 +177,14 @@ impl ShadowReplay{
                 index.report.source_digest!=digest(self.scope,&facts)?){
             return Err(ShadowReplayError::IndexMismatch);
         }
+        profile.dependency_analysis=phase.elapsed();
         if inserted==0{
+            profile.total=total.elapsed();self.last_profile=Some(profile);
             return Ok(ShadowReplayUpdate{inserted,affected,evaluated:0,reseeded_catalog:0,
                 rebuilt_entities:BTreeSet::new(),projected_catalog_facts:0,parent_visibility_changed:BTreeSet::new(),
                 changed_runs:BTreeSet::new(),retracted:BTreeSet::new(),newly_accepted:BTreeSet::new()});
         }
+        let phase=Instant::now();
         creations.retain(|_,ids|ids.len()>1);
         let collision_roots=creations.iter().flat_map(|(entity,ids)|ids.iter().map(move |id|(*id,*entity)))
             .collect::<BTreeMap<_,_>>();
@@ -225,25 +254,32 @@ impl ShadowReplay{
                 MixedOperation::History(h)=>{changed_runs.insert(run_key(h));}
             }
         }
+        profile.status_evaluation=phase.elapsed();let phase=Instant::now();
         let (catalog,projected_catalog_facts,parent_visibility_changed)=
             materialize(self.scope,&self.state.catalog,&accepted,&rebuilt_entities)?;
         let runs=self.runs.updated(&accepted,&retracted,&newly_accepted)?;
         let candidate=MixedReplay{accepted,frontier,rejected,pending,catalog,collisions};
         // Drop graph/history copies before running independent reference.
         drop(reverse);drop(history_facts);
+        profile.entity_projection=phase.elapsed();let phase=Instant::now();
         let reference=replay_mixed(self.scope,facts.values().cloned())?;
         if candidate!=reference{return Err(ShadowReplayError::Parity("complete mixed result differs"));}
+        profile.reference_replay=phase.elapsed();let phase=Instant::now();
         if runs!=RunIndex::from_accepted(&reference.accepted){
             return Err(ShadowReplayError::Parity("run membership differs"));
         }
-        // Every changed surviving run has the same full history view,
-        // including coverage and explicit choices, as the reference.
-        for run in &changed_runs{
-            if runs.history(&candidate,*run)!=reference.history(*run){
-                return Err(ShadowReplayError::Parity("run projection differs"));
-            }
+        // Completeness changes affect recommendations of even untouched runs.
+        let mut compared=changed_runs.clone();
+        if self.state.is_complete()!=candidate.is_complete(){
+            compared.extend(runs.run_ids());
         }
+        let (scanned,partitioned)=compare_history_batch(&runs,&candidate,&reference,&compared)?;
+        profile.compared_runs=compared.len();
+        profile.reference_history_scanned=scanned;
+        profile.reference_history_partitioned=partitioned;
+        profile.history_parity=phase.elapsed();
         self.evidence=facts;self.state=candidate;self.runs=runs;
+        profile.total=total.elapsed();self.last_profile=Some(profile);
         Ok(ShadowReplayUpdate{inserted,affected,evaluated,reseeded_catalog:0,
             rebuilt_entities,projected_catalog_facts,parent_visibility_changed,changed_runs,retracted,newly_accepted})
     }

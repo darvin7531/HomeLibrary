@@ -357,3 +357,58 @@ fn shadow_run_membership_retains_exact_choices_and_global_incomplete_mask(){
     assert!(update.changed_runs.is_empty());assert_eq!(s.history(other),s.state().history(other));
     assert_eq!(s.history(r).unwrap().recommendation,Recommendation::Auto{candidate:p,byte_offset:20,reason:ResumeReason::ExplicitChoice});
 }
+
+#[test]
+fn shadow_batch_parity_partitions_once_and_checks_global_recommendation_changes(){
+    let mut ops=Vec::new();
+    for i in 0..1000u128{ops.push(run(key(100+i,1)).into());}
+    let mut shadow=ShadowReplay::bootstrap(scope(),ops.clone()).unwrap();
+    assert!(shadow.last_profile().is_none());
+    for i in 0..1000u128{
+        ops.push(pos(key(100+i,2),key(100+i,1),30,None).into());
+    }
+    let report=shadow.refresh(ops.clone()).unwrap();
+    assert_eq!(report.changed_runs.len(),1000);
+    let p=shadow.last_profile().unwrap();
+    assert_eq!(p.compared_runs,1000);assert_eq!(p.reference_history_scanned,2000);
+    assert_eq!(p.reference_history_partitioned,2000);
+    let reference=mix(&ops);
+    for origin in [100,333,1099]{
+        assert_eq!(shadow.history(key(origin,1)),reference.history(key(origin,1)));
+    }
+    // A missing unrelated fact changes the global mask, not run membership.
+    ops.push(create(key(5,2),work(50)));
+    let report=shadow.refresh(ops.clone()).unwrap();assert!(report.changed_runs.is_empty());
+    let p=shadow.last_profile().unwrap();
+    assert_eq!(p.compared_runs,1000);assert_eq!(p.reference_history_scanned,2000);
+    assert_eq!(shadow.history(key(1099,1)).unwrap().recommendation,Recommendation::Incomplete);
+    ops.push(create(key(5,1),work(51)));shadow.refresh(ops.clone()).unwrap();
+    let p=shadow.last_profile().unwrap();
+    assert_eq!(p.compared_runs,1000);assert_eq!(p.reference_history_scanned,2002);
+    assert_eq!(p.reference_history_partitioned,2000);
+    assert_eq!(shadow.history(key(1099,1)),mix(&ops).history(key(1099,1)));
+    let previous=p.total;
+    assert!(shadow.refresh(ops[..1000].iter().cloned()).is_err());
+    assert_eq!(shadow.last_profile().unwrap().total,previous);
+    let report=shadow.refresh(ops).unwrap();assert_eq!(report.inserted,0);
+    let p=shadow.last_profile().unwrap();
+    assert_eq!(p.compared_runs,0);assert_eq!(p.reference_history_scanned,0);
+}
+
+#[test]
+fn shadow_batch_parity_checks_removed_run_and_surviving_choice_on_collision(){
+    let a=key(10,1);let r=key(10,2);let p=key(10,3);let other=key(20,1);
+    let mut ops=vec![create(a,work(1)),run(r).into(),pos(p,r,25,None).into(),
+        run(other).into(),pos(key(20,2),other,50,None).into()];
+    let mut shadow=ShadowReplay::bootstrap(scope(),ops.clone()).unwrap();
+    ops.push(create(key(5,1),work(1)));
+    let report=shadow.refresh(ops.clone()).unwrap();
+    assert_eq!(report.changed_runs,BTreeSet::from([r]));
+    let profile=shadow.last_profile().unwrap();
+    assert_eq!(profile.compared_runs,2);
+    assert_eq!(profile.reference_history_scanned,2);
+    assert_eq!(profile.reference_history_partitioned,2);
+    assert_eq!(shadow.history(r),Err(HistoryError::UnknownRun(r)));
+    assert_eq!(shadow.history(other),mix(&ops).history(other));
+    assert_eq!(shadow.history(other).unwrap().recommendation,Recommendation::Incomplete);
+}
