@@ -2,7 +2,7 @@
 //! open only its own standalone copy. Completion is delivered
 //! through the owner's reserved slot, not the public admission queue.
 use super::{queue::{Scheduler, Work}, ticket::Reply};
-use crate::{BackupReport, Book, DurableJob, Library, Result, Verification, application::{backup::PreparedBackup, imports::{ImportFiles, ImportIntent}, reading::ReadFiles}};
+use crate::{BackupReport, Book, DurableJob, Library, Result, Verification, application::{backup::PreparedBackup, catalog_reading::PreparedCatalogRead, imports::{ImportFiles, ImportIntent}, reading::ReadFiles}};
 use std::{path::PathBuf, sync::mpsc, thread};
 
 pub(super) struct ImportRequest {
@@ -97,6 +97,7 @@ pub(super) fn run(library: &mut Library, scheduler: &Scheduler, before: impl FnM
             if result.is_err() { scheduler.io_failed(); }
         });
         let mut active = false;
+        let mut txt_observation:Option<PreparedCatalogRead>=None;
         while let Some(work) = scheduler.next(active) {
             match work {
                 Work::Local(task) => task(library),
@@ -133,8 +134,12 @@ pub(super) fn run(library: &mut Library, scheduler: &Scheduler, before: impl FnM
                 Work::VerifiedTxt(request)=>{
                     assert!(!active);
                     request.start();
-                    match request.book(library){
-                        Ok(book)=>{active=true;dispatch(&sender,IoJob::VerifiedTxt(book,request));}
+                    assert!(txt_observation.is_none());
+                    match request.prepare(library){
+                        Ok((book,observation))=>{
+                            txt_observation=observation;
+                            active=true;dispatch(&sender,IoJob::VerifiedTxt(book,request));
+                        }
                         Err(error)=>request.fail(error),
                     }
                 }
@@ -171,7 +176,8 @@ pub(super) fn run(library: &mut Library, scheduler: &Scheduler, before: impl FnM
                         IoDone::Cleaned(book, reply) => { reply.finish(Ok(book)); false }
                         IoDone::Read(result, reply) => { reply.finish(result); false }
                         IoDone::TxtVerified(book,result,request)=>{
-                            match result{Ok(text)=>request.finish(library,&book,text),Err(error)=>request.fail(error)}
+                            let observation=txt_observation.take();
+                            match result{Ok(text)=>request.finish(library,&book,text,observation),Err(error)=>request.fail(error)}
                             false
                         }
                         IoDone::Verified(result, reply) => { reply.finish(Ok(result)); false }
@@ -205,18 +211,33 @@ impl TxtRequest{
         Self::Read{reply,..}=>reply.finish(Err(error)),Self::Publish{reply,..}=>reply.finish(Err(error)),
         Self::Start{reply,..}=>reply.finish(Err(error)),Self::Resume{reply,..}=>reply.finish(Err(error)),
     }}
-    fn book(&self,lib:&Library)->Result<Book>{match self{
-        Self::Publish{space,..}=>lib.prepare_txt_publication(space),
-        Self::Start{scope,space,..}=>lib.prepare_catalog_start(*scope,space),
-        Self::Read{scope,edition,..}|Self::Resume{scope,edition,..}=>lib.prepare_catalog_read(*scope,*edition),
-    }}
-    fn finish(self,lib:&mut Library,book:&Book,text:String){match self{
-        Self::Read{scope,edition,reply}=>reply.finish(lib.finish_catalog_read(scope,edition,book).map(|()|text)),
-        Self::Publish{scope,space,work_request,edition_request,reply}=>
-            reply.finish(lib.finish_txt_publication(scope,&space,work_request,edition_request,book)),
-        Self::Start{scope,request,space,run,kind,reply}=>
-            reply.finish(lib.finish_catalog_start(scope,request,&space,run,kind,book)),
-        Self::Resume{scope,edition,run_start,reply}=>
-            reply.finish(lib.finish_catalog_state(scope,edition,run_start,book,&text)),
-    }}
+    fn prepare(&self,lib:&Library)->Result<(Book,Option<PreparedCatalogRead>)>{
+        let prepared=match self{
+            Self::Publish{space,..}=>return Ok((lib.prepare_txt_publication(space)?,None)),
+            Self::Start{scope,space,..}=>lib.prepare_catalog_start(*scope,space)?,
+            Self::Read{scope,edition,..}=>lib.prepare_catalog_read(*scope,*edition,None)?,
+            Self::Resume{scope,edition,run_start,..}=>lib.prepare_catalog_read(*scope,*edition,Some(*run_start))?,
+        };
+        Ok((prepared.book.clone(),Some(prepared)))
+    }
+    fn finish(self,lib:&mut Library,book:&Book,text:String,observation:Option<PreparedCatalogRead>){
+        if let Self::Publish{scope,space,work_request,edition_request,reply}=self{
+            assert!(observation.is_none());
+            reply.finish(lib.finish_txt_publication(scope,&space,work_request,edition_request,book));return;
+        }
+        let Some(prepared)=observation else{
+            self.fail(crate::Error::Integrity("missing catalog read observation".into()));return;
+        };
+        if &prepared.book!=book{
+            self.fail(crate::Error::Integrity("file worker returned wrong book".into()));return;
+        }
+        match self{
+            Self::Read{scope,edition,reply}=>reply.finish(lib.finish_catalog_read(scope,edition,prepared).map(|()|text)),
+            Self::Start{scope,request,space,run,kind,reply}=>
+                reply.finish(lib.finish_catalog_start(scope,request,&space,run,kind,prepared)),
+            Self::Resume{scope,edition,run_start,reply}=>
+                reply.finish(lib.finish_catalog_state(scope,edition,run_start,prepared,&text)),
+            Self::Publish{..}=>unreachable!("publication handled"),
+        }
+    }
 }

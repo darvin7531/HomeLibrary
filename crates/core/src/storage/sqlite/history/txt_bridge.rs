@@ -145,14 +145,14 @@ impl Db{
         let p=physical(&self.conn,edition)?;
         Ok(Some(checked_link(&self.conn,scope,&p,&s)?))
     }
-    pub(crate) fn visible_txt_link(&self,scope:Scope,edition:Uuid)->Result<TxtCatalogLink>{
-        self.visible_txt_state(scope,edition).map(|(link,_)|link)
-    }
-    pub(crate) fn visible_txt_state(&self,scope:Scope,edition:Uuid)->Result<(TxtCatalogLink,crate::mixed_journal::MixedReplay)>{
+    pub(crate) fn active_txt_link(&self,scope:Scope,edition:Uuid)->Result<TxtCatalogLink>{
         if !self.checked_scopes()?.iter().any(|s|s.active&&s.scope==scope){
             return Err(Error::Invalid("TXT read requires active scope".into()));
         }
-        let link=self.txt_catalog_link(scope,edition)?.ok_or_else(||Error::NotFound("TXT catalog link".into()))?;
+        self.txt_catalog_link(scope,edition)?.ok_or_else(||Error::NotFound("TXT catalog link".into()))
+    }
+    pub(crate) fn visible_txt_state(&self,scope:Scope,edition:Uuid)->Result<(TxtCatalogLink,crate::mixed_journal::MixedReplay)>{
+        let link=self.active_txt_link(scope,edition)?;
         let state=self.mixed_replay(scope)?;
         validate_visible(&link,&state)?;
         Ok((link,state))
