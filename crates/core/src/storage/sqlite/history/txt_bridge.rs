@@ -1,8 +1,8 @@
 use super::{usage,check_room,load_mixed,parse_uuid,decoded_mixed,
     local::{identity_uuid,local_prefix,next_sequence,insert_local},catalog_local::{binding,retry}};
 use crate::{Error,Result,catalog::{EntityId,EntityKind,Field,Value,Fields,CatalogEvent,CatalogFact},
-    history::{Scope,TextSpace,OpId,MAX_JOURNAL_RECORDS},
-    mixed_journal::{TxtCatalogLink,MixedOperation,CatalogEnvelope,CATALOG_ENVELOPE_SCHEMA,encode_mixed,replay_mixed}};
+    history::{Scope,TextSpace,OpId,MAX_JOURNAL_RECORDS,Operation,Event,OP_SCHEMA,RunKind,encode_operation},
+    mixed_journal::{CatalogSharedChoice,TxtCatalogLink,MixedOperation,CatalogEnvelope,CATALOG_ENVELOPE_SCHEMA,encode_mixed,replay_mixed}};
 use crate::storage::sqlite::Db;
 use rusqlite::{Connection,OptionalExtension,TransactionBehavior,params};
 use sha2::{Digest,Sha256};
@@ -251,4 +251,103 @@ fn verify_publication_pairs(conn:&Connection,filter:Option<(Scope,Uuid)>)->Resul
         checked_link(conn,scope,&p,&s)?;
     }
     Ok(())
+}
+
+// Both fresh publication and receipt lookup use the same checked active
+// scope and identity within the immediate transaction.
+fn shared_author(conn:&Connection,scope:Scope)->Result<(Uuid,Uuid)>{
+    let (library,profile,origin):(String,String,String)=conn.query_row(
+        "SELECT library_id,profile_id,origin_id FROM identity WHERE singleton=1",[],
+        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    let entries=super::scopes(conn)?;
+    let mut active=entries.iter().filter(|s|s.active);
+    if identity_uuid(&library)?!=scope.library||active.next().map(|s|s.scope)!=Some(scope)||active.next().is_some(){
+        return Err(Error::Invalid("shared choice requires the active scope".into()));
+    }
+    Ok((identity_uuid(&origin)?,identity_uuid(&profile)?))
+}
+
+fn shared_receipt(conn:&Connection,command:&CatalogSharedChoice,origin:Uuid)->Result<Option<Operation>>{
+    let scope=command.intent.context.scope;
+    let args=[scope.library.as_bytes().as_slice(),scope.epoch.as_bytes().as_slice(),command.request.as_bytes().as_slice()];
+    let freeze:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM history_freeze WHERE library=?1 AND epoch=?2 AND request=?3)",args,|r|r.get(0))?;
+    if freeze{return Err(Error::Invalid("request belongs to a draft freeze".into()));}
+    let row=conn.query_row("SELECT o.origin,o.seq,o.record,o.digest
+        FROM history_local_request r JOIN history_operation o USING(library,epoch,origin,seq)
+        WHERE r.library=?1 AND r.epoch=?2 AND r.request=?3",args,
+        |r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,i64>(1)?,r.get::<_,Vec<u8>>(2)?,r.get::<_,Vec<u8>>(3)?))).optional()?;
+    let Some((old_origin,seq,record,digest))=row else{return Ok(None)};
+    let MixedOperation::History(op)=decoded_mixed(scope,&old_origin,seq,&record,&digest)? else{
+        return Err(Error::Invalid("request belongs to a catalog operation".into()));
+    };
+    if op.id.origin!=origin||op.event!=command.intent.event(){
+        return Err(Error::Invalid("request reused with a different shared choice".into()));
+    }
+    Ok(Some(op))
+}
+
+impl Db{
+    /// Historical receipt lookup; never grants permission to open or seek.
+    pub(crate) fn shared_choice_receipt(&mut self,command:&CatalogSharedChoice)->Result<Option<Operation>>{
+        command.validate()?;
+        let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (origin,_)=shared_author(&tx,command.intent.context.scope)?;
+        let result=shared_receipt(&tx,command,origin)?;
+        tx.commit()?;Ok(result)
+    }
+
+    /// The bytes were read by the verified file executor. Hash and UTF-8
+    /// coordinates are checked again by the reference projection under the
+    /// same transaction as allocation and receipt publication.
+    pub(crate) fn commit_shared_choice(&mut self,command:&CatalogSharedChoice,
+        prepared:&TxtCatalogLink,text:&str)->Result<Operation>{
+        command.validate()?;
+        let scope=command.intent.context.scope;
+        self.draft_run_cache=None;
+        let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (origin,profile)=shared_author(&tx,scope)?;
+        if let Some(op)=shared_receipt(&tx,command,origin)?{return Ok(op);}
+        let physical=physical(&tx,command.edition)?;
+        let stored=stored(&tx,scope,command.edition)?.ok_or_else(||Error::NotFound("TXT catalog link".into()))?;
+        let link=checked_link(&tx,scope,&physical,&stored)?;
+        if &link!=prepared{return Err(Error::Invalid("TXT link changed during shared choice".into()));}
+        let (total,bytes)=usage(&tx)?;
+        let last=local_prefix(&tx,scope,origin)?;
+        let state=replay_mixed(scope,load_mixed(&tx,scope)?)
+            .map_err(|e|Error::Integrity(format!("mixed replay: {e}")))?;
+        validate_visible(&link,&state)?;
+        if !state.is_complete()||state.frontier().get(&origin).copied().unwrap_or(0)!=last{
+            return Err(Error::Invalid("shared choice requires complete local journal".into()));
+        }
+        if !matches!(state.accepted().get(&command.anchor),Some(MixedOperation::History(Operation{
+            event:Event::RunStarted{profile:p,kind:RunKind::Initial,space,..},..})) if *p==profile&&*space==link.space){
+            return Err(Error::Invalid("shared choice anchor does not match local edition/profile".into()));
+        }
+        let view=state.verified_initial(command.anchor,text.as_bytes())
+            .map_err(|e|Error::Invalid(format!("shared history: {e}")))?;
+        let intent=view.prepare_shared_choice(&command.intent.context,command.intent.selected)
+            .map_err(|e|Error::Invalid(format!("shared choice: {e}")))?;
+        // A draft on any participating edition, even on a reread run,
+        // blocks a new choice. No draft is consumed or implicitly frozen.
+        for id in &view.runs{
+            let Some(MixedOperation::History(Operation{event:Event::RunStarted{space,..},..}))=state.accepted().get(id) else{
+                return Err(Error::Integrity("missing shared run".into()));
+            };
+            if super::draft::read_draft(&tx,scope,space.edition)?.is_some(){
+                return Err(Error::Invalid("shared choice requires freeze of unpublished draft".into()));
+            }
+        }
+        let op=Operation{scope,id:OpId{origin,seq:next_sequence(last)?},schema:OP_SCHEMA,
+            delivery:BTreeMap::new(),event:intent.event()};
+        let encoded=encode_operation(&op).map_err(|e|Error::Invalid(format!("shared choice record: {e}")))?;
+        check_room(total,bytes,encoded.len())?;
+        let ops=state.into_complete_operations().ok_or_else(||Error::Integrity("complete inventory missing".into()))?;
+        let next=replay_mixed(scope,ops.into_values().chain([MixedOperation::History(op.clone())]))
+            .map_err(|e|Error::Invalid(format!("shared choice replay: {e}")))?;
+        if !next.is_complete()||!next.accepted().contains_key(&op.id){
+            return Err(Error::Invalid("shared choice not accepted".into()));
+        }
+        insert_local(&tx,scope,op.id,command.request,&encoded)?;
+        tx.commit()?;Ok(op)
+    }
 }
