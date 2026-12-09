@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, fs::{self, File, OpenOptions}, io::{Read, Write
 
 const HEADER: &str = "HomeLibrary-E0-backup-v1";
 const MANIFEST: &str = "manifest.tsv";
+const BACKUP_MARKER: &str = ".backup";
 type Inventory = BTreeMap<String, (u64, String)>;
 
 fn regular(path: &Path) -> Result<()> {
@@ -67,10 +68,17 @@ fn inventory(root: &Path) -> Result<Inventory> {
 }
 
 fn validate_contents(root: &Path, entries: &Inventory) -> Result<BackupReport> {
+    let marker = root.join(BACKUP_MARKER);
+    regular(&marker)?;
+    let mut marker_bytes = Vec::new();
+    File::open(marker)?.take(HEADER.len() as u64 + 1).read_to_end(&mut marker_bytes)?;
+    if marker_bytes != HEADER.as_bytes() {
+        return Err(Error::Integrity("invalid snapshot directory marker".into()));
+    }
     // Reject WAL and other unexpected top-level contents in standalone snapshots.
     for entry in fs::read_dir(root)? {
         let name = entry?.file_name();
-        if !["library.db", "objects", "staging", MANIFEST].iter().any(|n| name == std::ffi::OsStr::new(n)) {
+        if !["library.db", "objects", "staging", MANIFEST, BACKUP_MARKER].iter().any(|n| name == std::ffi::OsStr::new(n)) {
             return Err(Error::Integrity("unexpected snapshot entry".into()));
         }
     }
@@ -144,6 +152,12 @@ fn copy_data_dirs(source: &Path, target: &Path) -> Result<()> {
 
 pub(crate) fn create(db: &Db, source: &Path, target: &Path) -> Result<BackupReport> {
     let target = new_root(target, source)?;
+    // Permanent directory type marker: failed backups cannot be opened as
+    // normal libraries, even if they already contain a valid database.
+    let mut marker = OpenOptions::new().write(true).create_new(true).open(target.join(BACKUP_MARKER))?;
+    marker.write_all(HEADER.as_bytes())?;
+    marker.sync_all()?;
+    super::sync_dir(&target)?;
     // Single synchronous Library owner excludes imports/eviction while copying.
     db.snapshot_database(&target.join("library.db"))?;
     copy_data_dirs(source, &target)?;

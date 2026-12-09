@@ -26,7 +26,7 @@ On startup, E0 retries recoverable durable import intents using retained staged 
 
 ### E0 backup / restore
 
-Use new destinations whose parent exists. The backup is a standalone SQLite copy and independent copies of local object/staging files, with a SHA-256 manifest published last. Missing/corrupt catalog files cause failure; unfinished import counts are reported, not a guarantee of recovered unfinished data. Backup and restore are synchronous; use trusted local filesystems. Incomplete directories are retained; do not activate them as libraries. Restore creates new library/profile/origin IDs and preserves edition IDs and checkpoints. Never restore over a live root.
+Use new destinations whose parent exists. The backup is a standalone SQLite copy and independent copies of local object/staging files, with a SHA-256 manifest published last. Missing/corrupt catalog files cause failure; unfinished import counts are reported, not a guarantee of recovered unfinished data. Backup and restore are synchronous; use trusted local filesystems. Incomplete directories are retained and rejected as active libraries by the .backup or .restore-incomplete marker. Restore creates new library/profile/origin IDs and preserves edition IDs and checkpoints. Never restore over a live root.
 
 ```sh
 cargo run -p homelibrary-cli -- --root ./demo backup ./snapshot

@@ -16,10 +16,11 @@ pub struct Library {
 impl Library {
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref();
+        // Check before acquiring the lock: even a rejected open must not
+        // create .owner.lock inside an immutable snapshot.
+        reject_snapshot_root(root)?;
         let lock = RootLock::acquire(root)?;
-        if root.join(".restore-incomplete").try_exists()? || root.join("manifest.tsv").try_exists()? {
-            return Err(Error::Integrity("incomplete restore or backup directory; use restore into a new root".into()));
-        }
+        reject_snapshot_root(root)?;
         let initialized = root.join(".initialized").try_exists()?;
         let db_path = root.join("library.db");
         if !db_path.try_exists()? {
@@ -85,4 +86,13 @@ impl Library {
             }
         }).collect())
     }
+}
+
+fn reject_snapshot_root(root: &Path) -> Result<()> {
+    for name in [".restore-incomplete", ".backup", "manifest.tsv"] {
+        if root.join(name).try_exists()? {
+            return Err(Error::Integrity("incomplete restore or backup directory; use restore into a new root".into()));
+        }
+    }
+    Ok(())
 }

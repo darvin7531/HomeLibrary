@@ -18,6 +18,8 @@ fn roundtrip_preserves_catalog_and_progress_but_changes_identity() {
     assert_eq!(report.books, 1);
     assert_eq!(Library::verify_backup(&snapshot).unwrap(), report);
     assert!(Library::open(&snapshot).is_err());
+    assert!(!snapshot.join(".owner.lock").exists());
+    assert_eq!(Library::verify_backup(&snapshot).unwrap(), report);
     lib.save_checkpoint(&book.edition_id, 9, 1).unwrap();
     assert_eq!(Library::restore_backup(&snapshot, &restored).unwrap(), report);
     let copy = Library::open(&restored).unwrap();
@@ -75,6 +77,9 @@ fn missing_live_asset_prevents_completed_snapshot() {
     fs::remove_file(root.join("objects").join(book.hash)).unwrap();
     assert!(lib.backup(&snapshot).is_err());
     assert!(!snapshot.join("manifest.tsv").exists());
+    assert!(snapshot.join(".backup").exists());
+    assert!(Library::open(&snapshot).is_err());
+    assert!(!snapshot.join(".owner.lock").exists());
     assert!(Library::verify_backup(&snapshot).is_err());
     assert_eq!(lib.list().unwrap().len(), 1);
 }
@@ -98,4 +103,29 @@ fn retained_staging_bytes_are_preserved() {
     lib.backup(&snapshot).unwrap();
     Library::restore_backup(&snapshot, &restored).unwrap();
     assert_eq!(fs::read(restored.join("staging/unknown.part")).unwrap(), b"retained");
+}
+
+#[test]
+fn snapshot_with_extra_file_is_not_accepted() {
+    let dir = tempdir().unwrap();
+    let live = dir.path().join("live");
+    let snapshot = dir.path().join("snapshot");
+    let lib = Library::open(&live).unwrap();
+    lib.backup(&snapshot).unwrap();
+    fs::write(snapshot.join("library.db-wal"), b"unexpected").unwrap();
+    assert!(Library::verify_backup(&snapshot).is_err());
+    assert!(Library::restore_backup(&snapshot, dir.path().join("restore")).is_err());
+}
+
+#[test]
+fn snapshot_symlink_is_rejected() {
+    let dir = tempdir().unwrap();
+    let live = dir.path().join("live");
+    let snapshot = dir.path().join("snapshot");
+    let lib = Library::open(&live).unwrap();
+    fs::write(live.join("staging/retained"), b"data").unwrap();
+    lib.backup(&snapshot).unwrap();
+    fs::remove_file(snapshot.join("staging/retained")).unwrap();
+    std::os::unix::fs::symlink(live.join("staging/retained"), snapshot.join("staging/retained")).unwrap();
+    assert!(Library::verify_backup(&snapshot).is_err());
 }
