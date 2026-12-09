@@ -5,6 +5,12 @@ use std::path::Path;
 use uuid::Uuid;
 
 impl Db {
+    pub(crate) fn snapshot_size_estimate(&self) -> Result<u64> {
+        let pages: u64 = self.conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
+        let size: u64 = self.conn.pragma_query_value(None, "page_size", |r| r.get(0))?;
+        pages.checked_mul(size).ok_or_else(|| Error::Integrity("database size overflow".into()))
+    }
+
     pub(crate) fn snapshot_database(&self, destination: &Path) -> Result<()> {
         let path = destination.to_str().ok_or_else(|| Error::Invalid("backup path must be UTF-8".into()))?;
         self.conn.execute("VACUUM INTO ?1", [path])?;

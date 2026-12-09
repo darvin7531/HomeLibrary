@@ -1,12 +1,16 @@
 #![forbid(unsafe_code)]
 use clap::{Parser, Subcommand};
-use homelibrary_core::{Error, Library, Result, Runtime, RuntimeConfig};
+use homelibrary_core::{DiskPolicy, Error, Library, Result, Runtime, RuntimeConfig};
 use std::path::PathBuf;
 
 #[derive(Parser)]
 struct Args {
     #[arg(long)]
     root: PathBuf,
+    #[arg(long, default_value_t = 64 * 1024 * 1024)]
+    min_free_bytes: u64,
+    #[arg(long)]
+    max_payload_bytes: Option<u64>,
     #[command(subcommand)]
     command: Command,
 }
@@ -32,6 +36,7 @@ enum Command {
 }
 
 fn run(args: Args) -> Result<()> {
+    let policy = DiskPolicy { min_free_bytes: args.min_free_bytes, max_payload_bytes: args.max_payload_bytes };
     // Static snapshot commands must not initialize the destination first.
     match &args.command {
         Command::VerifyBackup { snapshot } => {
@@ -39,12 +44,12 @@ fn run(args: Args) -> Result<()> {
             return Ok(());
         }
         Command::RestoreBackup { snapshot } => {
-            println!("{:?}", Library::restore_backup(snapshot, &args.root)?);
+            println!("{:?}", Library::restore_backup_with_disk_policy(snapshot, &args.root, policy)?);
             return Ok(());
         }
         _ => {}
     }
-    let runtime = Runtime::start(args.root, RuntimeConfig::default())?;
+    let runtime = Runtime::start_with_disk_policy(args.root, RuntimeConfig::default(), policy)?;
     let library = runtime.handle();
     let result = (|| -> Result<()> {
     match args.command {

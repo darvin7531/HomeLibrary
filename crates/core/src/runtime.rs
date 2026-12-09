@@ -10,7 +10,7 @@ mod tests;
 mod backup_tests;
 
 pub use ticket::{JobState, Ticket};
-use crate::{Error, Library, Result};
+use crate::{DiskPolicy, Error, Library, Result};
 use queue::{Lane, Scheduler};
 use std::{path::Path, sync::{Arc, mpsc}, thread::{self, JoinHandle}};
 
@@ -44,10 +44,19 @@ impl Drop for WorkerExit {
 
 impl Runtime {
     pub fn start(root: impl AsRef<Path>, config: RuntimeConfig) -> Result<Self> {
-        Self::start_inner(root, config, |_| {})
+        Self::start_with_disk_policy(root, config, DiskPolicy::default())
     }
 
+    pub fn start_with_disk_policy(root: impl AsRef<Path>, config: RuntimeConfig, policy: DiskPolicy) -> Result<Self> {
+        Self::start_with_hook(root, config, policy, |_| {})
+    }
+
+    #[cfg(test)]
     fn start_inner(root: impl AsRef<Path>, config: RuntimeConfig, before: impl FnMut(io::IoPhase) + Send + 'static) -> Result<Self> {
+        Self::start_with_hook(root, config, DiskPolicy::default(), before)
+    }
+
+    fn start_with_hook(root: impl AsRef<Path>, config: RuntimeConfig, policy: DiskPolicy, before: impl FnMut(io::IoPhase) + Send + 'static) -> Result<Self> {
         if !(1..=1024).contains(&config.control_capacity) || !(1..=1024).contains(&config.bulk_capacity) {
             return Err(Error::Invalid("runtime queue capacities must be in 1..=1024".into()));
         }
@@ -57,7 +66,7 @@ impl Runtime {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let worker = thread::Builder::new().name("homelibrary-owner".into()).spawn(move || {
             let _exit = WorkerExit(Arc::clone(&worker_scheduler));
-            let mut library = match Library::open(root) {
+            let mut library = match Library::open_with_disk_policy(root, policy) {
                 Ok(library) => library,
                 Err(error) => { let _ = ready_tx.send(Err(error)); return; }
             };

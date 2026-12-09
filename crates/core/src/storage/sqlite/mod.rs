@@ -5,7 +5,7 @@ pub(crate) use imports::ImportIntent;
 mod migrations;
 mod progress;
 
-use crate::{Error, Identity, Result};
+use crate::{DiskPolicy, Error, Identity, Result};
 use rusqlite::Connection;
 use std::path::Path;
 use std::time::Duration;
@@ -15,7 +15,7 @@ pub(crate) struct Db {
 }
 
 impl Db {
-    pub(crate) fn open(path: &Path, initialized: bool) -> Result<Self> {
+    pub(crate) fn open(path: &Path, initialized: bool, policy: DiskPolicy) -> Result<Self> {
         // Conservative floor: refuse older versions, even if a backport is patched.
         if rusqlite::version_number() < 3_051_003 {
             return Err(Error::Schema("SQLite 3.51.3 or later required".into()));
@@ -36,7 +36,7 @@ impl Db {
             // No schema change is attempted until a complete verified snapshot exists.
             let root = path.parent().ok_or_else(|| Error::Invalid("database has no parent".into()))?;
             let old = Self { conn };
-            super::backup::before_migration(&old, root, version, migrations::CURRENT)?;
+            super::backup::before_migration(&old, root, version, migrations::CURRENT, policy)?;
             conn = old.conn;
         }
         migrations::apply(&mut conn)?;

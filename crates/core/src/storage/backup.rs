@@ -1,6 +1,6 @@
 //! E0 standalone backup format. Trusted local paths, one exclusive root owner.
 //! Hash manifest is integrity evidence, not authentication.
-use crate::{BackupReport, Error, Result, storage::sqlite::Db};
+use crate::{BackupReport, DiskPolicy, Error, Result, storage::{budget::add_size, sqlite::Db}};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs::{self, File, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}};
 
@@ -126,32 +126,66 @@ pub(crate) fn new_root(target: &Path, source: &Path) -> Result<PathBuf> {
     Ok(target)
 }
 
-fn copy_file(source: &Path, target: &Path) -> Result<()> {
+// Capture the expected lengths and reject growth/shrink during copying.
+struct CopyPlan {
+    files: Vec<(String, u64)>,
+    bytes: u64,
+}
+
+impl CopyPlan {
+    fn collect(source: &Path, include_db: bool) -> Result<Self> {
+        let mut plan = Self { files: Vec::new(), bytes: 0 };
+        for name in data_paths(source)? {
+            if !include_db && name == "library.db" { continue; }
+            let size = fs::symlink_metadata(source.join(&name))?.len();
+            plan.bytes = add_size(plan.bytes, size)?;
+            plan.files.push((name, size));
+        }
+        Ok(plan)
+    }
+
+    fn copy(&self, source: &Path, target: &Path, policy: DiskPolicy) -> Result<()> {
+        policy.check_space(target, self.bytes)?;
+        for name in ["objects", "staging"] {
+            fs::create_dir(target.join(name))?;
+        }
+        for (name, size) in &self.files {
+            copy_file(&source.join(name), &target.join(name), *size, target, policy)?;
+        }
+        for name in ["objects", "staging"] {
+            super::sync_dir(&target.join(name))?;
+        }
+        super::sync_dir(target)
+    }
+}
+
+fn copy_file(source: &Path, target: &Path, expected: u64, volume: &Path, policy: DiskPolicy) -> Result<()> {
     regular(source)?;
     let mut input = File::open(source)?;
+    if !input.metadata()?.is_file() || input.metadata()?.len() != expected {
+        return Err(Error::Integrity("backup source changed before copy".into()));
+    }
+    policy.check_space(volume, expected)?;
     let mut output = OpenOptions::new().write(true).create_new(true).open(target)?;
-    std::io::copy(&mut input, &mut output)?;
+    let mut buf = [0u8; 64 * 1024];
+    let mut remaining = expected;
+    while remaining > 0 {
+        let count = remaining.min(buf.len() as u64) as usize;
+        let n = input.read(&mut buf[..count])?;
+        if n == 0 { return Err(Error::Integrity("backup source shrank during copy".into())); }
+        policy.check_space(volume, n as u64)?;
+        output.write_all(&buf[..n])?;
+        remaining -= n as u64;
+    }
+    if input.read(&mut buf[..1])? != 0 {
+        return Err(Error::Integrity("backup source grew during copy".into()));
+    }
     output.sync_all()?;
     Ok(())
 }
 
-fn copy_data_dirs(source: &Path, target: &Path) -> Result<()> {
-    for name in ["objects", "staging"] {
-        fs::create_dir(target.join(name))?;
-    }
-    for path in data_paths(source)? {
-        if path != "library.db" {
-            copy_file(&source.join(&path), &target.join(&path))?;
-        }
-    }
-    for name in ["objects", "staging"] {
-        super::sync_dir(&target.join(name))?;
-    }
-    super::sync_dir(target)
-}
-
-pub(crate) fn create(db: &Db, source: &Path, target: &Path) -> Result<BackupReport> {
-    prepare(db, source, target)?.finish()
+pub(crate) fn create(db: &Db, source: &Path, target: &Path, policy: DiskPolicy) -> Result<BackupReport> {
+    prepare(db, source, target, policy)?.finish()
 }
 
 /// Captured standalone database plus the exclusive bulk-operation barrier.
@@ -160,23 +194,24 @@ pub(crate) fn create(db: &Db, source: &Path, target: &Path) -> Result<BackupRepo
 pub(crate) struct PreparedBackup {
     source: PathBuf,
     target: PathBuf,
+    policy: DiskPolicy,
 }
 
-pub(crate) fn prepare(db: &Db, source: &Path, target: &Path) -> Result<PreparedBackup> {
+pub(crate) fn prepare(db: &Db, source: &Path, target: &Path, policy: DiskPolicy) -> Result<PreparedBackup> {
     let target = new_root(target, source)?;
-    capture(db, &target)?;
-    Ok(PreparedBackup { source: source.to_path_buf(), target })
+    capture(db, source, &target, policy)?;
+    Ok(PreparedBackup { source: source.to_path_buf(), target, policy })
 }
 
 impl PreparedBackup {
     pub(crate) fn finish(self) -> Result<BackupReport> {
-        finish_at(&self.source, &self.target)
+        finish_at(&self.source, &self.target, self.policy)
     }
 }
 
 // The only allowed nested destination is an application-owned migration
 // snapshot directory. It is not part of the CAS/staging inventory.
-pub(crate) fn before_migration(db: &Db, source: &Path, from: i64, to: i64) -> Result<()> {
+pub(crate) fn before_migration(db: &Db, source: &Path, from: i64, to: i64, policy: DiskPolicy) -> Result<()> {
     let source = source.canonicalize()?;
     let parent = source.join(".migration-backups");
     match fs::create_dir(&parent) {
@@ -188,37 +223,47 @@ pub(crate) fn before_migration(db: &Db, source: &Path, from: i64, to: i64) -> Re
     let target = parent.join(format!("v{from}-to-v{to}-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&target)?;
     super::sync_dir(&parent)?;
-    create_at(db, &source, &target)?;
+    create_at(db, &source, &target, policy)?;
     // Re-read the completed on-disk manifest before allowing migration.
     verify(&target)?;
     Ok(())
 }
 
-fn create_at(db: &Db, source: &Path, target: &Path) -> Result<BackupReport> {
-    capture(db, target)?;
-    finish_at(source, target)
+fn create_at(db: &Db, source: &Path, target: &Path, policy: DiskPolicy) -> Result<BackupReport> {
+    capture(db, source, target, policy)?;
+    finish_at(source, target, policy)
 }
 
-fn capture(db: &Db, target: &Path) -> Result<()> {
+fn capture(db: &Db, source: &Path, target: &Path, policy: DiskPolicy) -> Result<()> {
     // Permanent directory type marker: failed backups cannot be opened as
     // normal libraries, even if they already contain a valid database.
     let mut marker = OpenOptions::new().write(true).create_new(true).open(target.join(BACKUP_MARKER))?;
     marker.write_all(HEADER.as_bytes())?;
     marker.sync_all()?;
     super::sync_dir(target)?;
+    // page_count includes freelist; a conservative estimate, not a bound
+    // on all SQLite temporary storage.
+    let estimate = add_size(db.snapshot_size_estimate()?, CopyPlan::collect(source, false)?.bytes)?;
+    policy.check_limit(estimate)?;
+    policy.check_space(target, estimate)?;
     db.snapshot_database(&target.join("library.db"))?;
     super::sync_dir(target)
 }
 
-fn finish_at(source: &Path, target: &Path) -> Result<BackupReport> {
+fn finish_at(source: &Path, target: &Path, policy: DiskPolicy) -> Result<BackupReport> {
     // The calling owner/runtime excludes CAS/staging mutations throughout.
     // Live checkpoint writes cannot alter the captured standalone database.
-    copy_data_dirs(source, target)?;
+    let plan = CopyPlan::collect(source, false)?;
+    let total = add_size(fs::metadata(target.join("library.db"))?.len(), plan.bytes)?;
+    policy.check_limit(total)?;
+    plan.copy(source, target, policy)?;
     let entries = inventory(target)?;
     let report = validate_contents(target, &entries)?;
     // Manifest published last, atomically and without overwrite.
     let mut marker = tempfile::NamedTempFile::new_in(target)?;
-    marker.write_all(manifest(&entries).as_bytes())?;
+    let text = manifest(&entries);
+    policy.check_space(target, text.len() as u64)?;
+    marker.write_all(text.as_bytes())?;
     marker.as_file().sync_all()?;
     marker.persist_noclobber(target.join(MANIFEST)).map_err(|e| e.error)?;
     super::sync_dir(target)?;
@@ -241,15 +286,16 @@ pub(crate) fn verify(source: &Path) -> Result<BackupReport> {
     validate_contents(source, &entries)
 }
 
-pub(crate) fn restore(source: &Path, target: &Path) -> Result<BackupReport> {
+pub(crate) fn restore(source: &Path, target: &Path, policy: DiskPolicy) -> Result<BackupReport> {
     let report = verify(source)?;
+    let plan = CopyPlan::collect(source, true)?;
+    policy.check_limit(plan.bytes)?;
     let target = new_root(target, source)?;
     // Marker must be durable before any library files are written.
     let marker = target.join(".restore-incomplete");
     File::create(&marker)?.sync_all()?;
     super::sync_dir(&target)?;
-    copy_file(&source.join("library.db"), &target.join("library.db"))?;
-    copy_data_dirs(source, &target)?;
+    plan.copy(source, &target, policy)?;
     let entries = inventory(&target)?;
     let expected = manifest(&entries);
     let mut actual = Vec::new();
@@ -258,6 +304,7 @@ pub(crate) fn restore(source: &Path, target: &Path) -> Result<BackupReport> {
         return Err(Error::Integrity("restored bytes do not match snapshot".into()));
     }
     Db::inspect_snapshot(&target.join("library.db"))?;
+    policy.check_space(&target, 0)?;
     Db::reset_snapshot_identity(&target.join("library.db"))?;
     File::create(target.join(".initialized"))?.sync_all()?;
     super::sync_dir(&target)?;

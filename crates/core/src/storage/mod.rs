@@ -1,4 +1,5 @@
 pub(crate) mod backup;
+pub(crate) mod budget;
 pub(crate) mod cas;
 pub(crate) mod sqlite;
 

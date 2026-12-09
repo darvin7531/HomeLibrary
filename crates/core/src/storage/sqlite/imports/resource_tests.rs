@@ -18,7 +18,7 @@ fn intent(hash: char, title: String) -> ImportIntent {
 fn sqlite_full_does_not_commit_partial_import() {
     // Storage transaction fixture, not a physical disk or CAS test.
     let dir = tempdir().unwrap();
-    let mut db = Db::open(&dir.path().join("library.db"), false).unwrap();
+    let mut db = Db::open(&dir.path().join("library.db"), false, crate::DiskPolicy::default()).unwrap();
     let first = intent('a', "Existing".into());
     db.begin_import(&first).unwrap();
     let book = db.finish_import(&first).unwrap();

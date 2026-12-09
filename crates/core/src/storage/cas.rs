@@ -1,4 +1,4 @@
-use crate::{Error, Result};
+use crate::{DiskPolicy, Error, Result};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -39,16 +39,17 @@ pub(crate) struct Staged {
 pub(crate) struct Cas {
     objects: PathBuf,
     staging: PathBuf,
+    policy: DiskPolicy,
 }
 
 impl Cas {
-    pub(crate) fn open(root: &Path) -> Result<Self> {
+    pub(crate) fn open(root: &Path, policy: DiskPolicy) -> Result<Self> {
         let objects = root.join("objects");
         let staging = root.join("staging");
         fs::create_dir_all(&objects)?;
         fs::create_dir_all(&staging)?;
         super::sync_dir(root)?;
-        Ok(Self { objects, staging })
+        Ok(Self { objects, staging, policy })
     }
 
     fn path(&self, hash: &str) -> Result<PathBuf> {
@@ -63,6 +64,13 @@ impl Cas {
             return Err(Error::Invalid("source must be a regular file".into()));
         }
         let mut source = File::open(source)?;
+        let initial = source.metadata()?;
+        if !initial.is_file() || initial.len() == 0 || initial.len() > MAX_TEXT {
+            return Err(Error::Invalid("E0 requires a nonempty regular TXT up to 16 MiB".into()));
+        }
+        let expected = initial.len();
+        self.policy.check_limit(expected)?;
+        self.policy.check_space(&self.staging, expected)?;
         let mut file = NamedTempFile::new_in(&self.staging)?;
         let mut hasher = Sha256::new();
         let mut total = 0u64;
@@ -73,14 +81,15 @@ impl Cas {
                 break;
             }
             total += count as u64;
-            if total > MAX_TEXT {
-                return Err(Error::Invalid("E0 TXT exceeds 16 MiB".into()));
+            if total > expected {
+                return Err(Error::Invalid("source grew during import; retry".into()));
             }
+            self.policy.check_space(&self.staging, count as u64)?;
             hasher.update(&buf[..count]);
             file.write_all(&buf[..count])?;
         }
-        if total == 0 {
-            return Err(Error::Invalid("empty TXT".into()));
+        if total != expected || FileStamp::from_metadata(&source.metadata()?) != FileStamp::from_metadata(&initial) {
+            return Err(Error::Invalid("source changed during import; retry".into()));
         }
         file.as_file().sync_all()?;
         // Bounded E0 fixture validation; a streaming text parser is deferred.

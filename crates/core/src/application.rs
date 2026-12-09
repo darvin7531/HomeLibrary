@@ -1,6 +1,6 @@
 //! Synchronous E0 facade: one owner per data root. No network or UI.
 use crate::storage::{RootLock, cas::Cas, sqlite::Db};
-use crate::{Book, Error, Identity, Result};
+use crate::{Book, DiskPolicy, Error, Identity, Result};
 use std::path::Path;
 pub(crate) mod imports;
 pub(crate) mod backup;
@@ -10,6 +10,7 @@ pub(crate) mod reading;
 pub struct Library {
     root: std::path::PathBuf,
     db: Db,
+    disk_policy: DiskPolicy,
     cas: Cas,
     checkpoint_cache: checkpoint::CheckpointCache,
     // Drop the database before releasing the process lock.
@@ -18,6 +19,10 @@ pub struct Library {
 
 impl Library {
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
+        Self::open_with_disk_policy(root, DiskPolicy::default())
+    }
+
+    pub fn open_with_disk_policy(root: impl AsRef<Path>, disk_policy: DiskPolicy) -> Result<Self> {
         let root = root.as_ref();
         // Check before acquiring the lock: even a rejected open must not
         // create .owner.lock inside an immutable snapshot.
@@ -42,15 +47,15 @@ impl Library {
                 return Err(Error::Integrity("database missing in an existing data root; restore required".into()));
             }
         }
-        let cas = Cas::open(root)?;
-        let db = Db::open(&db_path, initialized)?;
+        let cas = Cas::open(root, disk_policy)?;
+        let db = Db::open(&db_path, initialized, disk_policy)?;
         if !initialized {
             let marker = std::fs::OpenOptions::new()
                 .write(true).create_new(true).open(root.join(".initialized"))?;
             marker.sync_all()?;
             crate::storage::sync_dir(root)?;
         }
-        let mut library = Self { root: canonical_root, db, cas, checkpoint_cache: checkpoint::CheckpointCache::default(), _lock: lock };
+        let mut library = Self { root: canonical_root, db, disk_policy, cas, checkpoint_cache: checkpoint::CheckpointCache::default(), _lock: lock };
         library.recover_imports()?;
         Ok(library)
     }
