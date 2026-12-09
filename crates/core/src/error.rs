@@ -6,6 +6,12 @@ pub enum Error {
     Sqlite(#[from] rusqlite::Error),
     #[error("data root is already in use")]
     Busy,
+    #[error("runtime {0} queue is full; command was not accepted")]
+    QueueFull(&'static str),
+    #[error("runtime is closed; command was not accepted")]
+    RuntimeClosed,
+    #[error("runtime worker stopped; operation outcome may be unknown")]
+    WorkerStopped,
     #[error("invalid input: {0}")]
     Invalid(String),
     #[error("edition not found: {0}")]

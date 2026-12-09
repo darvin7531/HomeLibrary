@@ -1,0 +1,38 @@
+use super::{RuntimeHandle, Ticket, queue::Lane};
+use crate::{BackupReport, Book, Checkpoint, Identity, ImportStatus, Result, Verification};
+use std::path::Path;
+
+impl RuntimeHandle {
+    pub fn identity(&self) -> Result<Ticket<Identity>> {
+        self.submit(Lane::Control, |lib| lib.identity())
+    }
+    pub fn list(&self) -> Result<Ticket<Vec<Book>>> {
+        self.submit(Lane::Control, |lib| lib.list())
+    }
+    pub fn resume(&self, id: impl Into<String>) -> Result<Ticket<Checkpoint>> {
+        let id = id.into();
+        self.submit(Lane::Control, move |lib| lib.resume(&id))
+    }
+    pub fn save_checkpoint(&self, id: impl Into<String>, offset: i64, expected_revision: i64) -> Result<Ticket<Checkpoint>> {
+        let id = id.into();
+        self.submit(Lane::Control, move |lib| lib.save_checkpoint(&id, offset, expected_revision))
+    }
+    pub fn import_status(&self) -> Result<Ticket<Vec<ImportStatus>>> {
+        self.submit(Lane::Control, |lib| lib.import_status())
+    }
+    pub fn import_txt(&self, path: impl AsRef<Path>) -> Result<Ticket<Book>> {
+        let path = std::path::absolute(path.as_ref())?;
+        self.submit(Lane::Bulk, move |lib| lib.import_txt(path))
+    }
+    pub fn read_text(&self, id: impl Into<String>) -> Result<Ticket<String>> {
+        let id = id.into();
+        self.submit(Lane::Bulk, move |lib| lib.read_text(&id))
+    }
+    pub fn backup(&self, destination: impl AsRef<Path>) -> Result<Ticket<BackupReport>> {
+        let path = std::path::absolute(destination.as_ref())?;
+        self.submit(Lane::Bulk, move |lib| lib.backup(path))
+    }
+    pub fn verify(&self) -> Result<Ticket<Vec<Verification>>> {
+        self.submit(Lane::Bulk, |lib| lib.verify())
+    }
+}

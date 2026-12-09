@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 use clap::{Parser, Subcommand};
-use homelibrary_core::{Error, Library, Result};
+use homelibrary_core::{Error, Library, Result, Runtime, RuntimeConfig};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -44,31 +44,33 @@ fn run(args: Args) -> Result<()> {
         }
         _ => {}
     }
-    let mut library = Library::open(args.root)?;
+    let runtime = Runtime::start(args.root, RuntimeConfig::default())?;
+    let library = runtime.handle();
+    let result = (|| -> Result<()> {
     match args.command {
-        Command::Init => println!("{:?}", library.identity()?),
-        Command::Import { path } => println!("{:?}", library.import_txt(path)?),
+        Command::Init => println!("{:?}", library.identity()?.wait()?),
+        Command::Import { path } => println!("{:?}", library.import_txt(path)?.wait()?),
         Command::List => {
-            for book in library.list()? {
+            for book in library.list()?.wait()? {
                 println!("{}\t{}\t{} bytes", book.edition_id, book.title, book.bytes);
             }
         }
-        Command::Read { edition_id } => print!("{}", library.read_text(&edition_id)?),
+        Command::Read { edition_id } => print!("{}", library.read_text(&edition_id)?.wait()?),
         Command::Checkpoint { edition_id, offset, expected_revision } => {
             let expected = match expected_revision {
                 Some(r) => r,
-                None => library.resume(&edition_id)?.revision,
+                None => library.resume(&edition_id)?.wait()?.revision,
             };
-            println!("{:?}", library.save_checkpoint(&edition_id, offset, expected)?);
+            println!("{:?}", library.save_checkpoint(&edition_id, offset, expected)?.wait()?);
         }
-        Command::Resume { edition_id } => println!("{:?}", library.resume(&edition_id)?),
+        Command::Resume { edition_id } => println!("{:?}", library.resume(&edition_id)?.wait()?),
         Command::Imports => {
-            for job in library.import_status()? { println!("{:?}", job); }
+            for job in library.import_status()?.wait()? { println!("{:?}", job); }
         }
-        Command::Backup { destination } => println!("{:?}", library.backup(destination)?),
+        Command::Backup { destination } => println!("{:?}", library.backup(destination)?.wait()?),
         Command::VerifyBackup { .. } | Command::RestoreBackup { .. } => unreachable!(),
         Command::Verify => {
-            let reports = library.verify()?;
+            let reports = library.verify()?.wait()?;
             for report in &reports {
                 println!("{}\t{}", report.edition_id, report.detail);
             }
@@ -78,6 +80,9 @@ fn run(args: Args) -> Result<()> {
         }
     }
     Ok(())
+    })();
+    let stopped = runtime.shutdown();
+    result.and(stopped)
 }
 
 fn main() -> std::process::ExitCode {

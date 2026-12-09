@@ -37,3 +37,7 @@ cargo run -p homelibrary-cli -- --root ./restored restore-backup ./snapshot
 ### Automatic upgrade protection
 
 Before upgrading an existing supported schema, HomeLibrary creates and verifies a complete old-schema snapshot under `.migration-backups/vOLD-to-vNEW-UUID/` inside the data root. A fresh database does not need a backup. If a verified snapshot cannot be created (including missing/corrupt catalog files), the migration is refused and the previous schema remains. Old snapshots are never automatically removed. Restore an old snapshot into a new directory using the same restore command; opening the restored library upgrades it safely. This same-disk snapshot protects against migration errors, not disk loss.
+
+### Runtime
+
+The CLI now uses the same dedicated owner runtime intended for later shells. Rust callers can start `Runtime`, clone a typed handle, submit commands and poll/wait for tickets. Default pending capacities: 32 control / 8 bulk, plus one executing command. QueueFull means no admission; a ticket means only in-memory admission, not durable completion. Explicit shutdown drains admitted commands and releases the root. Dropping tickets does not cancel jobs. Control commands overtake queued bulk work, with a burst limit of eight, but cannot interrupt a running operation. Await prerequisite results before submitting dependent commands across lanes. No durable general job queue or background file pool yet.
