@@ -28,6 +28,37 @@ impl RootLock {
     }
 }
 
+impl Drop for RootLock {
+    fn drop(&mut self) {
+        // flock is associated with the open file description, not this
+        // descriptor alone. A concurrent fork or duplicated descriptor
+        // can transiently outlive the owner. Explicitly unlock at normal
+        // teardown (Library drops SQLite before this field).
+        // Drop cannot report I/O errors; closing the file remains fallback.
+        let _ = fs2::FileExt::unlock(&self._file);
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    #[test]
+    fn owner_drop_releases_lock_even_with_inherited_description() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = RootLock::acquire(dir.path()).unwrap();
+        // A cloned descriptor shares the open file description, as a
+        // transient descriptor inherited across fork would.
+        let inherited = owner._file.try_clone().unwrap();
+        assert!(matches!(RootLock::acquire(dir.path()), Err(Error::Busy)));
+        drop(owner);
+        let successor = RootLock::acquire(dir.path()).unwrap();
+        drop(inherited);
+        assert!(matches!(RootLock::acquire(dir.path()), Err(Error::Busy)));
+        drop(successor);
+        assert!(RootLock::acquire(dir.path()).is_ok());
+    }
+}
+
 pub(crate) fn sync_dir(path: &Path) -> Result<()> {
     File::open(path)?.sync_all()?;
     Ok(())
