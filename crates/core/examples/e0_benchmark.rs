@@ -2,8 +2,6 @@
 use homelibrary_core::{JobState, Library, Runtime, RuntimeConfig};
 use std::{fs, path::Path, time::{Duration, Instant}};
 
-const BOOKS: usize = 1000;
-const SMALL: usize = 64 * 1024;
 const LARGE: usize = 16 * 1024 * 1024;
 const SAMPLES: usize = 100;
 
@@ -36,15 +34,29 @@ fn fixture(path:&Path,index:usize,len:usize) {
 }
 
 fn main() {
-    println!("E0_ENV os={} arch={} sqlite={} cpus={:?} books={BOOKS} small_bytes={SMALL} large_bytes={LARGE} samples={SAMPLES}",
+    // Fixed profiles avoid arbitrary unbounded input. Heavy requires ~7 GiB
+    // of temporary storage, plus filesystem and SQLite overhead.
+    let mut args=std::env::args().skip(1);
+    let (profile,books,small)=match args.next().as_deref() {
+        None|Some("baseline") => ("baseline",1000usize,64*1024usize),
+        Some("heavy") => ("heavy",10_000usize,212*1024usize),
+        _ => panic!("expected baseline or heavy"),
+    };
+    assert!(args.next().is_none(),"unexpected arguments");
+    println!("E0_ENV profile={profile} os={} arch={} sqlite={} cpus={:?} books={books} small_bytes={small} large_bytes={LARGE} samples={SAMPLES}",
         std::env::consts::OS,std::env::consts::ARCH,rusqlite::version(),std::thread::available_parallelism().map(|n|n.get()));
     let dir=tempfile::tempdir().unwrap();
     let root=dir.path().join("live");
-    let source=dir.path().join("source.txt");
+    let sources=dir.path().join("sources");
+    fs::create_dir(&sources).unwrap();
     let snap=dir.path().join("snapshot");
     let restored=dir.path().join("restored");
-    let payload=(BOOKS-1)*SMALL+LARGE;
-    println!("E0_ENV logical_book_bytes={payload} initial_free_bytes={}",fs2::available_space(dir.path()).unwrap());
+    let payload=(books-1)*small+LARGE;
+    let available=fs2::available_space(dir.path()).unwrap();
+    println!("E0_ENV logical_book_bytes={payload} initial_free_bytes={available}");
+    let required=3*payload as u64+512*1024*1024;
+    assert!(available>=required,"insufficient temporary disk space for workload: require {required} bytes");
+
     rss("initial");
 
     let start=Instant::now();
@@ -52,35 +64,63 @@ fn main() {
     elapsed("fresh_start",start);
     let h=rt.handle();
     let start=Instant::now();
-    let mut imports=Vec::with_capacity(BOOKS);
+    let mut imports=Vec::with_capacity(books);
     let mut large=None;
-    for i in 0..BOOKS {
-        fixture(&source,i,if i==BOOKS-1 {LARGE} else {SMALL});
+    for i in 0..books {
+        // Vary titles, with deliberate duplicate-title groups.
+        let source=sources.join(format!("book-{:08}.txt",i/4));
+        fixture(&source,i,if i==books-1 {LARGE} else {small});
         let t=Instant::now();
         let book=h.import_txt(&source).unwrap().wait().unwrap();
         imports.push(t.elapsed());
-        if i==BOOKS-1 { large=Some(book); }
+        if i==books-1 { large=Some((book,source)); }
+        else { fs::remove_file(source).unwrap(); }
     }
     elapsed("fixture_and_import_total",start);
     distribution("import",imports);
-    let large=large.unwrap();
+    let (large,source)=large.unwrap();
     let t=Instant::now();
     let duplicate=h.import_txt(&source).unwrap().wait().unwrap();
     elapsed("duplicate_large_import",t);
     assert_eq!(large,duplicate);
     let list=h.list().unwrap().wait().unwrap();
-    assert_eq!(list.len(),BOOKS);
+    assert_eq!(list.len(),books);
     assert_eq!(list.iter().map(|b|b.bytes as usize).sum::<usize>(),payload);
+    // Validate the entire live traversal against the existing full list.
+    let t=Instant::now();
+    let mut cursor=None;
+    let mut page_cursors=Vec::new();
+    let mut seen=0;
+    loop {
+        page_cursors.push(cursor.clone());
+        let page=h.list_page(cursor,64).unwrap().wait().unwrap();
+        assert_eq!(page.books,list[seen..seen+page.books.len()]);
+        seen+=page.books.len();
+        cursor=page.next_after;
+        if cursor.is_none() { break; }
+    }
+    assert_eq!(seen,books);
+    elapsed("page_walk_64",t);
     drop(list);
     rss("after_import");
 
     let mut lists=Vec::new();
     for _ in 0..SAMPLES {
         let t=Instant::now();
-        assert_eq!(h.list().unwrap().wait().unwrap().len(),BOOKS);
+        assert_eq!(h.list().unwrap().wait().unwrap().len(),books);
         lists.push(t.elapsed());
     }
-    distribution("list_1000",lists);
+    distribution("list_all",lists);
+    for (name,idx) in [("page_first_64",0),("page_middle_64",page_cursors.len()/2),("page_last_64",page_cursors.len()-1)] {
+        let mut samples=Vec::new();
+        for _ in 0..SAMPLES {
+            let t=Instant::now();
+            let page=h.list_page(page_cursors[idx].clone(),64).unwrap().wait().unwrap();
+            assert!(!page.books.is_empty() && page.books.len()<=64);
+            samples.push(t.elapsed());
+        }
+        distribution(name,samples);
+    }
     let t=Instant::now();
     let mut cp=h.save_checkpoint(&large.edition_id,1,0).unwrap().wait().unwrap();
     elapsed("cold_checkpoint_16mib",t);
@@ -95,8 +135,8 @@ fn main() {
 
     let t=Instant::now();
     let verify=h.verify().unwrap().wait().unwrap();
-    elapsed("verify_1000",t);
-    assert_eq!(verify.len(),BOOKS);
+    elapsed("verify_all",t);
+    assert_eq!(verify.len(),books);
     assert!(verify.iter().all(|v|v.valid));
     drop(verify);
 
@@ -122,14 +162,14 @@ fn main() {
     distribution("checkpoint_during_backup_submission_window",concurrent);
     println!("E0_ENV backup_running_at_both_checkpoint_boundaries={}",running.len());
     if !running.is_empty() { distribution("checkpoint_while_backup_ticket_running",running); }
-    assert_eq!(report.books,BOOKS);
+    assert_eq!(report.books,books);
     println!("E0_ENV snapshot_logical_bytes={}",report.bytes);
     rss("after_backup");
     rt.shutdown().unwrap();
 
     let t=Instant::now();
     let rt=Runtime::start(&root,RuntimeConfig::default()).unwrap();
-    elapsed("reopen_1000",t);
+    elapsed("reopen",t);
     assert_eq!(rt.handle().resume(&large.edition_id).unwrap().wait().unwrap(),cp);
     rt.shutdown().unwrap();
     let t=Instant::now();
@@ -141,7 +181,7 @@ fn main() {
     let t=Instant::now();
     let lib=Library::open(&restored).unwrap();
     elapsed("open_restored",t);
-    assert_eq!(lib.list().unwrap().len(),BOOKS);
+    assert_eq!(lib.list().unwrap().len(),books);
     let restored_cp=lib.resume(&large.edition_id).unwrap();
     assert!(history.contains(&restored_cp));
     assert!(lib.verify().unwrap().iter().all(|v|v.valid));

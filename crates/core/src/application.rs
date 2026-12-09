@@ -1,6 +1,6 @@
 //! Synchronous E0 facade: one owner per data root. No network or UI.
 use crate::storage::{RootLock, cas::Cas, sqlite::Db};
-use crate::{Book, DiskPolicy, Error, Identity, RecoveryReport, Result};
+use crate::{Book, BookCursor, BookPage, DiskPolicy, MAX_BOOK_PAGE, Error, Identity, RecoveryReport, Result};
 use std::path::Path;
 pub(crate) mod imports;
 pub(crate) mod backup;
@@ -68,6 +68,15 @@ impl Library {
 
     pub fn list(&self) -> Result<Vec<Book>> {
         self.db.list()
+    }
+
+    /// Same binary title/edition ordering as list(), bounded result size.
+    /// This is live traversal, not a transaction spanning multiple requests.
+    pub fn list_page(&self, after: Option<&BookCursor>, limit: usize) -> Result<BookPage> {
+        if !(1..=MAX_BOOK_PAGE).contains(&limit) {
+            return Err(Error::Invalid("catalog page limit must be 1..=128".into()));
+        }
+        self.db.list_page(after, limit)
     }
 
 

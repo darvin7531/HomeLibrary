@@ -2,6 +2,12 @@ name: E0 CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      heavy:
+        description: Run 10000-book heavy E0 workload
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -27,3 +33,19 @@ jobs:
         with:
           name: cargo-lock
           path: Cargo.lock
+  heavy-workload:
+    if: github.ref == 'refs/heads/e0/catalog-scale' || (github.event_name == 'workflow_dispatch' && inputs.heavy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - name: E0 release workload (10000 TXT books, >2 GiB)
+        run: |
+          set -o pipefail
+          cargo +stable run --locked --release -p homelibrary-core --example e0_benchmark -- heavy | tee e0-heavy.txt
+      - name: Save heavy workload results
+        uses: actions/upload-artifact@v4
+        with:
+          name: e0-heavy
+          path: e0-heavy.txt

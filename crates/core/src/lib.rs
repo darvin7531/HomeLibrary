@@ -7,7 +7,7 @@ mod storage;
 mod runtime;
 
 pub use application::Library;
-pub use domain::{BackupReport, Book, Checkpoint, DurableJob, DurableJobPage, DurableJobState, Identity, ImportStatus, RecoveryPage, RecoveryReport, STARTUP_RECOVERY_LIMIT, Verification};
+pub use domain::{BackupReport, Book, BookCursor, BookPage, MAX_BOOK_PAGE, Checkpoint, DurableJob, DurableJobPage, DurableJobState, Identity, ImportStatus, RecoveryPage, RecoveryReport, STARTUP_RECOVERY_LIMIT, Verification};
 pub use error::{Error, Result};
 pub use storage::budget::DiskPolicy;
 

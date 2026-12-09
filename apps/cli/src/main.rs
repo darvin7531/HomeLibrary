@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 use clap::{Parser, Subcommand};
-use homelibrary_core::{DiskPolicy, Error, Library, Result, Runtime, RuntimeConfig};
+use homelibrary_core::{BookCursor, DiskPolicy, Error, Library, Result, Runtime, RuntimeConfig};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -20,6 +20,7 @@ enum Command {
     Init,
     Import { path: PathBuf },
     List,
+    ListPage { #[arg(long,default_value_t=64)] limit: usize, #[arg(long,requires="after_id")] after_title: Option<String>, #[arg(long,requires="after_title")] after_id: Option<String> },
     Read { edition_id: String },
     Checkpoint {
         edition_id: String,
@@ -67,6 +68,18 @@ fn run(args: Args) -> Result<()> {
             for book in library.list()?.wait()? {
                 println!("{}\t{}\t{} bytes", book.edition_id, book.title, book.bytes);
             }
+        }
+        Command::ListPage { limit,after_title,after_id } => {
+            let after=match (after_title,after_id) {
+                (Some(title),Some(edition_id)) => Some(BookCursor { title,edition_id }),
+                (None,None) => None,
+                _ => return Err(Error::Invalid("both cursor fields required".into())),
+            };
+            let page=library.list_page(after,limit)?.wait()?;
+            for book in page.books {
+                println!("{}\t{}\t{} bytes",book.edition_id,book.title,book.bytes);
+            }
+            println!("next_after={:?}",page.next_after);
         }
         Command::Read { edition_id } => print!("{}", library.read_text(&edition_id)?.wait()?),
         Command::Checkpoint { edition_id, offset, expected_revision } => {

@@ -1,5 +1,5 @@
 use super::{RuntimeHandle, Ticket, queue::{Lane, Work}};
-use crate::{BackupReport, Book, Checkpoint, DurableJob, DurableJobPage, Identity, ImportStatus, RecoveryPage, RecoveryReport, Result, Verification};
+use crate::{BackupReport, Book, BookCursor, BookPage, Checkpoint, DurableJob, DurableJobPage, Identity, ImportStatus, RecoveryPage, RecoveryReport, Result, Verification};
 use std::path::Path;
 
 impl RuntimeHandle {
@@ -8,6 +8,9 @@ impl RuntimeHandle {
     }
     pub fn list(&self) -> Result<Ticket<Vec<Book>>> {
         self.submit(Lane::Control, |lib| lib.list())
+    }
+    pub fn list_page(&self, after: Option<BookCursor>, limit: usize) -> Result<Ticket<BookPage>> {
+        self.submit(Lane::Control,move |lib| lib.list_page(after.as_ref(),limit))
     }
     pub fn resume(&self, id: impl Into<String>) -> Result<Ticket<Checkpoint>> {
         let id = id.into();

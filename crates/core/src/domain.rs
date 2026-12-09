@@ -87,3 +87,19 @@ pub struct DurableJobPage {
     pub jobs: Vec<DurableJob>,
     pub next_after: Option<String>,
 }
+
+/// Local, title-ordered keyset cursor. Pass the previous page's cursor
+/// unchanged; concurrent catalog changes do not constitute a snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BookCursor {
+    pub title: String,
+    pub edition_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BookPage {
+    pub books: Vec<Book>,
+    pub next_after: Option<BookCursor>,
+}
+
+pub const MAX_BOOK_PAGE: usize = 128;
