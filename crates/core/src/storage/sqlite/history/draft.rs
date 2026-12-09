@@ -20,6 +20,11 @@ pub(super) fn validate_run(state:&Replay,draft:&ProgressDraft,book:&Book,profile
     let Some(op)=state.accepted.get(&draft.run_start) else{
         return Err(Error::Invalid("draft requires an accepted run".into()));
     };
+    validate_run_fact(op,draft,book,profile)
+}
+
+fn validate_run_fact(op:&Operation,draft:&ProgressDraft,book:&Book,profile:Option<Uuid>)->Result<()>{
+    if op.scope!=draft.scope||op.id!=draft.run_start{return Err(Error::Integrity("cached run identity mismatch".into()));}
     let Event::RunStarted{profile:p,space,..}=&op.event else{
         return Err(Error::Invalid("draft run reference is not a creation fact".into()));
     };
@@ -77,13 +82,25 @@ impl Db {
             let count:i64=tx.query_row("SELECT count(*) FROM history_draft",[],|r|r.get(0))?;
             if count>=MAX_HISTORY_DRAFTS as i64{return Err(Error::Invalid("history draft capacity reached".into()));}
         }
-        let state=replay(scope,load_ops(&tx,scope)?)
-            .map_err(|e|Error::Integrity(format!("history replay: {e}")))?;
         let revision=write.expected_revision.checked_add(1)
             .ok_or_else(||Error::Integrity("checkpoint revision exhausted".into()))?;
         let draft=ProgressDraft{scope,edition:write.edition,run_start:write.run_start,session:write.session,
             checkpoint:Checkpoint{byte_offset:write.byte_offset,revision}};
-        validate_run(&state,&draft,book,Some(profile))?;
+        // Own journal mutation paths clear the cache before writes. SQLite
+        // data_version detects commits from other connections, even when
+        // row counts are unchanged. Read it under the immediate transaction.
+        let version:i64=tx.pragma_query_value(None,"data_version",|r|r.get(0))?;
+        let hit=self.draft_run_cache.as_ref().filter(|c|c.scope==scope&&c.fact.id==draft.run_start&&c.data_version==version);
+        if let Some(c)=hit {
+            validate_run_fact(&c.fact,&draft,book,Some(profile))?;
+        }else{
+            self.draft_run_cache=None;
+            let state=replay(scope,load_ops(&tx,scope)?)
+                .map_err(|e|Error::Integrity(format!("history replay: {e}")))?;
+            validate_run(&state,&draft,book,Some(profile))?;
+            let fact=state.accepted.get(&draft.run_start).expect("validated run").clone();
+            self.draft_run_cache=Some(super::DraftRunCache{scope,data_version:version,fact});
+        }
         let saved=write_checkpoint(&tx,&book.edition_id,write.byte_offset,write.expected_revision)?;
         debug_assert_eq!(saved,draft.checkpoint);
         tx.execute("INSERT INTO history_draft(library,epoch,edition_id,run_origin,run_seq,session,byte_offset,revision)

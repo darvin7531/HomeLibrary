@@ -47,7 +47,7 @@ impl Db {
                 return Err(Error::Integrity("snapshot foreign key violation".into()));
             }
         }
-        let db = Self { conn };
+        let db = Self { conn, draft_run_cache: None };
         db.identity()?;
         if version>=6 {db.verify_history()?;}
         if version>=7 {db.verify_local_requests()?;}
