@@ -34,7 +34,9 @@ impl RuntimeHandle {
     }
     pub fn backup(&self, destination: impl AsRef<Path>) -> Result<Ticket<BackupReport>> {
         let path = std::path::absolute(destination.as_ref())?;
-        self.submit(Lane::Bulk, move |lib| lib.backup(path))
+        let (ticket, reply) = super::ticket::pair();
+        self.scheduler.push_work(Lane::Bulk, Work::Backup(path, reply))?;
+        Ok(ticket)
     }
     pub fn verify(&self) -> Result<Ticket<Vec<Verification>>> {
         let (ticket, reply) = super::ticket::pair();

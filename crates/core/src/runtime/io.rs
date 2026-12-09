@@ -1,7 +1,8 @@
-//! One bounded file executor. No SQL access. Completion is delivered
+//! One bounded file executor. No live SQLite access; snapshot validation may
+//! open only its own standalone copy. Completion is delivered
 //! through the owner's reserved slot, not the public admission queue.
 use super::{queue::{Scheduler, Work}, ticket::Reply};
-use crate::{Book, Library, Result, Verification, application::{imports::{ImportFiles, ImportIntent}, reading::ReadFiles}};
+use crate::{BackupReport, Book, Library, Result, Verification, application::{backup::PreparedBackup, imports::{ImportFiles, ImportIntent}, reading::ReadFiles}};
 use std::{path::PathBuf, sync::mpsc, thread};
 
 pub(super) struct ImportRequest {
@@ -10,7 +11,7 @@ pub(super) struct ImportRequest {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum IoPhase { Stage, Publish, Cleanup, Read, Verify }
+pub(super) enum IoPhase { Stage, Publish, Cleanup, Read, Verify, BackupCopy }
 
 enum IoJob {
     Stage(ImportRequest),
@@ -18,6 +19,7 @@ enum IoJob {
     Cleanup(ImportIntent, Book, Reply<Book>),
     Read(Book, Reply<String>),
     Verify(Vec<Book>, Reply<Vec<Verification>>),
+    Backup(PreparedBackup, Reply<BackupReport>),
 }
 
 pub(super) enum IoDone {
@@ -26,6 +28,7 @@ pub(super) enum IoDone {
     Cleaned(Book, Reply<Book>),
     Read(Result<String>, Reply<String>),
     Verified(Vec<Verification>, Reply<Vec<Verification>>),
+    BackedUp(Result<BackupReport>, Reply<BackupReport>),
 }
 
 fn file_loop(files: ImportFiles, reads: ReadFiles, receiver: mpsc::Receiver<IoJob>, scheduler: &Scheduler, mut before: impl FnMut(IoPhase)) {
@@ -52,6 +55,10 @@ fn file_loop(files: ImportFiles, reads: ReadFiles, receiver: mpsc::Receiver<IoJo
             IoJob::Verify(books, reply) => {
                 before(IoPhase::Verify);
                 IoDone::Verified(reads.verify(books), reply)
+            }
+            IoJob::Backup(prepared, reply) => {
+                before(IoPhase::BackupCopy);
+                IoDone::BackedUp(prepared.finish(), reply)
             }
         };
         scheduler.complete(done);
@@ -103,6 +110,16 @@ pub(super) fn run(library: &mut Library, scheduler: &Scheduler, before: impl FnM
                         Err(error) => reply.finish(Err(error)),
                     }
                 }
+                Work::Backup(path, reply) => {
+                    assert!(!active);
+                    reply.start();
+                    // Capture on the live SQLite owner. No other bulk work can
+                    // run until the file worker finishes copying/verifying.
+                    match library.prepare_backup(&path) {
+                        Ok(prepared) => { active = true; dispatch(&sender, IoJob::Backup(prepared, reply)); }
+                        Err(error) => reply.finish(Err(error)),
+                    }
+                }
                 Work::IoDone(done) => {
                     assert!(active);
                     active = match done {
@@ -118,6 +135,7 @@ pub(super) fn run(library: &mut Library, scheduler: &Scheduler, before: impl FnM
                         IoDone::Cleaned(book, reply) => { reply.finish(Ok(book)); false }
                         IoDone::Read(result, reply) => { reply.finish(result); false }
                         IoDone::Verified(result, reply) => { reply.finish(Ok(result)); false }
+                        IoDone::BackedUp(result, reply) => { reply.finish(result); false }
                     };
                 }
                 Work::IoFailed => panic!("file executor stopped"),

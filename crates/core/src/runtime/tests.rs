@@ -104,7 +104,7 @@ fn checkpoint_advances_during_real_import_file_phases() {
     let (phase_tx, phase_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let rt = Runtime::start_inner(&root, RuntimeConfig { control_capacity: 1, bulk_capacity: 1 }, move |phase| {
-        if phase != IoPhase::Cleanup {
+        if matches!(phase, IoPhase::Stage | IoPhase::Publish) {
             phase_tx.send(phase).unwrap();
             release_rx.recv_timeout(TIMEOUT).unwrap();
         }

@@ -3,7 +3,7 @@ use crate::storage::{RootLock, cas::Cas, sqlite::Db};
 use crate::{Book, Error, Identity, Result};
 use std::path::Path;
 pub(crate) mod imports;
-mod backup;
+pub(crate) mod backup;
 mod checkpoint;
 pub(crate) mod reading;
 

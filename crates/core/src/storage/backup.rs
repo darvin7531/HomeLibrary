@@ -151,8 +151,27 @@ fn copy_data_dirs(source: &Path, target: &Path) -> Result<()> {
 }
 
 pub(crate) fn create(db: &Db, source: &Path, target: &Path) -> Result<BackupReport> {
+    prepare(db, source, target)?.finish()
+}
+
+/// Captured standalone database plus the exclusive bulk-operation barrier.
+/// The runtime must retain its library root lock and exclude all mutations of
+/// objects/staging until finish returns. Control writes to live SQLite are OK.
+pub(crate) struct PreparedBackup {
+    source: PathBuf,
+    target: PathBuf,
+}
+
+pub(crate) fn prepare(db: &Db, source: &Path, target: &Path) -> Result<PreparedBackup> {
     let target = new_root(target, source)?;
-    create_at(db, source, &target)
+    capture(db, &target)?;
+    Ok(PreparedBackup { source: source.to_path_buf(), target })
+}
+
+impl PreparedBackup {
+    pub(crate) fn finish(self) -> Result<BackupReport> {
+        finish_at(&self.source, &self.target)
+    }
 }
 
 // The only allowed nested destination is an application-owned migration
@@ -176,14 +195,24 @@ pub(crate) fn before_migration(db: &Db, source: &Path, from: i64, to: i64) -> Re
 }
 
 fn create_at(db: &Db, source: &Path, target: &Path) -> Result<BackupReport> {
+    capture(db, target)?;
+    finish_at(source, target)
+}
+
+fn capture(db: &Db, target: &Path) -> Result<()> {
     // Permanent directory type marker: failed backups cannot be opened as
     // normal libraries, even if they already contain a valid database.
     let mut marker = OpenOptions::new().write(true).create_new(true).open(target.join(BACKUP_MARKER))?;
     marker.write_all(HEADER.as_bytes())?;
     marker.sync_all()?;
     super::sync_dir(target)?;
-    // Single synchronous Library owner excludes imports/eviction while copying.
     db.snapshot_database(&target.join("library.db"))?;
+    super::sync_dir(target)
+}
+
+fn finish_at(source: &Path, target: &Path) -> Result<BackupReport> {
+    // The calling owner/runtime excludes CAS/staging mutations throughout.
+    // Live checkpoint writes cannot alter the captured standalone database.
     copy_data_dirs(source, target)?;
     let entries = inventory(target)?;
     let report = validate_contents(target, &entries)?;

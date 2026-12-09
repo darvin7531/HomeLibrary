@@ -6,6 +6,8 @@ mod commands;
 mod io;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod backup_tests;
 
 pub use ticket::{JobState, Ticket};
 use crate::{Error, Library, Result};

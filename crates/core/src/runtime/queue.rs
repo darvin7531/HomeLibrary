@@ -1,5 +1,6 @@
 use super::{RuntimeConfig, io::{ImportRequest, IoDone}, ticket::Reply};
-use crate::{Error, Library, Result, Verification};
+use crate::{BackupReport, Error, Library, Result, Verification};
+use std::path::PathBuf;
 use std::{collections::VecDeque, sync::{Condvar, Mutex}};
 
 pub(super) type Task = Box<dyn FnOnce(&mut Library) + Send + 'static>;
@@ -12,6 +13,7 @@ pub(super) enum Work {
     Import(ImportRequest),
     Read(String, Reply<String>),
     Verify(Reply<Vec<Verification>>),
+    Backup(PathBuf, Reply<BackupReport>),
     IoDone(IoDone),
     IoFailed,
 }
