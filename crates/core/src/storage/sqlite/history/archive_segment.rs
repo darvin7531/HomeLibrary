@@ -1,5 +1,6 @@
 //! Canonical range export and disposable sealed copies; no source mutation.
 mod publication;
+mod checkpoint;
 use super::{Db,read_records};
 use crate::{Error,Result,mixed_journal::{ArchiveRange,MAX_ARCHIVE_SEGMENT_PAYLOAD,
     encode_archive_segment,read_archive_segment,ArchiveSegmentManifest}};
