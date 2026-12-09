@@ -115,3 +115,5 @@ E1.10 adds schema v10 and explicit durable producer generations per edition/scop
 E1.11 caches only one accepted run creation fact on the SQLite owner for warm draft writes. Journal mutation paths invalidate it and SQLite data_version detects external commits; revision, generation, exact run coordinates and CAS checks remain. Run `cargo run --locked --release -p homelibrary-core --example e1_benchmark` for cold/warm save and full replay at 1/256/1024/4000 records. No schema change or production SLA.
 
 E1.12 avoids the redundant replay during draft publication and double decoding on typed journal scans. Full post-delete validation and prospective replay remain; no schema or public API changes. See docs/e1.md.
+
+E1.13 adds the experimental pure Rust catalog reference reducer: field-level conflicts, generation/delete barriers, parent visibility, explicit metadata clears and deterministic projection from a complete typed fact set. Not yet connected to SQLite, import or synchronization. See docs/e1.md.

@@ -106,3 +106,6 @@ pub const MAX_BOOK_PAGE: usize = 128;
 
 // E1 pure domain; independent of the E0 persistence facade.
 pub mod history;
+
+// E1 catalog reference model; no persistence or network admission.
+pub mod catalog;
