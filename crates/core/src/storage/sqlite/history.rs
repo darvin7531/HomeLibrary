@@ -1,4 +1,5 @@
 use super::Db;
+mod local;
 use crate::{Error,Result,history::*};
 use rusqlite::{Connection,OptionalExtension,TransactionBehavior,params};
 use sha2::{Digest,Sha256};
@@ -93,6 +94,14 @@ impl Db {
         // Decode every input before starting the write transaction.
         let ops=input.iter().map(|bytes|decode_operation(scope,bytes)
             .map_err(|e|Error::Invalid(format!("history record: {e}")))).collect::<Result<Vec<_>>>()?;
+        // A received record cannot claim our local origin or reserve a
+        // sequence number. Local command receipts are the only authoring path.
+        let local=Uuid::parse_str(&self.identity()?.origin_id)
+            .map_err(|_|Error::Integrity("history requires UUID origin identity".into()))?;
+        if local.is_nil(){return Err(Error::Integrity("nil local origin".into()));}
+        if ops.iter().any(|op|op.id.origin==local){
+            return Err(Error::Invalid("received record claims local origin".into()));
+        }
         let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut total=count(&tx)?;
         let mut receipt=JournalReceipt{inserted:0,duplicates:0};

@@ -1,0 +1,131 @@
+use super::{count,decoded,records,parse_uuid};
+use crate::{Error,Result,history::*};
+use crate::storage::sqlite::Db;
+use rusqlite::{Connection,OptionalExtension,TransactionBehavior,params};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+fn identity_uuid(value:&str)->Result<Uuid>{
+    let id=Uuid::parse_str(value).map_err(|_|Error::Integrity("history requires UUID identity".into()))?;
+    if id.is_nil(){return Err(Error::Integrity("nil history identity".into()));}
+    Ok(id)
+}
+
+fn load_ops(conn:&Connection,scope:Scope)->Result<Vec<Operation>>{
+    records(conn,scope)?.iter().map(|b|decode_operation(scope,b)
+        .map_err(|e|Error::Integrity(format!("stored history: {e}")))).collect()
+}
+
+fn validate_profile(event:&Event,state:&Replay,profile:Uuid)->Result<()>{
+    let owner=match event {
+        Event::RunStarted{profile,..}=>Some(*profile),
+        Event::PositionRecorded{run_start,..}|Event::TraversalRecorded{run_start,..}|
+        Event::ResumeChosen{run_start,..}=>state.accepted.get(run_start).and_then(|op|{
+            if let Event::RunStarted{profile,..}=&op.event{Some(*profile)}else{None}
+        }),
+    };
+    if owner!=Some(profile){return Err(Error::Invalid("local history requires an accepted run for the local profile".into()));}
+    Ok(())
+}
+
+// The operation table is the sequence source; receipts prove that local
+// origin records were created through this authoring path. No second counter.
+fn prepare_append(conn:&Connection,scope:Scope,origin:Uuid,profile:Uuid,request:Uuid,
+    command:&LocalHistoryCommand)->Result<Operation>{
+    let intended=command.intended(scope)?;
+    let lib=scope.library.as_bytes().as_slice();let epoch=scope.epoch.as_bytes().as_slice();
+    let source=origin.as_bytes().as_slice();let req=request.as_bytes().as_slice();
+    // A retry is checked before current context validation. An already
+    // committed command must return its original result even after new events.
+    let old=conn.query_row(
+        "SELECT o.origin,o.seq,o.record,o.digest FROM history_local_request r
+         JOIN history_operation o USING(library,epoch,origin,seq)
+         WHERE r.library=?1 AND r.epoch=?2 AND r.request=?3",
+        params![lib,epoch,req],|r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,i64>(1)?,
+            r.get::<_,Vec<u8>>(2)?,r.get::<_,Vec<u8>>(3)?))).optional()?;
+    if let Some((old_origin,seq,record,digest))=old{
+        let op=decoded(scope,&old_origin,seq,&record,&digest)?;
+        if op.id.origin!=origin||op.event!=intended{
+            return Err(Error::Invalid("local request ID already used for a different command".into()));
+        }
+        return Ok(op);
+    }
+    let total=count(conn)?;
+    if total>=MAX_JOURNAL_RECORDS{return Err(Error::Invalid("journal record capacity reached".into()));}
+    let (n,last):(i64,i64)=conn.query_row(
+        "SELECT count(*),coalesce(max(seq),0) FROM history_operation
+         WHERE library=?1 AND epoch=?2 AND origin=?3",params![lib,epoch,source],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let receipts:i64=conn.query_row(
+        "SELECT count(*) FROM history_local_request WHERE library=?1 AND epoch=?2 AND origin=?3",
+        params![lib,epoch,source],|r|r.get(0))?;
+    if n!=last||n!=receipts{
+        // A v6 experiment could have inserted caller-chosen local-origin
+        // records. Never silently adopt them as author receipts.
+        return Err(Error::Integrity("local journal has gaps or unreceipted operations".into()));
+    }
+    let ops=load_ops(conn,scope)?;
+    let state=replay(scope,ops.clone()).map_err(|e|Error::Integrity(format!("history replay: {e}")))?;
+    if state.frontier.get(&origin).copied().unwrap_or(0)!=last as u64{
+        return Err(Error::Integrity("local history prefix is not accepted".into()));
+    }
+    validate_profile(&intended,&state,profile)?;
+    let event=match command{
+        LocalHistoryCommand::Record(_)=>intended,
+        LocalHistoryCommand::Choose{expected,selected}=>prepare_choice(scope,ops.clone(),expected,*selected)
+            .map_err(|e|Error::Invalid(format!("resume choice: {e}")))?,
+    };
+    let seq=last.checked_add(1).ok_or_else(||Error::Integrity("local sequence overflow".into()))? as u64;
+    let op=Operation{scope,id:OpId{origin,seq},schema:OP_SCHEMA,delivery:BTreeMap::new(),event};
+    let encoded=encode_operation(&op).map_err(|e|Error::Invalid(format!("local operation: {e}")))?;
+    let next=replay(scope,ops.into_iter().chain([op.clone()]))
+        .map_err(|e|Error::Invalid(format!("local operation replay: {e}")))?;
+    if !next.accepted.contains_key(&op.id){
+        return Err(Error::Invalid("local operation has invalid or unresolved historical references".into()));
+    }
+    let digest:[u8;32]=Sha256::digest(&encoded).into();
+    conn.execute("INSERT INTO history_operation(library,epoch,origin,seq,record,digest) VALUES (?1,?2,?3,?4,?5,?6)",
+        params![lib,epoch,source,seq as i64,encoded,digest.as_slice()])?;
+    conn.execute("INSERT INTO history_local_request(library,epoch,request,origin,seq) VALUES (?1,?2,?3,?4,?5)",
+        params![lib,epoch,req,source,seq as i64])?;
+    Ok(op)
+}
+
+use sha2::{Digest,Sha256};
+
+impl Db{
+    pub(crate) fn history_append(&mut self,scope:Scope,request:Uuid,command:&LocalHistoryCommand)->Result<Operation>{
+        if request.is_nil(){return Err(Error::Invalid("nil local history request".into()));}
+        if !self.checked_scopes()?.iter().any(|s|s.active&&s.scope==scope){
+            return Err(Error::Invalid("journal scope is absent or archived".into()));
+        }
+        let identity=self.identity()?;
+        let origin=identity_uuid(&identity.origin_id)?;
+        let profile=identity_uuid(&identity.profile_id)?;
+        let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let op=prepare_append(&tx,scope,origin,profile,request,command)?;
+        tx.commit()?;
+        Ok(op)
+    }
+
+    pub(in crate::storage::sqlite) fn verify_local_requests(&self)->Result<()>{
+        // FK checking in snapshot inspection covers missing operation rows.
+        // Validate receipt IDs and require active-scope receipts to use the
+        // current local origin; archived origins must remain unchanged.
+        let identity=self.identity()?;
+        let mut stmt=self.conn.prepare("SELECT r.request,r.origin,s.active FROM history_local_request r
+            JOIN history_scope s USING(library,epoch) LIMIT ?1")?;
+        let mut rows=stmt.query([(MAX_JOURNAL_RECORDS+1) as i64])?;
+        let mut seen=0;
+        while let Some(row)=rows.next()?{
+            seen+=1;
+            if seen>MAX_JOURNAL_RECORDS{return Err(Error::Integrity("too many journal receipts".into()));}
+            let req:Vec<u8>=row.get(0)?;let origin:Vec<u8>=row.get(1)?;
+            parse_uuid(&req)?;
+            let origin=parse_uuid(&origin)?;
+            if row.get::<_,i64>(2)?==1&&origin!=identity_uuid(&identity.origin_id)?{
+                return Err(Error::Integrity("active journal receipt has wrong origin".into()));
+            }
+        }
+        Ok(())
+    }
+}

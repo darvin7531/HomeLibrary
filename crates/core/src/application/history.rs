@@ -12,6 +12,12 @@ impl Library {
         self.db.history_store(scope,records)
     }
 
+    /// Allocate the local origin's next sequence and commit the immutable
+    /// operation plus request receipt in one transaction. Retry with same ID.
+    pub fn history_append(&mut self,scope:Scope,request:uuid::Uuid,command:&LocalHistoryCommand)->Result<Operation>{
+        self.db.history_append(scope,request,command)
+    }
+
     /// Includes archived read-only scope records after isolated restore.
     pub fn history_records(&self,scope:Scope)->Result<Vec<Vec<u8>>>{self.db.history_records(scope)}
 
