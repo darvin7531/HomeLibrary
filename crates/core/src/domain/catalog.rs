@@ -9,6 +9,7 @@ pub use projection::project_catalog;
 
 mod command;
 pub use command::*;
+pub(crate) use command::prepare_event_from_complete_view;
 
 pub(crate) use projection::{validate as validate_catalog_fact, Reducer as CatalogReducer};
 

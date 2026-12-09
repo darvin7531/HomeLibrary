@@ -1,6 +1,6 @@
 use super::{usage,check_room,decoded_mixed,load_mixed,parse_uuid,
     local::{identity_uuid,local_prefix,next_sequence,insert_local}};
-use crate::{Error,Result,catalog::{LocalCatalogCommand,catalog_command_digest,prepare_catalog_command},
+use crate::{Error,Result,catalog::{CatalogFact,LocalCatalogCommand,catalog_command_digest,prepare_event_from_complete_view},
     history::{Scope,OpId,MAX_JOURNAL_RECORDS},
     mixed_journal::{CatalogEnvelope,MixedOperation,CATALOG_ENVELOPE_SCHEMA,encode_mixed,replay_mixed}};
 use crate::storage::sqlite::Db;
@@ -59,25 +59,25 @@ impl Db {
         if let Some(old)=retry(&tx,scope,origin,request,&fingerprint)?{return Ok(old);}
         let (total,bytes)=usage(&tx)?;check_room(total,bytes,0)?;
         let last=local_prefix(&tx,scope,origin)?;
-        let ops=load_mixed(&tx,scope)?;
-        let state=replay_mixed(scope,ops.iter().cloned())
+        let state=replay_mixed(scope,load_mixed(&tx,scope)?)
             .map_err(|e|Error::Integrity(format!("mixed replay: {e}")))?;
         if !state.is_complete()||state.frontier().get(&origin).copied().unwrap_or(0)!=last{
             return Err(Error::Invalid("catalog authoring requires a complete accepted journal".into()));
         }
-        let facts=state.accepted().values().filter_map(|op|match op{
-            MixedOperation::Catalog(c)=>Some(c.fact.clone()),
-            MixedOperation::History(_)=>None,
-        }).collect::<Vec<_>>();
+        // Mixed replay already validated all catalog facts with the same
+        // reducer and tighter shared budgets. Reuse its complete view for
+        // the identical local intent checks; retain prospective full replay.
         let id=OpId{origin,seq:next_sequence(last)?};
-        let fact=prepare_catalog_command(scope,&facts,id,command)
+        let event=prepare_event_from_complete_view(state.catalog().expect("complete"),command)
             .map_err(|e|Error::Invalid(format!("catalog intent: {e}")))?;
-        drop(facts);drop(state);
+        let fact=CatalogFact{scope,id,event};
+        let ops=state.into_complete_operations()
+            .ok_or_else(||Error::Integrity("complete journal inventory unavailable".into()))?;
         let op=CatalogEnvelope{schema:CATALOG_ENVELOPE_SCHEMA,fact,delivery:BTreeMap::new()};
         let mixed=MixedOperation::Catalog(op.clone());
         let record=encode_mixed(&mixed).map_err(|e|Error::Invalid(format!("catalog record: {e}")))?;
         check_room(total,bytes,record.len())?;
-        let prospective=replay_mixed(scope,ops.into_iter().chain([mixed]))
+        let prospective=replay_mixed(scope,ops.into_values().chain([mixed]))
             .map_err(|e|Error::Invalid(format!("catalog prospective replay: {e}")))?;
         if !prospective.is_complete()||!prospective.accepted().contains_key(&id){
             return Err(Error::Invalid("catalog operation not accepted".into()));
@@ -103,19 +103,22 @@ impl Db {
 /// Check every bound receipt in the selected author prefix, or all scopes
 /// for snapshot verification. Receipts are not proof of semantic acceptance.
 pub(super) fn verify_request_bindings(conn:&Connection,filter:Option<(Scope,Uuid)>)->Result<()>{
-        let mut stmt=conn.prepare("SELECT r.library,r.epoch,r.request,o.origin,o.seq,o.record,o.digest,
+        // Use an indexable exact-scope query for local allocation. Keep
+        // the independent all-scope scan for snapshot verification.
+        const SELECT:&str="SELECT r.library,r.epoch,r.request,o.origin,o.seq,o.record,o.digest,
             c.command_digest,c.binding_digest FROM history_local_request r
             JOIN history_operation o USING(library,epoch,origin,seq)
             LEFT JOIN catalog_local_request c USING(library,epoch,request)
-            WHERE (substr(o.record,1,4)=X'484C4331' OR c.request IS NOT NULL)
-              AND (?2 IS NULL OR (r.library=?2 AND r.epoch=?3 AND r.origin=?4)) LIMIT ?1")?;
-        let library=filter.map(|(scope,_)|scope.library);
-        let epoch=filter.map(|(scope,_)|scope.epoch);
-        let origin=filter.map(|(_,origin)|origin);
-        let mut rows=stmt.query(params![(MAX_JOURNAL_RECORDS+1) as i64,
-            library.as_ref().map(|id|id.as_bytes().as_slice()),
-            epoch.as_ref().map(|id|id.as_bytes().as_slice()),
-            origin.as_ref().map(|id|id.as_bytes().as_slice())])?;
+            WHERE (substr(o.record,1,4)=X'484C4331' OR c.request IS NOT NULL)";
+        let sql=if filter.is_some(){format!("{SELECT} AND r.library=?2 AND r.epoch=?3 AND r.origin=?4 LIMIT ?1")}
+            else{format!("{SELECT} LIMIT ?1")};
+        let mut stmt=conn.prepare_cached(&sql)?;
+        let limit=(MAX_JOURNAL_RECORDS+1) as i64;
+        let mut rows=match &filter{
+            Some((scope,origin))=>stmt.query(params![limit,scope.library.as_bytes().as_slice(),
+                scope.epoch.as_bytes().as_slice(),origin.as_bytes().as_slice()])?,
+            None=>stmt.query([limit])?,
+        };
         let mut seen=0;
         while let Some(row)=rows.next()?{
             seen+=1;if seen>MAX_JOURNAL_RECORDS{return Err(Error::Integrity("catalog receipt capacity exceeded".into()));}
