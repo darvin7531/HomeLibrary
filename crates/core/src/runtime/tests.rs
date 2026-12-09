@@ -373,6 +373,8 @@ fn shared_catalog_read_preserves_remote_run_and_refreshes_draft_after_io(){
     assert_eq!(initial.history.candidate_runs,BTreeMap::from([(pos,remote)]));
     assert!(matches!(initial.history.recommendation,Recommendation::Auto{candidate,byte_offset:7,..} if candidate==pos));
     assert!(initial.drafts.is_empty());
+    let context=initial.history.choice_context();
+    assert_eq!(initial.prepare_shared_choice(&context,pos).unwrap().selected,pos);
     assert!(lib.catalog_shared_reading_state(scope,space.edition,remote).is_err());
     let session=u(5);
     let lease=lib.claim_history_producer(&ProducerClaim{scope,edition:space.edition,run_start:anchor.id,session,expected_generation:0}).unwrap();
@@ -388,6 +390,7 @@ fn shared_catalog_read_preserves_remote_run_and_refreshes_draft_after_io(){
     release_tx.send(()).unwrap();
     let result=read.wait().unwrap();
     assert_eq!(result.drafts,vec![draft]);
+    assert_eq!(result.prepare_shared_choice(&context,pos),Err(SharedChoiceError::Incomplete));
     assert_eq!(result.history.recommendation,Recommendation::Incomplete);
     assert_eq!(result.history.candidate_runs,initial.history.candidate_runs);
     assert!(result.history.coverage.is_empty());
