@@ -105,7 +105,7 @@ fn dense(root:&Path)->Result{
     let t=Instant::now();let update=h.update_journal_index(scope)?.wait()?;
     metric("dense_index_update_four",t);assert_eq!(update.inserted,4);assert_eq!(update.affected.len(),4);
     assert_eq!(update.report.records,4096);
-    let state=h.mixed_replay(scope)?.wait()?;assert!(state.is_complete());assert_eq!(state.accepted().len(),MAX_JOURNAL_RECORDS);
+    let state=h.mixed_replay(scope)?.wait()?;assert!(state.is_complete());assert_eq!(state.accepted().len(),4096);
     drop(state);rt.shutdown()?;rss("dense_full");
     let lib=Library::open(&live)?;let t=Instant::now();let report=lib.rebuild_journal_index(scope)?;
     metric("dense_index_build_4096",t);assert_eq!(report.records,4096);assert!(report.fits_replay_budget);
