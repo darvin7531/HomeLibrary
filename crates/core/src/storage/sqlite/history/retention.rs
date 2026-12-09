@@ -155,7 +155,7 @@ impl Db{
 #[cfg(test)]
 mod tests{
     use super::*;
-    use crate::{Library,Runtime,RuntimeConfig,history::*};
+    use crate::{Library,Runtime,RuntimeConfig,history::*,mixed_journal::{RetentionCut,RetentionPin,CutEdges}};
     use uuid::Uuid;
     fn u(n:u128)->Uuid{Uuid::from_u128(n)}
     fn key(seq:u64)->OpId{OpId{origin:u(99),seq}}
@@ -186,16 +186,35 @@ mod tests{
         assert_ne!(r.source_digest,empty.entries[0].source_digest);
         lib.mixed_store(scope,&[run,pos]).unwrap();
         assert_eq!(lib.retention_inventory().unwrap(),report);
+        let cut=RetentionCut{scope,through:BTreeMap::from([(u(99),3)])};
+        let analyzed=lib.analyze_retention_cut(cut.clone()).unwrap();
+        assert_eq!(analyzed.source_digest,r.source_digest);
+        assert_eq!(analyzed.selected.len(),2);
+        assert_eq!(analyzed.holes,BTreeMap::from([(u(99),1)]));
+        assert_eq!(analyzed.missing[&key(2)],CutEdges{union:1,semantic:0,transport:1});
+        assert_eq!(analyzed.cut_to_tail,analyzed.missing);
+        assert_eq!(analyzed.selected_pending,std::collections::BTreeSet::from([key(3)]));
+        assert_eq!(analyzed.stored_prefix[&u(99)],1);
+        assert_eq!(analyzed.accepted_frontier[&u(99)],1);
+        assert!(!analyzed.prefix_closed()&&!analyzed.selected_accepted());
+        let huge=lib.analyze_retention_cut(RetentionCut{scope,through:BTreeMap::from([(u(99),MAX_INTEGER)])}).unwrap();
+        assert_eq!(huge.holes[&u(99)],MAX_INTEGER-2);
+        let closed=lib.analyze_retention_cut(RetentionCut{scope,through:BTreeMap::from([(u(99),1)])}).unwrap();
+        assert!(closed.prefix_closed()&&closed.selected_accepted());
+        assert!(!closed.source_complete);
+        assert_eq!(closed.tail_to_cut[&key(1)],CutEdges{union:1,semantic:1,transport:1});
         assert!(!dir.path().join(".journal-index.sqlite").exists());
         drop(lib);
         let rt=Runtime::start(dir.path(),RuntimeConfig::default()).unwrap();
         assert_eq!(rt.handle().retention_inventory().unwrap().wait().unwrap(),report);
+        assert_eq!(rt.handle().analyze_retention_cut(cut.clone()).unwrap().wait().unwrap(),analyzed);
         rt.shutdown().unwrap();
         let external=Connection::open(dir.path().join("library.db")).unwrap();
         external.execute("UPDATE history_operation SET digest=zeroblob(32) WHERE seq=3",[]).unwrap();
         drop(external);
         let lib=Library::open(dir.path()).unwrap();
         assert!(matches!(lib.retention_inventory(),Err(Error::Integrity(message)) if message.contains("journal record digest mismatch")));
+        assert!(matches!(lib.analyze_retention_cut(cut),Err(Error::Integrity(message)) if message.contains("journal record digest mismatch")));
     }
 
     #[test]
@@ -216,7 +235,7 @@ mod tests{
             request:u(7),edition:space.edition,anchor:anchor.id,intent}).unwrap();
         let lease=lib.claim_history_producer(&ProducerClaim{scope,edition:space.edition,
             run_start:anchor.id,session:u(6),expected_generation:0}).unwrap();
-        lib.save_fenced_checkpoint(&lease,&DraftWrite{scope,edition:space.edition,
+        let draft=lib.save_fenced_checkpoint(&lease,&DraftWrite{scope,edition:space.edition,
             run_start:anchor.id,session:u(6),byte_offset:9,expected_revision:0}).unwrap();
         let old=lib.retention_inventory().unwrap();let r=&old.entries[0];
         assert_eq!(r.records,5);assert_eq!(r.local.requests,5);assert_eq!(r.local.catalog_bindings,2);
@@ -238,5 +257,45 @@ mod tests{
         assert_eq!(report.entries.iter().find(|r|r.entry.scope==active).unwrap().records,0);
         assert_eq!(report.records.remaining(),MAX_JOURNAL_RECORDS-5);
         assert_eq!(lib.retention_inventory().unwrap(),old);
+        let cut=RetentionCut{scope,through:BTreeMap::from([(anchor.id.origin,p.id.seq)])};
+        let local=lib.analyze_retention_cut(cut.clone()).unwrap();
+        let historical=copy.analyze_retention_cut(cut).unwrap();
+        assert_eq!(local,historical);
+        assert!(local.prefix_closed()&&local.selected_accepted()&&local.source_complete);
+        assert_eq!(local.selected.len(),4);
+        for seq in 1..=2{
+            let id=OpId{origin:anchor.id.origin,seq};
+            assert_eq!(local.pins[&id],std::collections::BTreeSet::from(
+                [RetentionPin::Request,RetentionPin::CatalogBinding,RetentionPin::TxtLink]));
+        }
+        assert_eq!(local.pins[&anchor.id],std::collections::BTreeSet::from(
+            [RetentionPin::Request,RetentionPin::Draft,RetentionPin::Producer]));
+        assert_eq!(local.tail_to_cut[&p.id],CutEdges{union:1,semantic:1,transport:1});
+        let frozen=lib.freeze_fenced_draft(&lease,&FreezeDraft{request:u(8),expected:draft,supersedes:Some(p.id)}).unwrap();
+        let after=lib.analyze_retention_cut(RetentionCut{scope,through:BTreeMap::from([(anchor.id.origin,frozen.id.seq)])}).unwrap();
+        assert_eq!(after.pins[&frozen.id],std::collections::BTreeSet::from([RetentionPin::Request,RetentionPin::Freeze]));
+        assert!(!after.pins[&anchor.id].contains(&RetentionPin::Draft));
+    }
+
+    #[test]
+    fn late_creation_collision_blocks_previously_closed_accepted_cut(){
+        use crate::{catalog::{CatalogEvent,CatalogFact,EntityId,EntityKind,Field,Value},
+            mixed_journal::{CatalogEnvelope,CATALOG_ENVELOPE_SCHEMA,encode_mixed}};
+        let dir=tempfile::tempdir().unwrap();
+        let mut lib=Library::open(dir.path()).unwrap();let scope=lib.init_history().unwrap();
+        let entity=EntityId{kind:EntityKind::Work,id:u(50)};
+        let create=|origin|encode_mixed(&crate::mixed_journal::MixedOperation::Catalog(CatalogEnvelope{
+            schema:CATALOG_ENVELOPE_SCHEMA,delivery:BTreeMap::new(),fact:CatalogFact{
+                scope,id:OpId{origin:u(origin),seq:1},event:CatalogEvent::Create{
+                    entity,parent:None,fields:BTreeMap::from([(Field::Title,Value::Text("book".into()))])}}})).unwrap();
+        let first=create(99);lib.mixed_store(scope,&[first]).unwrap();
+        let cut=RetentionCut{scope,through:BTreeMap::from([(u(99),1)])};
+        let initial=lib.analyze_retention_cut(cut.clone()).unwrap();
+        assert!(initial.prefix_closed()&&initial.selected_accepted()&&initial.source_complete);
+        lib.mixed_store(scope,&[create(100)]).unwrap();
+        let after=lib.analyze_retention_cut(cut).unwrap();
+        assert!(after.prefix_closed());assert!(!after.source_complete&&!after.selected_accepted());
+        assert_eq!(after.selected_collision_blocked,std::collections::BTreeSet::from([key(1)]));
+        assert_ne!(after.source_digest,initial.source_digest);
     }
 }
