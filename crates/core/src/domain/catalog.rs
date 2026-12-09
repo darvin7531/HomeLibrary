@@ -11,3 +11,6 @@ mod command;
 pub use command::*;
 
 pub(crate) use projection::{validate as validate_catalog_fact, Reducer as CatalogReducer};
+
+mod command_digest;
+pub use command_digest::{catalog_command_digest, CatalogCommandDigestError, MAX_CATALOG_COMMAND_BYTES};

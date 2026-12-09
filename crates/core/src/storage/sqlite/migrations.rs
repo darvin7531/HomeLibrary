@@ -3,7 +3,7 @@ use rusqlite::{Connection, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-const MIGRATIONS: [&str; 11] = [
+const MIGRATIONS: [&str; 12] = [
     include_str!("../../../migrations/001_initial.sql"),
     include_str!("../../../migrations/002_import_recovery.sql"),
     include_str!("../../../migrations/003_durable_jobs.sql"),
@@ -15,6 +15,7 @@ const MIGRATIONS: [&str; 11] = [
     include_str!("../../../migrations/009_history_freeze.sql"),
     include_str!("../../../migrations/010_history_producer.sql"),
     include_str!("../../../migrations/011_mixed_journal.sql"),
+    include_str!("../../../migrations/012_catalog_receipts.sql"),
 ];
 
 pub(super) const CURRENT: i64 = MIGRATIONS.len() as i64;
