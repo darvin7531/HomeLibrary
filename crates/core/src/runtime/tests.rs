@@ -251,7 +251,7 @@ fn catalog_verification_uses_file_executor_and_preserves_control_lane(){
 #[test]
 fn catalog_read_observation_rejects_external_same_count_corruption(){
     use super::io::IoPhase;
-    use crate::history::TextSpace;
+    use crate::{history::TextSpace,catalog::{EntityId,EntityKind,LocalCatalogCommand,Fields}};
     use sha2::{Digest,Sha256};
     use uuid::Uuid;
     let dir=tempdir().unwrap();let root=dir.path().join("live");let source=dir.path().join("book.txt");
@@ -260,7 +260,10 @@ fn catalog_read_observation_rejects_external_same_count_corruption(){
     let scope=lib.init_history().unwrap();
     let space=TextSpace{edition:Uuid::parse_str(&book.edition_id).unwrap(),
         resource_hash:Sha256::digest("Hello, мир!".as_bytes()).into(),byte_len:book.bytes as u64};
-    lib.publish_txt_catalog(scope,&space,Uuid::from_u128(1),Uuid::from_u128(2)).unwrap();drop(lib);
+    lib.publish_txt_catalog(scope,&space,Uuid::from_u128(1),Uuid::from_u128(2)).unwrap();
+    // Corrupt an unrelated fact: link/physical readback alone cannot see it.
+    lib.catalog_append(scope,Uuid::from_u128(3),&LocalCatalogCommand::Create{
+        entity:EntityId{kind:EntityKind::Work,id:Uuid::from_u128(100)},parent:None,fields:Fields::new()}).unwrap();drop(lib);
     let (phase_tx,phase_rx)=mpsc::channel();let (release_tx,release_rx)=mpsc::channel();
     let rt=Runtime::start_inner(&root,RuntimeConfig::default(),move |phase|{
         if phase==IoPhase::Read{phase_tx.send(()).unwrap();release_rx.recv_timeout(TIMEOUT).unwrap();}
@@ -268,10 +271,10 @@ fn catalog_read_observation_rejects_external_same_count_corruption(){
     let read=h.read_catalog_txt(scope,space.edition).unwrap();
     phase_rx.recv_timeout(TIMEOUT).unwrap();
     let db=rusqlite::Connection::open(root.join("library.db")).unwrap();
-    let original:Vec<u8>=db.query_row("SELECT digest FROM history_operation WHERE seq=1",[],|r|r.get(0)).unwrap();
-    db.execute("UPDATE history_operation SET digest=zeroblob(32) WHERE seq=1",[]).unwrap();
+    let original:Vec<u8>=db.query_row("SELECT digest FROM history_operation WHERE seq=3",[],|r|r.get(0)).unwrap();
+    db.execute("UPDATE history_operation SET digest=zeroblob(32) WHERE seq=3",[]).unwrap();
     release_tx.send(()).unwrap();assert!(read.wait().is_err());
-    db.execute("UPDATE history_operation SET digest=?1 WHERE seq=1",[original]).unwrap();
+    db.execute("UPDATE history_operation SET digest=?1 WHERE seq=3",[original]).unwrap();
     let read=h.read_catalog_txt(scope,space.edition).unwrap();phase_rx.recv_timeout(TIMEOUT).unwrap();
     release_tx.send(()).unwrap();assert_eq!(read.wait().unwrap(),"Hello, мир!");
     drop(db);rt.shutdown().unwrap();
