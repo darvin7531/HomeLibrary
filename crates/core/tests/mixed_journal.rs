@@ -185,3 +185,98 @@ fn cross_domain_delivery_cycle_stays_pending_without_fake_frontier() {
     assert_eq!(r.pending()[&b],BTreeSet::from([a]));
     assert!(r.catalog().is_none());
 }
+
+#[test]
+fn shadow_refresh_retracts_accepted_and_rejected_descendants_of_late_collision(){
+    let a=key(10,1);let p=key(10,2);let child=key(20,1);let r=key(30,1);
+    let invalid=key(30,2);let tail=key(30,3);let other=key(90,1);let rival=key(5,2);
+    let entity=work(50);let mut h=run(r);h.delivery.insert(child.origin,child.seq);
+    let mut ops=vec![create(a,entity),patch(p,entity,a,BTreeMap::from([(Field::Title,field("edited",&[a]))])),
+        catalog(child,CatalogEvent::Create{entity:EntityId{kind:EntityKind::Edition,id:u(51)},parent:Some(a),fields:title("edition")}),
+        h.into(),pos(invalid,r,200,None).into(),pos(tail,r,20,None).into(),run(other).into()];
+    let mut shadow=ShadowReplay::bootstrap(scope(),ops.clone()).unwrap();
+    assert!(shadow.state().accepted().contains_key(&r));
+    assert!(shadow.state().rejected().contains_key(&invalid));
+    ops.push(create(rival,entity)); // rival is itself pending on seq=1.
+    let update=shadow.refresh(ops.clone()).unwrap();
+    assert_eq!(update.affected,BTreeSet::from([a,p,child,r,invalid,tail,rival]));
+    assert_eq!(update.retracted,BTreeSet::from([a,p,child,r]));
+    assert_eq!(update.evaluated,1);assert!(update.newly_accepted.is_empty());
+    assert!(shadow.state().pending().contains_key(&invalid));
+    assert!(!shadow.state().rejected().contains_key(&invalid));
+    assert!(shadow.state().accepted().contains_key(&other));
+    assert_eq!(shadow.state(),&mix(&ops));
+    ops.push(create(key(5,1),work(99)));
+    let update=shadow.refresh(ops.clone()).unwrap();
+    assert_eq!(update.affected,BTreeSet::from([key(5,1),rival]));
+    assert_eq!(update.newly_accepted,BTreeSet::from([key(5,1)]));
+    assert!(matches!(shadow.state().rejected()[&rival],MixedRejection::CompetingCreation(_)));
+    assert_eq!(shadow.state(),&mix(&ops));
+}
+
+#[test]
+fn shadow_refresh_matches_reference_across_arrival_permutations_and_cycle(){
+    let a=key(10,1);let b=key(10,2);let r=key(20,1);let p=key(20,2);
+    let d=key(30,1);let e=key(40,1);
+    let mut h=run(r);h.delivery.insert(b.origin,b.seq);
+    let mut x=run(d);x.delivery.insert(e.origin,e.seq);
+    let mut y=run(e);y.delivery.insert(d.origin,d.seq);
+    let mut ops=vec![create(a,work(1)),patch(b,work(1),a,BTreeMap::from([(Field::Title,field("new",&[a]))])),
+        h.into(),pos(p,r,30,None).into(),x.into(),y.into()];
+    fn visit(ops:&mut [MixedOperation],at:usize){
+        if at==ops.len(){
+            let mut s=ShadowReplay::bootstrap(scope(),[]).unwrap();
+            let mut prefix=Vec::new();
+            for op in ops.iter(){
+                prefix.push(op.clone());
+                let update=s.refresh(prefix.iter().cloned().chain([op.clone()])).unwrap();
+                assert_eq!(update.inserted,1);
+                assert_eq!(s.state(),&mix(&prefix));
+            }
+            assert_eq!(s.state().pending().len(),2);
+            let update=s.refresh(prefix).unwrap();assert_eq!(update.evaluated,0);
+            assert!(update.affected.is_empty());
+            return;
+        }
+        for i in at..ops.len(){ops.swap(at,i);visit(ops,at+1);ops.swap(at,i);}
+    }
+    visit(&mut ops,0);
+}
+
+#[test]
+fn shadow_reuses_unaffected_statuses_but_rebuilds_catalog_visibility(){
+    let a=key(10,1);let child=key(20,1);let delete=key(30,1);let restore=key(40,1);
+    let entity=work(1);let edition=EntityId{kind:EntityKind::Edition,id:u(2)};
+    let mut ops=vec![create(a,entity),catalog(child,CatalogEvent::Create{entity:edition,parent:Some(a),fields:title("child")}),
+        run(key(90,1)).into()];
+    let mut s=ShadowReplay::bootstrap(scope(),ops.clone()).unwrap();
+    ops.push(catalog(delete,CatalogEvent::Delete{entity,generation:a}));
+    let update=s.refresh(ops.clone()).unwrap();
+    assert_eq!(update.affected,BTreeSet::from([delete]));
+    assert_eq!(update.evaluated,1);assert_eq!(update.reseeded_catalog,2);
+    assert!(s.state().catalog().unwrap().entities[&edition].hidden_by_parent);
+    ops.push(catalog(restore,CatalogEvent::NewGeneration{entity,parents:BTreeSet::from([a]),
+        acknowledged_deletes:BTreeSet::from([delete]),source:a,fields:title("restored")}));
+    let update=s.refresh(ops.clone()).unwrap();
+    assert_eq!(update.affected,BTreeSet::from([restore]));
+    assert!(!s.state().catalog().unwrap().entities[&edition].hidden_by_parent);
+    assert_eq!(s.state(),&mix(&ops));
+}
+#[test]
+fn shadow_failed_refresh_is_atomic_and_legacy_transition_is_checked(){
+    let a=key(10,1);let b=key(10,2);let c=key(10,3);let mut ops=vec![run(a).into(),pos(b,a,50,None).into()];
+    let mut s=ShadowReplay::bootstrap(scope(),ops.clone()).unwrap();
+    let previous=s.state().clone();
+    assert!(matches!(s.refresh([run(a).into()]),Err(ShadowReplayError::SourceChanged(id)) if id==b));
+    assert!(matches!(s.refresh([run(a).into(),pos(b,a,60,None).into()]),Err(ShadowReplayError::SourceChanged(id)) if id==b));
+    assert!(matches!(s.refresh(ops.iter().cloned().chain([pos(b,a,60,None).into()])),
+        Err(ShadowReplayError::Replay(MixedError::Equivocation(id))) if id==b));
+    assert_eq!(s.state(),&previous);
+    ops.push(create(c,work(1)));
+    assert_eq!(s.refresh(ops.clone()).unwrap().affected,BTreeSet::from([c]));
+    assert_eq!(s.state(),&mix(&ops));
+    let before=s.state().clone();
+    let overflow=(0..MAX_MIXED_OPERATIONS).map(|i|create(key(100+i as u128,1),work(100+i as u128)));
+    assert!(matches!(s.refresh(ops.iter().cloned().chain(overflow)),Err(ShadowReplayError::Replay(MixedError::Capacity))));
+    assert_eq!(s.state(),&before);
+}

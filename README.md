@@ -153,3 +153,5 @@ E1.24d uses a short-lived, version-checked catalog observation to avoid a second
 E1.25a introduces an explicit disposable on-disk journal fact/dependency index for reference verification only. Authoritative SQLite v13 and existing admission unchanged.
 
 E1.25b supports explicit incremental sidecar writes with full source parity and conservative reverse invalidation candidates. No change to authoritative acceptance.
+
+E1.25c1 adds reference-checked shadow incremental admission and sidecar delta parity. Current authoritative replay unchanged; catalog materialization remains full.

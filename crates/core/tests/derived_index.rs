@@ -126,19 +126,28 @@ fn incremental_index_handles_late_dependency_and_competing_creation(){
         create(scope,independent,work(4))
     ]).unwrap();
     let initial=lib.rebuild_journal_index(scope).unwrap();assert_eq!(initial.records,6);
+    let mut shadow=lib.begin_shadow_replay(scope).unwrap();
     let before=lib.mixed_replay(scope).unwrap();assert!(before.pending().contains_key(&waiter));
     assert!(before.accepted().contains_key(&run));
     lib.mixed_store(scope,&[create(scope,late,work(3))]).unwrap();
     let next=lib.update_journal_index(scope).unwrap();assert_eq!(next.inserted,1);
     assert_eq!(next.affected,BTreeSet::from([late,waiter]));
+    let audit=lib.refresh_shadow_replay(&mut shadow,&next).unwrap();assert_eq!(audit.affected,next.affected);
+    assert_eq!(audit.newly_accepted,BTreeSet::from([late,waiter]));
     assert_eq!(next.report,lib.verify_journal_index(scope).unwrap());
     assert!(lib.mixed_replay(scope).unwrap().is_complete());
     let rival=id(5,1);
     lib.mixed_store(scope,&[create(scope,rival,work(1))]).unwrap();
     let next=lib.update_journal_index(scope).unwrap();assert_eq!(next.inserted,1);
     assert_eq!(next.affected,BTreeSet::from([rival,a,patch,child,run]));
+    let mut wrong=next.clone();wrong.report.source_digest[0]^=1;
+    let old=shadow.state().clone();assert!(lib.refresh_shadow_replay(&mut shadow,&wrong).is_err());assert_eq!(shadow.state(),&old);
+    let mut wrong=next.clone();wrong.affected.remove(&run);
+    assert!(lib.refresh_shadow_replay(&mut shadow,&wrong).is_err());assert_eq!(shadow.state(),&old);
+    let audit=lib.refresh_shadow_replay(&mut shadow,&next).unwrap();assert_eq!(audit.retracted,BTreeSet::from([a,patch,child,run]));
     let reference=lib.mixed_replay(scope).unwrap();
     assert_eq!(reference.collision_report().unwrap().blocked(),&next.affected);
+    assert_eq!(shadow.state(),&reference);
     assert!(reference.accepted().contains_key(&independent));
     assert_eq!(next.report,lib.verify_journal_index(scope).unwrap());
     let no_op=lib.update_journal_index(scope).unwrap();

@@ -4,6 +4,8 @@ mod model;
 mod replay;
 mod budget;
 mod index;
+mod shadow;
+pub use shadow::{ShadowReplay,ShadowReplayError,ShadowReplayUpdate};
 pub use index::{JournalIndexReport,JournalIndexUpdate};
 pub(crate) use index::IndexedFact;
 mod recovery;

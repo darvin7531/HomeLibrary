@@ -97,6 +97,18 @@ impl Library {
         self.db.verify_journal_index(scope,&self.root)
     }
 
+    /// Diagnostic session over one verified immutable source snapshot.
+    /// Never used for current reads, authoring, admission or ACK.
+    pub fn begin_shadow_replay(&self,scope:Scope)->Result<crate::mixed_journal::ShadowReplay>{
+        self.db.begin_shadow_replay(scope)
+    }
+    /// Compare incremental status evaluation with full reference replay and
+    /// the independently verified sidecar update. Session changes only on parity.
+    pub fn refresh_shadow_replay(&self,shadow:&mut crate::mixed_journal::ShadowReplay,
+        index:&crate::mixed_journal::JournalIndexUpdate)->Result<crate::mixed_journal::ShadowReplayUpdate>{
+        self.db.refresh_shadow_replay(shadow,index)
+    }
+
     /// Full immutable records, including catalog and archived evidence.
     /// No trust admission or durable ACK.
     pub fn mixed_records(&self,scope:Scope)->Result<Vec<Vec<u8>>>{self.db.mixed_records(scope)}
