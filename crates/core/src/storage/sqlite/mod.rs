@@ -1,6 +1,7 @@
 mod backup;
 mod catalog;
 mod imports;
+mod jobs;
 pub(crate) use imports::ImportIntent;
 mod migrations;
 mod progress;

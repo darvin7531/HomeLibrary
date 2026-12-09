@@ -1,5 +1,5 @@
 use super::{RuntimeHandle, Ticket, queue::{Lane, Work}};
-use crate::{BackupReport, Book, Checkpoint, Identity, ImportStatus, RecoveryPage, RecoveryReport, Result, Verification};
+use crate::{BackupReport, Book, Checkpoint, DurableJob, DurableJobPage, Identity, ImportStatus, RecoveryPage, RecoveryReport, Result, Verification};
 use std::path::Path;
 
 impl RuntimeHandle {
@@ -25,6 +25,29 @@ impl RuntimeHandle {
     }
     pub fn startup_recovery(&self) -> Result<Ticket<RecoveryReport>> {
         self.submit(Lane::Control, |lib| Ok(lib.startup_recovery()))
+    }
+    pub fn enqueue_import(&self,id:impl Into<String>,title:impl Into<String>) -> Result<Ticket<DurableJob>> {
+        let (id,title)=(id.into(),title.into());
+        self.submit(Lane::Control,move |lib| lib.enqueue_import(&id,&title))
+    }
+    pub fn durable_job(&self,id:impl Into<String>) -> Result<Ticket<DurableJob>> {
+        let id=id.into();
+        self.submit(Lane::Control,move |lib| lib.durable_job(&id))
+    }
+    pub fn durable_jobs(&self,after:impl Into<String>,limit:usize) -> Result<Ticket<DurableJobPage>> {
+        let after=after.into();
+        self.submit(Lane::Control,move |lib| lib.durable_jobs(&after,limit))
+    }
+    pub fn execute_queued_import(&self,id:impl Into<String>,path:impl AsRef<Path>) -> Result<Ticket<Book>> {
+        let path=std::path::absolute(path.as_ref())?;
+        let (ticket,reply)=super::ticket::pair();
+        self.scheduler.push_work(Lane::Bulk,Work::ExecuteQueuedImport(id.into(),path,reply))?;
+        Ok(ticket)
+    }
+    // Serialize cancellation with execution, not with unrelated control reads.
+    pub fn cancel_queued_import(&self,id:impl Into<String>) -> Result<Ticket<DurableJob>> {
+        let id=id.into();
+        self.submit(Lane::Bulk,move |lib| lib.cancel_queued_import(&id))
     }
     pub fn retry_import(&self, id: impl Into<String>) -> Result<Ticket<Book>> {
         let (ticket, reply) = super::ticket::pair();

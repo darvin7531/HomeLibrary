@@ -31,6 +31,11 @@ enum Command {
     Verify,
     Imports,
     RecoveryStatus,
+    QueueImport { id: String, title: String },
+    Jobs { #[arg(long, default_value="")] after: String, #[arg(long,default_value_t=16)] limit: usize },
+    Job { id: String },
+    RunImport { id: String, path: PathBuf },
+    CancelImport { id: String },
     Recover { #[arg(long, default_value_t = 0)] after: i64, #[arg(long, default_value_t = 8)] limit: usize },
     RetryImport { id: String },
     Backup { destination: PathBuf },
@@ -75,6 +80,11 @@ fn run(args: Args) -> Result<()> {
         Command::Imports => {
             for job in library.import_status()?.wait()? { println!("{:?}", job); }
         }
+        Command::QueueImport { id,title } => println!("{:?}",library.enqueue_import(id,title)?.wait()?),
+        Command::Jobs { after,limit } => println!("{:?}",library.durable_jobs(after,limit)?.wait()?),
+        Command::Job { id } => println!("{:?}",library.durable_job(id)?.wait()?),
+        Command::RunImport { id,path } => println!("{:?}",library.execute_queued_import(id,path)?.wait()?),
+        Command::CancelImport { id } => println!("{:?}",library.cancel_queued_import(id)?.wait()?),
         Command::RecoveryStatus => println!("{:?}", library.startup_recovery()?.wait()?),
         Command::RetryImport { id } => println!("{:?}", library.retry_import(id)?.wait()?),
         Command::Recover { after, limit } => {

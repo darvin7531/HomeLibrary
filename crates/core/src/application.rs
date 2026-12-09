@@ -5,6 +5,7 @@ use std::path::Path;
 pub(crate) mod imports;
 pub(crate) mod backup;
 mod checkpoint;
+mod jobs;
 pub(crate) mod reading;
 
 pub struct Library {

@@ -2,7 +2,7 @@
 //! open only its own standalone copy. Completion is delivered
 //! through the owner's reserved slot, not the public admission queue.
 use super::{queue::{Scheduler, Work}, ticket::Reply};
-use crate::{BackupReport, Book, Library, Result, Verification, application::{backup::PreparedBackup, imports::{ImportFiles, ImportIntent}, reading::ReadFiles}};
+use crate::{BackupReport, Book, DurableJob, Library, Result, Verification, application::{backup::PreparedBackup, imports::{ImportFiles, ImportIntent}, reading::ReadFiles}};
 use std::{path::PathBuf, sync::mpsc, thread};
 
 pub(super) struct ImportRequest {
@@ -15,6 +15,7 @@ pub(super) enum IoPhase { Stage, Publish, Cleanup, Read, Verify, BackupCopy }
 
 enum IoJob {
     Stage(ImportRequest),
+    StageReserved(DurableJob, PathBuf, Reply<Book>),
     Publish(ImportIntent, Reply<Book>),
     Cleanup(ImportIntent, Book, Reply<Book>),
     Read(Book, Reply<String>),
@@ -37,6 +38,10 @@ fn file_loop(files: ImportFiles, reads: ReadFiles, receiver: mpsc::Receiver<IoJo
             IoJob::Stage(request) => {
                 before(IoPhase::Stage);
                 IoDone::Staged(files.stage(&request.path), request.reply)
+            }
+            IoJob::StageReserved(job, path, reply) => {
+                before(IoPhase::Stage);
+                IoDone::Staged(files.stage_reserved(&path,job),reply)
             }
             IoJob::Publish(intent, reply) => {
                 before(IoPhase::Publish);
@@ -93,6 +98,14 @@ pub(super) fn run(library: &mut Library, scheduler: &Scheduler, before: impl FnM
                     request.reply.start();
                     active = true;
                     dispatch(&sender, IoJob::Stage(request));
+                }
+                Work::ExecuteQueuedImport(id,path,reply) => {
+                    assert!(!active);
+                    reply.start();
+                    match library.prepare_queued_import(&id) {
+                        Ok(job) => { active=true; dispatch(&sender,IoJob::StageReserved(job,path,reply)); }
+                        Err(error) => reply.finish(Err(error)),
+                    }
                 }
                 Work::RetryImport(id, reply) => {
                     assert!(!active);

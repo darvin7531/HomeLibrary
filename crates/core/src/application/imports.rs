@@ -1,5 +1,5 @@
 use super::Library;
-use crate::{Book, Error, ImportStatus, RecoveryPage, RecoveryReport, Result, storage::cas::Cas};
+use crate::{Book, DurableJob, Error, ImportStatus, RecoveryPage, RecoveryReport, Result, storage::cas::Cas};
 pub(crate) use crate::storage::sqlite::ImportIntent;
 use std::path::Path;
 use uuid::Uuid;
@@ -14,6 +14,13 @@ impl ImportFiles {
     pub(crate) fn stage(&self, source: &Path) -> Result<ImportIntent> {
         let title = text_title(source)?;
         self.stage_named(source, title)
+    }
+
+    pub(crate) fn stage_reserved(&self, source: &Path, job: DurableJob) -> Result<ImportIntent> {
+        text_title(source)?;
+        let mut intent = self.stage_named(source, &job.title)?;
+        intent.id = job.id;
+        Ok(intent)
     }
 
     fn stage_named(&self, source: &Path, title: &str) -> Result<ImportIntent> {
@@ -79,7 +86,7 @@ impl Library {
         }
     }
 
-    fn complete_import(&mut self, intent: &ImportIntent) -> Result<Book> {
+    pub(super) fn complete_import(&mut self, intent: &ImportIntent) -> Result<Book> {
         let files = self.import_files();
         let book = self.settle_import(intent, files.publish(intent))?;
         files.cleanup(intent);

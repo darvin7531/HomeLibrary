@@ -12,6 +12,7 @@ pub(super) enum Work {
     Local(Task),
     Import(ImportRequest),
     RetryImport(String, Reply<crate::Book>),
+    ExecuteQueuedImport(String, PathBuf, Reply<crate::Book>),
     Read(String, Reply<String>),
     Verify(Reply<Vec<Verification>>),
     Backup(PathBuf, Reply<BackupReport>),

@@ -98,7 +98,14 @@ fn validate_contents(root: &Path, entries: &Inventory) -> Result<BackupReport> {
         fs::read_to_string(root.join("objects").join(&book.hash))?;
     }
     let conn = rusqlite::Connection::open_with_flags(root.join("library.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let unfinished: i64 = conn.query_row("SELECT count(*) FROM import_job WHERE state!='completed'", [], |r| r.get(0))?;
+    let mut unfinished: i64 = conn.query_row("SELECT count(*) FROM import_job WHERE state!='completed'", [], |r| r.get(0))?;
+    let version: i64 = conn.pragma_query_value(None,"user_version",|r|r.get(0))?;
+    if version >= 3 {
+        let waiting: i64 = conn.query_row(
+            "SELECT count(*) FROM durable_job j WHERE cancelled=0 AND NOT EXISTS (SELECT 1 FROM import_job i WHERE i.id=j.id)",
+            [],|r|r.get(0))?;
+        unfinished = unfinished.checked_add(waiting).ok_or_else(|| Error::Integrity("job count overflow".into()))?;
+    }
     Ok(BackupReport {
         books: books.len(), files: entries.len(),
         bytes: entries.values().try_fold(0u64, |sum, (size, _)| sum.checked_add(*size)).ok_or_else(|| Error::Integrity("backup size overflow".into()))?,

@@ -60,3 +60,30 @@ pub struct RecoveryReport {
 }
 
 pub const STARTUP_RECOVERY_LIMIT: usize = 8;
+
+/// Durable request state, distinct from an in-memory runtime ticket.
+/// AwaitingSource does not promise that any original bytes are preserved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DurableJobState {
+    AwaitingSource,
+    Pending,
+    Interrupted,
+    Completed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DurableJob {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub state: DurableJobState,
+    pub edition_id: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DurableJobPage {
+    pub jobs: Vec<DurableJob>,
+    pub next_after: Option<String>,
+}
