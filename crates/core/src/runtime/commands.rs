@@ -86,6 +86,12 @@ impl RuntimeHandle {
         self.scheduler.push_work(Lane::Bulk,Work::VerifiedTxt(Box::new(super::io::TxtRequest::Resume{scope,edition,run_start,reply})))?;
         Ok(ticket)
     }
+    pub fn catalog_shared_reading_state(&self,scope:Scope,edition:uuid::Uuid,anchor:crate::history::OpId)
+        ->Result<Ticket<crate::mixed_journal::CatalogSharedReadingState>>{
+        let (ticket,reply)=super::ticket::pair();
+        self.scheduler.push_work(Lane::Bulk,Work::VerifiedTxt(Box::new(super::io::TxtRequest::SharedResume{scope,edition,anchor,reply})))?;
+        Ok(ticket)
+    }
     pub fn recovery_preview(&self,source:Scope)->Result<Ticket<crate::mixed_journal::RecoveryPreview>>{
         self.submit(Lane::Bulk,move |lib|lib.recovery_preview(source))
     }
