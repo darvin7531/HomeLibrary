@@ -5,7 +5,7 @@ use super::{ShadowReplay, ShadowReplayError, digest_and_size};
 use crate::{
     catalog::{CatalogError, EntityId, EntityKind},
     history::{OpId, Rejection, Scope},
-    mixed_journal::{MixedRejection, ReplayBudget},
+    mixed_journal::{MixedOperation, MixedRejection, ReplayBudget},
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -166,7 +166,7 @@ mod tests {
     use crate::{
         catalog::{CatalogEvent, CatalogFact, Field, Value},
         history::{Event, Operation, PositionKind, RunKind, TextSpace, OP_SCHEMA},
-        mixed_journal::{CatalogEnvelope, CATALOG_ENVELOPE_SCHEMA, MixedOperation, encode_mixed},
+        mixed_journal::{CatalogEnvelope, CATALOG_ENVELOPE_SCHEMA, encode_mixed},
     };
     use std::collections::BTreeMap;
     use uuid::Uuid;
@@ -212,7 +212,8 @@ mod tests {
                 h.update(Sha256::digest(&bytes));
             }
             let digest_offset = FORMAT.len() + 4 + 32;
-            assert_eq!(&revision[digest_offset..digest_offset+32], h.finalize().as_slice());
+            let expected: [u8;32] = h.finalize().into();
+            assert_eq!(&revision[digest_offset..digest_offset+32], &expected);
             let size_offset = digest_offset + 32 + 8;
             assert_eq!(&revision[size_offset..size_offset+8], &total.to_be_bytes());
             assert_eq!(&revision[..FORMAT.len()], FORMAT);
