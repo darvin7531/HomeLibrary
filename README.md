@@ -143,3 +143,5 @@ E1.23a publishes an existing verified TXT into the catalog atomically with a sco
 E1.23b adds guarded current catalog run/start/resume and file-executor verification for catalog TXT operations. Legacy evidence remains separate. See docs/e1.md.
 
 E1.24a audits local author receipt bindings, reconstructible TXT publication association inventory, and heavy local inventory workload. See docs/e1.md.
+
+E1.24b adds opt-in release density, reading, authored-prefix, graph and aggregate-cap workloads. No production capacity or network admission claim.
