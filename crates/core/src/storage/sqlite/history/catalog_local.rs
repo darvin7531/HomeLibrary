@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 // Integrity checksum, not a MAC or a network authorization token.
-fn binding(scope:Scope,request:Uuid,command:&[u8],record:&[u8])->[u8;32]{
+pub(super) fn binding(scope:Scope,request:Uuid,command:&[u8],record:&[u8])->[u8;32]{
     let mut h=Sha256::new();
     h.update(b"HomeLibrary/catalog-receipt/v1");
     h.update(scope.library.as_bytes());h.update(scope.epoch.as_bytes());
@@ -23,7 +23,7 @@ fn verify_binding(scope:Scope,request:Uuid,command:&[u8],checksum:&[u8],record:&
     }
     Ok(())
 }
-fn retry(conn:&Connection,scope:Scope,origin:Uuid,request:Uuid,command:&[u8;32])->Result<Option<CatalogEnvelope>>{
+pub(super) fn retry(conn:&Connection,scope:Scope,origin:Uuid,request:Uuid,command:&[u8;32])->Result<Option<CatalogEnvelope>>{
     let row=conn.query_row("SELECT o.origin,o.seq,o.record,o.digest,c.command_digest,c.binding_digest
         FROM history_local_request r JOIN history_operation o USING(library,epoch,origin,seq)
         LEFT JOIN catalog_local_request c USING(library,epoch,request)

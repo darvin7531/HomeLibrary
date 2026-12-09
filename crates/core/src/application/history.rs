@@ -30,6 +30,15 @@ impl Library {
     pub fn catalog_append(&mut self,scope:Scope,request:uuid::Uuid,command:&crate::catalog::LocalCatalogCommand)
         ->Result<crate::mixed_journal::CatalogEnvelope>{self.db.catalog_append(scope,request,command)}
 
+    /// Review raw creation seeds in a restored archived scope. These are
+    /// historical evidence, not current or accepted metadata.
+    pub fn recovery_preview(&self,source:Scope)->Result<crate::mixed_journal::RecoveryPreview>{
+        self.db.recovery_preview(source)
+    }
+    /// Explicit one-shot metadata recovery into a new empty local scope.
+    pub fn recover_catalog(&mut self,plan:&crate::mixed_journal::RecoveryPlan)
+        ->Result<Vec<crate::mixed_journal::CatalogEnvelope>>{self.db.recover_catalog(plan)}
+
     /// Atomically save a verified local TXT checkpoint and unpublished draft.
     pub fn save_history_checkpoint(&mut self,write:&DraftWrite)->Result<ProgressDraft>{
         let id=write.edition.to_string();
