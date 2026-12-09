@@ -1,3 +1,4 @@
+mod backup;
 mod catalog;
 mod imports;
 pub(crate) use imports::ImportIntent;

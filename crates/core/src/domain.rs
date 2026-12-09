@@ -34,3 +34,11 @@ pub struct ImportStatus {
     pub state: String,
     pub error: Option<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupReport {
+    pub books: usize,
+    pub files: usize,
+    pub bytes: u64,
+    pub unfinished_imports: usize,
+}

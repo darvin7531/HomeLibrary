@@ -3,8 +3,10 @@ use crate::storage::{RootLock, cas::Cas, sqlite::Db};
 use crate::{Book, Checkpoint, Error, Identity, Result, Verification};
 use std::path::Path;
 mod imports;
+mod backup;
 
 pub struct Library {
+    root: std::path::PathBuf,
     db: Db,
     cas: Cas,
     // Drop the database before releasing the process lock.
@@ -15,6 +17,9 @@ impl Library {
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref();
         let lock = RootLock::acquire(root)?;
+        if root.join(".restore-incomplete").try_exists()? || root.join("manifest.tsv").try_exists()? {
+            return Err(Error::Integrity("incomplete restore or backup directory; use restore into a new root".into()));
+        }
         let initialized = root.join(".initialized").try_exists()?;
         let db_path = root.join("library.db");
         if !db_path.try_exists()? {
@@ -39,7 +44,7 @@ impl Library {
             marker.sync_all()?;
             crate::storage::sync_dir(root)?;
         }
-        let mut library = Self { db, cas, _lock: lock };
+        let mut library = Self { root: root.canonicalize()?, db, cas, _lock: lock };
         library.recover_imports()?;
         Ok(library)
     }

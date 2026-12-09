@@ -26,9 +26,24 @@ enum Command {
     Resume { edition_id: String },
     Verify,
     Imports,
+    Backup { destination: PathBuf },
+    VerifyBackup { snapshot: PathBuf },
+    RestoreBackup { snapshot: PathBuf },
 }
 
 fn run(args: Args) -> Result<()> {
+    // Static snapshot commands must not initialize the destination first.
+    match &args.command {
+        Command::VerifyBackup { snapshot } => {
+            println!("{:?}", Library::verify_backup(snapshot)?);
+            return Ok(());
+        }
+        Command::RestoreBackup { snapshot } => {
+            println!("{:?}", Library::restore_backup(snapshot, &args.root)?);
+            return Ok(());
+        }
+        _ => {}
+    }
     let mut library = Library::open(args.root)?;
     match args.command {
         Command::Init => println!("{:?}", library.identity()?),
@@ -50,6 +65,8 @@ fn run(args: Args) -> Result<()> {
         Command::Imports => {
             for job in library.import_status()? { println!("{:?}", job); }
         }
+        Command::Backup { destination } => println!("{:?}", library.backup(destination)?),
+        Command::VerifyBackup { .. } | Command::RestoreBackup { .. } => unreachable!(),
         Command::Verify => {
             let reports = library.verify()?;
             for report in &reports {
