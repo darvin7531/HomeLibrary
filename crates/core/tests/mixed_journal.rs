@@ -253,12 +253,17 @@ fn shadow_reuses_unaffected_statuses_but_rebuilds_catalog_visibility(){
     ops.push(catalog(delete,CatalogEvent::Delete{entity,generation:a}));
     let update=s.refresh(ops.clone()).unwrap();
     assert_eq!(update.affected,BTreeSet::from([delete]));
-    assert_eq!(update.evaluated,1);assert_eq!(update.reseeded_catalog,2);
+    assert_eq!(update.evaluated,1);assert_eq!(update.reseeded_catalog,0);
+    assert_eq!(update.rebuilt_entities,BTreeSet::from([entity]));
+    assert_eq!(update.projected_catalog_facts,2);
+    assert_eq!(update.parent_visibility_changed,BTreeSet::from([edition]));
     assert!(s.state().catalog().unwrap().entities[&edition].hidden_by_parent);
     ops.push(catalog(restore,CatalogEvent::NewGeneration{entity,parents:BTreeSet::from([a]),
         acknowledged_deletes:BTreeSet::from([delete]),source:a,fields:title("restored")}));
     let update=s.refresh(ops.clone()).unwrap();
     assert_eq!(update.affected,BTreeSet::from([restore]));
+    assert_eq!(update.rebuilt_entities,BTreeSet::from([entity]));
+    assert_eq!(update.parent_visibility_changed,BTreeSet::from([edition]));
     assert!(!s.state().catalog().unwrap().entities[&edition].hidden_by_parent);
     assert_eq!(s.state(),&mix(&ops));
 }
@@ -279,4 +284,76 @@ fn shadow_failed_refresh_is_atomic_and_legacy_transition_is_checked(){
     let overflow=(0..MAX_MIXED_OPERATIONS).map(|i|create(key(100+i as u128,1),work(100+i as u128)));
     assert!(matches!(s.refresh(ops.iter().cloned().chain(overflow)),Err(ShadowReplayError::Replay(MixedError::Capacity))));
     assert_eq!(s.state(),&before);
+}
+
+#[test]
+fn shadow_entity_local_rebuild_preserves_historical_versions_and_retracts_a_clear(){
+    let e=work(50);let a=key(10,1);let p=key(20,1);let q=key(30,1);
+    let cause=key(40,1);let clear=key(40,2);let rival=key(5,1);
+    let mut ops=vec![create(a,e),patch(p,e,a,BTreeMap::from([(Field::Title,field("same",&[a]))])),
+        patch(q,e,a,BTreeMap::from([(Field::Title,field("same",&[a]))])),create(cause,work(51)),
+        patch(clear,e,a,BTreeMap::from([(Field::Title,FieldPatch{value:None,observed:BTreeSet::from([p,q])})])),
+        create(key(90,1),work(99))];
+    let mut shadow=ShadowReplay::bootstrap(scope(),ops.clone()).unwrap();
+    assert_eq!(shadow.state().catalog().unwrap().entities[&e].generations[&a].fields[&Field::Title].alternatives,
+        BTreeMap::from([(None,BTreeSet::from([clear]))]));
+    ops.push(create(rival,work(51)));
+    let update=shadow.refresh(ops.clone()).unwrap();
+    assert_eq!(update.retracted,BTreeSet::from([cause,clear]));
+    assert_eq!(update.rebuilt_entities,BTreeSet::from([e,work(51)]));
+    assert_eq!(update.projected_catalog_facts,3);
+    assert_eq!(shadow.state().diagnostic_catalog().entities[&e].generations[&a].fields[&Field::Title].alternatives,
+        BTreeMap::from([(Some(Value::Text("same".into())),BTreeSet::from([p,q]))]));
+    // An observed superseded seed is still a valid historical version.
+    let late=key(60,1);
+    ops.push(patch(late,e,a,BTreeMap::from([(Field::Title,field("late",&[a]))])));
+    let update=shadow.refresh(ops.clone()).unwrap();assert_eq!(update.rebuilt_entities,BTreeSet::from([e]));
+    assert_eq!(update.projected_catalog_facts,4);
+    assert!(shadow.state().accepted().contains_key(&late));assert_eq!(shadow.state(),&mix(&ops));
+}
+#[test]
+fn shadow_exact_reference_validation_matches_catalog_reducer_rejections(){
+    let a=key(10,1);let b=key(20,1);let edition=key(30,1);let delete=key(40,1);
+    let e=work(1);let other=work(2);let child=EntityId{kind:EntityKind::Edition,id:u(3)};
+    let mut ops=vec![create(a,e),create(b,other),
+        catalog(edition,CatalogEvent::Create{entity:child,parent:Some(a),fields:title("edition")}),
+        catalog(delete,CatalogEvent::Delete{entity:other,generation:b})];
+    let mut s=ShadowReplay::bootstrap(scope(),ops.clone()).unwrap();
+    let invalid=[
+        patch(key(50,1),e,b,BTreeMap::from([(Field::Title,field("wrong",&[b]))])),
+        patch(key(51,1),e,a,BTreeMap::from([(Field::Author,field("wrong",&[a]))])),
+        catalog(key(52,1),CatalogEvent::Create{entity:EntityId{kind:EntityKind::Edition,id:u(4)},parent:Some(edition),fields:Fields::new()}),
+        catalog(key(53,1),CatalogEvent::Delete{entity:e,generation:delete}),
+        catalog(key(54,1),CatalogEvent::NewGeneration{entity:e,parents:BTreeSet::from([a]),acknowledged_deletes:BTreeSet::from([delete]),source:a,fields:Fields::new()}),
+        catalog(key(55,1),CatalogEvent::NewGeneration{entity:e,parents:BTreeSet::from([b]),acknowledged_deletes:BTreeSet::new(),source:a,fields:Fields::new()}),
+    ];
+    for op in invalid{
+        let id=op.id();ops.push(op);let update=s.refresh(ops.clone()).unwrap();
+        assert_eq!(update.projected_catalog_facts,0);assert!(update.rebuilt_entities.is_empty());
+        assert!(matches!(s.state().rejected()[&id],MixedRejection::Catalog(CatalogError::Invalid(..))));
+        assert_eq!(s.state(),&mix(&ops));
+    }
+}
+#[test]
+fn shadow_run_membership_retains_exact_choices_and_global_incomplete_mask(){
+    let r=key(10,1);let p=key(10,2);let q=key(20,1);let pick=key(30,1);
+    let other=key(40,1);let other_pos=key(40,2);
+    let mut ops=vec![run(r).into(),pos(p,r,20,None).into(),pos(q,r,30,None).into(),
+        run(other).into(),pos(other_pos,other,50,None).into()];
+    let mut s=ShadowReplay::bootstrap(scope(),ops.clone()).unwrap();
+    let choice=Operation{scope:scope(),id:pick,schema:OP_SCHEMA,delivery:BTreeMap::new(),
+        event:Event::ResumeChosen{run_start:r,policy:RESUME_POLICY,candidates:BTreeSet::from([p,q]),
+            selected:p,supersedes_choices:BTreeSet::new()}};
+    ops.push(choice.into());let update=s.refresh(ops.clone()).unwrap();
+    assert_eq!(update.changed_runs,BTreeSet::from([r]));assert_eq!(update.projected_catalog_facts,0);
+    assert_eq!(s.history(r).unwrap().recommendation,Recommendation::Auto{candidate:p,byte_offset:20,reason:ResumeReason::ExplicitChoice});
+    assert_eq!(s.history(r),s.state().history(r));assert_eq!(s.history(other),s.state().history(other));
+    assert_eq!(s.history(p),Err(HistoryError::NotRun(p)));
+    let missing=key(80,1);
+    ops.push(create(key(80,2),work(80)));let update=s.refresh(ops.clone()).unwrap();
+    assert!(update.changed_runs.is_empty());assert_eq!(s.history(other).unwrap().recommendation,Recommendation::Incomplete);
+    assert_eq!(s.history(r),s.state().history(r));
+    ops.push(create(missing,work(81)));let update=s.refresh(ops.clone()).unwrap();
+    assert!(update.changed_runs.is_empty());assert_eq!(s.history(other),s.state().history(other));
+    assert_eq!(s.history(r).unwrap().recommendation,Recommendation::Auto{candidate:p,byte_offset:20,reason:ResumeReason::ExplicitChoice});
 }

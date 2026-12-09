@@ -240,16 +240,20 @@ fn shadow(root:&Path)->Result{
     let t=Instant::now();let index=lib.update_journal_index(scope)?;metric("shadow_index_patch",t);
     let t=Instant::now();let update=lib.refresh_shadow_replay(&mut shadow,&index)?;metric("shadow_refresh_patch_with_reference",t);
     assert_eq!(update.affected.len(),1);assert_eq!(update.evaluated,1);assert!(update.retracted.is_empty());
-    println!("AUDIT_SHADOW patch affected={} evaluated={} reseeded_catalog={} retracted={}",
-        update.affected.len(),update.evaluated,update.reseeded_catalog,update.retracted.len());
+    assert_eq!(update.rebuilt_entities.len(),1);assert_eq!(update.projected_catalog_facts,3);
+    println!("AUDIT_SHADOW patch affected={} evaluated={} rebuilt_entities={} projected_catalog_facts={} retracted={}",
+        update.affected.len(),update.evaluated,update.rebuilt_entities.len(),update.projected_catalog_facts,update.retracted.len());
+    let t=Instant::now();assert_eq!(shadow.history(id(101,2)),shadow.state().history(id(101,2)));metric("shadow_run_compare",t);
     let t=Instant::now();assert_eq!(shadow.state(),&lib.mixed_replay(scope)?);metric("shadow_full_reference_patch",t);
     let rival=cat(scope,id(5,1),CatalogEvent::Create{entity:work(10000),parent:None,fields:seed(64)});
     lib.mixed_store(scope,&[bytes(rival)?])?;
     let t=Instant::now();let index=lib.update_journal_index(scope)?;metric("shadow_index_collision",t);
     let t=Instant::now();let update=lib.refresh_shadow_replay(&mut shadow,&index)?;metric("shadow_refresh_collision_with_reference",t);
     assert_eq!(update.affected.len(),5);assert_eq!(update.evaluated,2);assert_eq!(update.retracted.len(),4);
-    println!("AUDIT_SHADOW collision affected={} evaluated={} reseeded_catalog={} retracted={}",
-        update.affected.len(),update.evaluated,update.reseeded_catalog,update.retracted.len());
+    assert_eq!(update.rebuilt_entities.len(),1);assert_eq!(update.projected_catalog_facts,0);
+    assert_eq!(update.changed_runs.len(),1);
+    println!("AUDIT_SHADOW collision affected={} evaluated={} rebuilt_entities={} projected_catalog_facts={} retracted={}",
+        update.affected.len(),update.evaluated,update.rebuilt_entities.len(),update.projected_catalog_facts,update.retracted.len());
     let t=Instant::now();assert_eq!(shadow.state(),&lib.mixed_replay(scope)?);metric("shadow_full_reference_collision",t);
     assert!(shadow.state().catalog().is_none());rss("shadow");Ok(())
 }

@@ -155,3 +155,5 @@ E1.25a introduces an explicit disposable on-disk journal fact/dependency index f
 E1.25b supports explicit incremental sidecar writes with full source parity and conservative reverse invalidation candidates. No change to authoritative acceptance.
 
 E1.25c1 adds reference-checked shadow incremental admission and sidecar delta parity. Current authoritative replay unchanged; catalog materialization remains full.
+
+E1.25c2 shadow refresh materializes changed catalog entities only and indexes exact accepted run membership, with independent full reference parity.
