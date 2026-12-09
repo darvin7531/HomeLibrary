@@ -19,6 +19,12 @@ impl JournalState {
             },
         }
     }
+    pub(super) fn collision_blocked(&self,id:&OpId)->bool{
+        match self{
+            Self::Legacy(_)=>false,
+            Self::Mixed(state)=>state.collision_report().is_some_and(|report|report.blocked().contains(id)),
+        }
+    }
     pub(super) fn frontier(&self,origin:Uuid)->u64{
         match self {
             Self::Legacy(state)=>state.frontier.get(&origin),

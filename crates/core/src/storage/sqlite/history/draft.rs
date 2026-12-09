@@ -1,4 +1,4 @@
-use super::{parse_uuid,local::identity_uuid,replay::{JournalState,load_state}};
+use super::{decoded,parse_uuid,local::identity_uuid,replay::{JournalState,load_state}};
 use crate::{Book,Checkpoint,Error,Result,history::*};
 use crate::storage::sqlite::{Db,progress::write_checkpoint};
 use rusqlite::{Connection,OptionalExtension,TransactionBehavior,params};
@@ -35,6 +35,29 @@ fn validate_run_fact(op:&Operation,draft:&ProgressDraft,book:&Book,profile:Optio
         return Err(Error::Invalid("draft does not match local edition/run/profile".into()));
     }
     Ok(())
+}
+
+/// Snapshot integrity is not semantic admission. For a collision-blocked
+/// run, verify the original immutable RunStarted and exact local coordinates
+/// as quarantined evidence, not an accepted run. All other invalid/pending
+/// references still fail closed. No mutation path uses this exception.
+pub(super) fn validate_snapshot_run(conn:&Connection,state:&JournalState,draft:&ProgressDraft,
+    book:&Book,profile:Option<Uuid>)->Result<bool>{
+    if state.accepted_history(&draft.run_start).is_some(){
+        validate_run(state,draft,book,profile)?;
+        return Ok(false);
+    }
+    if !state.collision_blocked(&draft.run_start){
+        return Err(Error::Integrity("snapshot draft or producer requires an accepted or collision-blocked run".into()));
+    }
+    let id=draft.run_start;
+    let (record,digest):(Vec<u8>,Vec<u8>)=conn.query_row(
+        "SELECT record,digest FROM history_operation WHERE library=?1 AND epoch=?2 AND origin=?3 AND seq=?4",
+        params![draft.scope.library.as_bytes().as_slice(),draft.scope.epoch.as_bytes().as_slice(),
+            id.origin.as_bytes().as_slice(),id.seq as i64],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let op=decoded(draft.scope,id.origin.as_bytes(),id.seq as i64,&record,&digest)?;
+    validate_run_fact(&op,draft,book,profile)?;
+    Ok(true)
 }
 
 pub(super) fn has_run_draft(conn:&Connection,scope:Scope,run:OpId)->Result<bool>{
@@ -112,11 +135,12 @@ impl Db {
         Ok(draft)
     }
 
-    pub(in crate::storage::sqlite) fn verify_drafts(&self)->Result<()>{
+    pub(in crate::storage::sqlite) fn verify_drafts(&self)->Result<usize>{
         let total:i64=self.conn.query_row("SELECT count(*) FROM history_draft",[],|r|r.get(0))?;
         if total>MAX_HISTORY_DRAFTS as i64{return Err(Error::Integrity("draft capacity exceeded".into()));}
         let profile=identity_uuid(&self.identity()?.profile_id)?;
         let mut seen=0;
+        let mut quarantined=0;
         for entry in self.checked_scopes()?{
             let scope=entry.scope;
             let mut stmt=self.conn.prepare("SELECT edition_id FROM history_draft WHERE library=?1 AND epoch=?2 ORDER BY edition_id")?;
@@ -129,7 +153,7 @@ impl Db {
                 let draft=read_draft(&self.conn,scope,edition)?
                     .ok_or_else(||Error::Integrity("draft missing".into()))?;
                 let book=self.get(&id)?;
-                validate_run(&state,&draft,&book,entry.active.then_some(profile))?;
+                if validate_snapshot_run(&self.conn,&state,&draft,&book,entry.active.then_some(profile))?{quarantined+=1;}
                 if entry.active&&self.checkpoint(&id)?!=draft.checkpoint{
                     return Err(Error::Integrity("active draft/checkpoint mismatch".into()));
                 }
@@ -137,6 +161,6 @@ impl Db {
             }
         }
         if seen!=total{return Err(Error::Integrity("draft inventory mismatch".into()));}
-        Ok(())
+        Ok(quarantined)
     }
 }

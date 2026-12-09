@@ -102,6 +102,8 @@ fn validate_contents(root: &Path, entries: &Inventory) -> Result<BackupReport> {
         books: snapshot.books.len(), files: entries.len(),
         bytes: entries.values().try_fold(0u64, |sum, (size, _)| sum.checked_add(*size)).ok_or_else(|| Error::Integrity("backup size overflow".into()))?,
         unfinished_imports: snapshot.unfinished_imports,
+        quarantined_drafts:snapshot.quarantined_drafts,
+        quarantined_producers:snapshot.quarantined_producers,
     })
 }
 

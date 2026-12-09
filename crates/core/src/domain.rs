@@ -41,6 +41,10 @@ pub struct BackupReport {
     pub files: usize,
     pub bytes: u64,
     pub unfinished_imports: usize,
+    /// Verified immutable reading evidence blocked by catalog collision;
+    /// not usable as accepted progress. Restore archives the original scope.
+    pub quarantined_drafts:usize,
+    pub quarantined_producers:usize,
 }
 
 /// Cursor for a single E0 data root, valid until an external DB rewrite.

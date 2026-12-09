@@ -106,7 +106,9 @@ fn competing_entity_create_retains_both_facts_without_arrival_winner(){
     let a=bytes(&create(scope,id(10,1),entity(50),"a"));
     let b=bytes(&create(scope,id(20,1),entity(50),"b"));
     assert_eq!(lib.mixed_store(scope,&[b.clone(),a.clone()]).unwrap().inserted,2);
-    assert!(lib.mixed_replay(scope).is_err());assert!(lib.catalog_append(scope,u(1),&local()).is_err());
+    let state=lib.mixed_replay(scope).unwrap();
+    assert!(state.collision_report().is_some()&&state.catalog().is_none());
+    assert!(lib.catalog_append(scope,u(1),&local()).is_err());
     assert_eq!(lib.mixed_records(scope).unwrap(),vec![a,b]);
 }
 

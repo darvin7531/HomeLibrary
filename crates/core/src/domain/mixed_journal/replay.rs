@@ -32,9 +32,10 @@ pub(super) fn validate(scope: Scope, op: &MixedOperation) -> Result<usize> {
 /// A deterministic finite reference replay with one contiguous origin stream.
 /// History and catalog semantic validation are separate from transport
 /// predecessor/delivery dependencies. Invalid semantic operations do not
-/// release their waiters. An identity collision between entity creation
-/// facts fails the entire input (including pending creates); never choose
-/// an arrival-order winner. No trust/authorization or persistence.
+/// release their waiters. All competing entity creations are quarantined
+/// (even when one is pending); their dependents cannot advance. Independent
+/// prefixes may still replay, but the current catalog is withheld. Never
+/// choose an arrival-order winner. No trust/authorization or persistence.
 pub fn replay_mixed(scope: Scope, input: impl IntoIterator<Item = MixedOperation>) -> Result<MixedReplay> {
     if scope.library.is_nil() || scope.epoch.is_nil() { return Err(MixedError::InvalidScope); }
     let mut remaining = BTreeMap::<OpId, MixedOperation>::new();
@@ -62,25 +63,40 @@ pub fn replay_mixed(scope: Scope, input: impl IntoIterator<Item = MixedOperation
             accepted:old.accepted.into_iter().map(|(id,op)|(id,op.into())).collect(),
             frontier:old.frontier,
             rejected:old.rejected.into_iter().map(|(id,reason)|(id,MixedRejection::History(reason))).collect(),
-            pending:old.pending,catalog:Default::default(),
+            pending:old.pending,catalog:Default::default(),collisions:None,
         });
     }
 
-    let mut creations = BTreeMap::new();
+    let mut creations = BTreeMap::<_,BTreeSet<OpId>>::new();
     let mut pending = BTreeMap::<OpId, BTreeSet<OpId>>::new();
     let mut waiters = BTreeMap::<OpId, BTreeSet<OpId>>::new();
     let mut ready = BTreeSet::new();
     for (id, op) in &remaining {
         if let MixedOperation::Catalog(c) = op
-            && let CatalogEvent::Create { entity, .. } = &c.fact.event
-            && let Some(previous) = creations.insert(*entity, *id) {
-            return Err(MixedError::CompetingCreation(*entity, previous, *id));
+            && let CatalogEvent::Create { entity, .. } = &c.fact.event {
+            creations.entry(*entity).or_default().insert(*id);
         }
         let deps = op.required();
         if deps.is_empty() { ready.insert(*id); }
         for dep in &deps { waiters.entry(*dep).or_default().insert(*id); }
         pending.insert(*id, deps);
     }
+
+    creations.retain(|_,ids|ids.len()>1);
+    let roots=creations.iter().flat_map(|(entity,ids)|ids.iter().map(move |id|(*id,*entity)))
+        .collect::<BTreeMap<_,_>>();
+    // Walk the existing bounded reverse graph once. Missing predecessors do
+    // not hide a collision root; no per-root traversal or fabricated gaps.
+    let mut blocked=roots.keys().copied().collect::<BTreeSet<_>>();
+    let mut queue=blocked.iter().copied().collect::<std::collections::VecDeque<_>>();
+    while let Some(id)=queue.pop_front(){
+        if let Some(dependents)=waiters.get(&id){
+            for dependent in dependents{
+                if blocked.insert(*dependent){queue.push_back(*dependent);}
+            }
+        }
+    }
+    let collisions=(!creations.is_empty()).then_some(CollisionReport{creations,blocked});
 
     let mut accepted = BTreeMap::<OpId, MixedOperation>::new();
     let mut history_facts = BTreeMap::<OpId, Operation>::new();
@@ -90,6 +106,10 @@ pub fn replay_mixed(scope: Scope, input: impl IntoIterator<Item = MixedOperation
     while let Some(id) = ready.pop_first() {
         let op = remaining.remove(&id).expect("ready operation");
         pending.remove(&id);
+        if let Some(entity)=roots.get(&id){
+            rejected.insert(id,MixedRejection::CompetingCreation(*entity));
+            continue;
+        }
         let result = match &op {
             MixedOperation::History(h) => {
                 if h.event.semantic_dependencies().any(|d| !history_facts.contains_key(&d)) {
@@ -125,5 +145,5 @@ pub fn replay_mixed(scope: Scope, input: impl IntoIterator<Item = MixedOperation
             }
         }
     }
-    Ok(MixedReplay { accepted, frontier, rejected, pending, catalog: reducer.finish() })
+    Ok(MixedReplay { accepted, frontier, rejected, pending, catalog: reducer.finish(), collisions })
 }
