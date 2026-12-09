@@ -1,0 +1,9 @@
+[package]
+name = "homelibrary-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+homelibrary-core = { path = "../../crates/core" }
+clap.workspace = true

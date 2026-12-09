@@ -1,0 +1,40 @@
+mod catalog;
+mod migrations;
+mod progress;
+
+use crate::{Error, Identity, Result};
+use rusqlite::Connection;
+use std::path::Path;
+use std::time::Duration;
+
+pub(crate) struct Db {
+    conn: Connection,
+}
+
+impl Db {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
+        // Conservative floor: refuse older versions, even if a backport is patched.
+        if rusqlite::version_number() < 3_051_003 {
+            return Err(Error::Schema("SQLite 3.51.3 or later required".into()));
+        }
+        let mut conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        migrations::apply(&mut conn)?;
+        let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(Error::Schema("WAL mode unavailable".into()));
+        }
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        conn.execute("UPDATE import_job SET state='interrupted' WHERE state='pending'", [])?;
+        Ok(Self { conn })
+    }
+
+    pub(crate) fn identity(&self) -> Result<Identity> {
+        Ok(self.conn.query_row(
+            "SELECT library_id, profile_id, origin_id FROM identity WHERE singleton=1",
+            [],
+            |r| Ok(Identity { library_id: r.get(0)?, profile_id: r.get(1)?, origin_id: r.get(2)? }),
+        )?)
+    }
+}

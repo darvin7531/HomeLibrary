@@ -1,3 +1,21 @@
 # HomeLibrary
 
-Local-first personal library for Linux and Android. E0: local Rust core prototype; no network or graphical application yet.
+Local-first personal library for Linux and Android. This is the E0 local-only prototype, not a released application.
+
+## Run
+
+Install current stable Rust and a C compiler (bundled SQLite). From the repository:
+
+```sh
+cargo test --workspace
+cargo run -p homelibrary-cli -- --root ./demo init
+cargo run -p homelibrary-cli -- --root ./demo import ./tests/fixtures/sample.txt
+cargo run -p homelibrary-cli -- --root ./demo list
+cargo run -p homelibrary-cli -- --root ./demo checkpoint <edition-id> 5
+cargo run -p homelibrary-cli -- --root ./demo resume <edition-id>
+cargo run -p homelibrary-cli -- --root ./demo verify
+```
+
+Position is a UTF-8 **byte offset** for the E0 text fixture only, not a page number. Only nonempty UTF-8 TXT up to 16 MiB is accepted; no DRM, audio or EPUB support yet. Imports preserve originals. Same bytes in one root reuse the edition. Two roots are independent. Verify reports missing/corrupt originals without deleting metadata. Never use a network filesystem or an untrusted data root.
+
+E0 uses a synchronous exclusive root owner (single SQLite writer), bundled SQLite, durable CAS publication and transactional checkpoints. No network, cryptographic trust, replication journal, Tauri or Android integration yet. IDs are local UUIDs, not enrolled device identities. No automatic original deletion. See [E0 scope and limitations](docs/e0.md). Cargo.lock must be generated and reviewed during the first successful build; dependency resolution is not yet locked.
