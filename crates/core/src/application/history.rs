@@ -2,6 +2,12 @@ use super::Library;
 use crate::{Result,history::*,mixed_journal::MixedReplay};
 
 impl Library {
+    /// Checked resource inventory across all retained scopes, including
+    /// archives. No compaction authority or semantic acceptance claim.
+    pub fn retention_inventory(&self)->Result<crate::mixed_journal::RetentionInventory>{
+        self.db.retention_inventory()
+    }
+
     /// Explicit local initialization; not a membership or pairing operation.
     pub fn init_history(&mut self)->Result<Scope>{self.db.init_history()}
     pub fn history_scopes(&self)->Result<Vec<JournalScope>>{self.db.history_scopes()}
