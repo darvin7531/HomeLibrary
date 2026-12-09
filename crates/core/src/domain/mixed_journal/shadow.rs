@@ -4,6 +4,7 @@ use super::{model::*,replay::{validate,replay_mixed},budget::ReplayBudget,Journa
 use crate::{catalog::{CatalogEvent,EntityId},
     history::{self,OpId,Operation,Scope,HistoryView,HistoryError}};
 mod projection;
+mod revision;
 use projection::{RunIndex,materialize,catalog_semantics,run_key,compare_history_batch};
 use std::time::{Duration,Instant};
 use sha2::{Digest,Sha256};
