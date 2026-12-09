@@ -8,6 +8,10 @@ mod shadow;
 pub use shadow::{ShadowReplay,ShadowReplayError,ShadowReplayUpdate,ShadowReplayProfile};
 pub use index::{JournalIndexReport,JournalIndexUpdate};
 pub(crate) use index::IndexedFact;
+mod archive_segment;
+pub use archive_segment::{ArchiveRange,ArchiveSegment,ArchiveSegmentManifest,ArchiveSegmentError,
+    MAX_ARCHIVE_SEGMENT_RECORDS,MAX_ARCHIVE_SEGMENT_PAYLOAD,MAX_ARCHIVE_SEGMENT_BYTES,
+    encode_archive_segment,read_archive_segment};
 mod retention;
 mod retention_cut;
 pub use retention_cut::{RetentionCut,RetentionCutReport,CutEdges,RetentionPin};

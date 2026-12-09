@@ -4,6 +4,19 @@ use std::path::Path;
 use crate::history::{TextSpace,Scope,JournalScope,JournalReceipt,Replay,LocalHistoryCommand,Operation,DraftWrite,ProgressDraft,FreezeDraft,ProducerClaim,ProducerLease,check_batch};
 
 impl RuntimeHandle {
+    pub fn build_archive_segment(&self,range:crate::mixed_journal::ArchiveRange)->Result<Ticket<Vec<u8>>>{
+        range.record_count().map_err(|e|crate::Error::Invalid(e.to_string()))?;
+        self.submit(Lane::Bulk,move |lib|lib.build_archive_segment(range))
+    }
+    pub fn verify_archive_segment(&self,range:crate::mixed_journal::ArchiveRange,encoded:Vec<u8>)
+        ->Result<Ticket<crate::mixed_journal::ArchiveSegmentManifest>>{
+        range.record_count().map_err(|e|crate::Error::Invalid(e.to_string()))?;
+        if encoded.len()>crate::mixed_journal::MAX_ARCHIVE_SEGMENT_BYTES{
+            return Err(crate::Error::Invalid("archive segment capacity exceeded".into()));
+        }
+        self.submit(Lane::Bulk,move |lib|lib.verify_archive_segment(range,&encoded))
+    }
+
     pub fn analyze_retention_cut(&self,cut:crate::mixed_journal::RetentionCut)
         ->Result<Ticket<crate::mixed_journal::RetentionCutReport>>{
         cut.validate()?;
