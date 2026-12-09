@@ -103,3 +103,6 @@ pub struct BookPage {
 }
 
 pub const MAX_BOOK_PAGE: usize = 128;
+
+// E1 pure domain; independent of the E0 persistence facade.
+pub mod history;

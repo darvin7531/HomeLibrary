@@ -89,3 +89,7 @@ The checkpoint use case now depends on application-owned CheckpointRepository an
 ### Import and snapshot storage boundaries
 
 ImportIntent and staged receipts now belong to application ports. ImportBlobStore isolates stage/publish/cleanup, ImportRepository owns intent persistence and atomic catalogue completion, SnapshotSource isolates standalone DB capture. Snapshot inspection reads catalog and unfinished job count through one SQLite adapter connection. Existing storage and public API semantics unchanged. Tests inject catalogue transaction failure after publication, check stage retention and recovery without original, and reject partial snapshot capture. No physical ENOSPC or power-loss claim. The backup report counts unfinished jobs, not proof that missing source bytes can be recovered; E0 snapshots preserve available staging bytes.
+
+### E1 offline history reference model
+
+The experimental `homelibrary_core::history` module replays bounded typed operations in memory, distinguishing delivery dependencies, exact run creation references and explicit same-session position lineage. See [docs/e1.md](docs/e1.md). E0 Library/CLI persistence unchanged; no network, durable journal, coverage or resume recommendation yet. E1/G2 remains open.

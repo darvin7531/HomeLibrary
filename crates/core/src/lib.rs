@@ -12,3 +12,6 @@ pub use error::{Error, Result};
 pub use storage::budget::DiskPolicy;
 
 pub use runtime::{Runtime, RuntimeConfig, RuntimeHandle, Ticket, JobState};
+
+/// Experimental E1 offline domain model. No persistent or network admission yet.
+pub use domain::history;
