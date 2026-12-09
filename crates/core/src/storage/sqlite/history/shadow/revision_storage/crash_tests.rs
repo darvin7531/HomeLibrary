@@ -128,7 +128,7 @@ fn killed_process_preserves_old_or_new_complete_revision_and_source() {
         let lib = Library::open(root).unwrap();
         assert_eq!(lib.mixed_records(scope).unwrap(), source);
         let before_rename = matches!(boundary, PublicationBoundary::Written | PublicationBoundary::Synced);
-        assert_eq!(fs::read(&path).unwrap(), if before_rename { &old } else { &new }.as_slice());
+        assert_eq!(&fs::read(&path).unwrap(), if before_rename { &old } else { &new });
         if before_rename {
             assert!(lib.verify_projection_revision(scope).is_err());
             assert!(fs::read_dir(root).unwrap().any(|e| e.unwrap().file_name()
