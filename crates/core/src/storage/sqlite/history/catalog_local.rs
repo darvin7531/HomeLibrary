@@ -96,12 +96,26 @@ impl Db {
     }
 
     pub(in crate::storage::sqlite) fn verify_catalog_requests(&self)->Result<()>{
-        let mut stmt=self.conn.prepare("SELECT r.library,r.epoch,r.request,o.origin,o.seq,o.record,o.digest,
+        verify_request_bindings(&self.conn,None)
+    }
+}
+
+/// Check every bound receipt in the selected author prefix, or all scopes
+/// for snapshot verification. Receipts are not proof of semantic acceptance.
+pub(super) fn verify_request_bindings(conn:&Connection,filter:Option<(Scope,Uuid)>)->Result<()>{
+        let mut stmt=conn.prepare("SELECT r.library,r.epoch,r.request,o.origin,o.seq,o.record,o.digest,
             c.command_digest,c.binding_digest FROM history_local_request r
             JOIN history_operation o USING(library,epoch,origin,seq)
             LEFT JOIN catalog_local_request c USING(library,epoch,request)
-            WHERE substr(o.record,1,4)=X'484C4331' OR c.request IS NOT NULL LIMIT ?1")?;
-        let mut rows=stmt.query([(MAX_JOURNAL_RECORDS+1) as i64])?;
+            WHERE (substr(o.record,1,4)=X'484C4331' OR c.request IS NOT NULL)
+              AND (?2 IS NULL OR (r.library=?2 AND r.epoch=?3 AND r.origin=?4)) LIMIT ?1")?;
+        let library=filter.map(|(scope,_)|scope.library);
+        let epoch=filter.map(|(scope,_)|scope.epoch);
+        let origin=filter.map(|(_,origin)|origin);
+        let mut rows=stmt.query(params![(MAX_JOURNAL_RECORDS+1) as i64,
+            library.as_ref().map(|id|id.as_bytes().as_slice()),
+            epoch.as_ref().map(|id|id.as_bytes().as_slice()),
+            origin.as_ref().map(|id|id.as_bytes().as_slice())])?;
         let mut seen=0;
         while let Some(row)=rows.next()?{
             seen+=1;if seen>MAX_JOURNAL_RECORDS{return Err(Error::Integrity("catalog receipt capacity exceeded".into()));}
@@ -119,8 +133,9 @@ impl Db {
             };
             verify_binding(scope,request,&command,&checksum,&record)?;
         }
-        let total:i64=self.conn.query_row("SELECT count(*) FROM catalog_local_request",[],|r|r.get(0))?;
-        if seen as i64!=total{return Err(Error::Integrity("catalog receipt inventory mismatch".into()));}
+        if filter.is_none(){
+            let total:i64=conn.query_row("SELECT count(*) FROM catalog_local_request",[],|r|r.get(0))?;
+            if seen as i64!=total{return Err(Error::Integrity("catalog receipt inventory mismatch".into()));}
+        }
         Ok(())
-    }
 }

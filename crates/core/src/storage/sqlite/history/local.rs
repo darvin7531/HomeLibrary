@@ -117,14 +117,9 @@ pub(super) fn local_prefix(conn:&Connection,scope:Scope,origin:Uuid)->Result<u64
     if n!=last||n!=receipts||last<0{
         return Err(Error::Integrity("local journal has gaps or unreceipted operations".into()));
     }
-    // A catalog receipt needs its additional immutable intent binding.
-    let unbound:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM history_local_request r
-        JOIN history_operation o USING(library,epoch,origin,seq)
-        LEFT JOIN catalog_local_request c USING(library,epoch,request)
-        WHERE r.library=?1 AND r.epoch=?2 AND r.origin=?3
-          AND substr(o.record,1,4)=X'484C4331' AND c.request IS NULL)",
-        params![lib,epoch,source],|r|r.get(0))?;
-    if unbound{return Err(Error::Integrity("local catalog receipt has no intent binding".into()));}
+    // An existing receipt is insufficient: verify its immutable binding
+    // before allocating any new local operation, including history/freeze.
+    super::catalog_local::verify_request_bindings(conn,Some((scope,origin)))?;
     Ok(last as u64)
 }
 pub(super) fn next_sequence(last:u64)->Result<u64>{
@@ -181,6 +176,26 @@ impl Db{
                 return Err(Error::Integrity("active journal receipt has wrong origin".into()));
             }
         }
+        Ok(())
+    }
+}
+
+impl Db{
+    /// HLC1 never had a supported unreceipted local-authoring path.
+    /// Legacy HLJ1 v6 evidence is deliberately preserved, even without
+    /// receipts; it cannot be adopted by local_prefix. Archived origins
+    /// with all receipts removed cannot be inferred from old schemas.
+    pub(in crate::storage::sqlite) fn verify_catalog_author_inventory(&self)->Result<()>{
+        let origin=identity_uuid(&self.identity()?.origin_id)?;
+        let missing:bool=self.conn.query_row("SELECT EXISTS(
+            SELECT 1 FROM history_operation o JOIN history_scope s USING(library,epoch)
+            LEFT JOIN history_local_request r USING(library,epoch,origin,seq)
+            WHERE substr(o.record,1,4)=X'484C4331' AND r.request IS NULL AND
+                ((s.active=1 AND o.origin=?1) OR
+                 (s.active=0 AND EXISTS(SELECT 1 FROM history_local_request known
+                    WHERE known.library=o.library AND known.epoch=o.epoch AND known.origin=o.origin))))",
+            [origin.as_bytes().as_slice()],|r|r.get(0))?;
+        if missing{return Err(Error::Integrity("local catalog operation missing author receipt".into()));}
         Ok(())
     }
 }
