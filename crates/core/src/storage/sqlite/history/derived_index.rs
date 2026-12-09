@@ -151,11 +151,11 @@ impl Db{
         policy.check_space(root,1024*1024)?;
         let temp=tempfile::Builder::new().prefix(".journal-index-build-").tempfile_in(root)?;
         let mut conn=Connection::open(temp.path())?;
-        conn.pragma_update(None,"page_size",PAGE_SIZE)?;
+        conn.pragma_update(None,"page_size",PAGE_SIZE as i64)?;
         conn.pragma_update(None,"journal_mode","DELETE")?;
         conn.pragma_update(None,"synchronous","FULL")?;
         conn.pragma_update(None,"foreign_keys","ON")?;
-        conn.pragma_update(None,"max_page_count",MAX_INDEX_BYTES/PAGE_SIZE)?;
+        conn.pragma_update(None,"max_page_count",(MAX_INDEX_BYTES/PAGE_SIZE) as i64)?;
         let tx=conn.transaction()?;
         tx.execute_batch(SCHEMA)?;
         let built=self.scan_index(scope,&tx,true,Some((policy,root)))?;
