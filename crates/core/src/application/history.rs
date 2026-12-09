@@ -82,6 +82,16 @@ impl Library {
     /// sequence predecessors. Includes archived read-only scopes.
     pub fn history_records(&self,scope:Scope)->Result<Vec<Vec<u8>>>{self.db.history_records(scope)}
     pub fn history_replay(&self,scope:Scope)->Result<Replay>{self.db.history_replay(scope)}
+    /// Build a disposable on-disk diagnostic index from canonical evidence.
+    /// No admission, authoring, reading or backup relies on this index.
+    pub fn rebuild_journal_index(&self,scope:Scope)->Result<crate::mixed_journal::JournalIndexReport>{
+        self.db.rebuild_journal_index(scope,&self.root,self.disk_policy)
+    }
+    /// Full reference verification of the currently indexed scope.
+    pub fn verify_journal_index(&self,scope:Scope)->Result<crate::mixed_journal::JournalIndexReport>{
+        self.db.verify_journal_index(scope,&self.root)
+    }
+
     /// Full immutable records, including catalog and archived evidence.
     /// No trust admission or durable ACK.
     pub fn mixed_records(&self,scope:Scope)->Result<Vec<Vec<u8>>>{self.db.mixed_records(scope)}

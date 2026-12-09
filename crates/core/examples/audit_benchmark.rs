@@ -102,7 +102,11 @@ fn dense(root:&Path)->Result{
     assert_eq!(h.mixed_store(scope,vec![last[0].clone()])?.wait()?.duplicates,1);
     assert!(h.mixed_store(scope,vec![extra])?.wait().is_err());
     let state=h.mixed_replay(scope)?.wait()?;assert!(state.is_complete());assert_eq!(state.accepted().len(),MAX_JOURNAL_RECORDS);
-    drop(state);rt.shutdown()?;rss("dense_full");Ok(())
+    drop(state);rt.shutdown()?;rss("dense_full");
+    let lib=Library::open(&live)?;let t=Instant::now();let report=lib.rebuild_journal_index(scope)?;
+    metric("dense_index_build_4096",t);assert_eq!(report.records,4096);assert!(report.fits_replay_budget);
+    let t=Instant::now();assert_eq!(lib.verify_journal_index(scope)?,report);metric("dense_index_verify_4096",t);
+    println!("AUDIT_INDEX dense bytes={} edges={}",report.index_bytes,report.required_edges);rss("dense_index");Ok(())
 }
 fn prefix(root:&Path)->Result{
     let mut lib=Library::open(root.join("prefix"))?;let scope=lib.init_history()?;let start=Instant::now();
@@ -144,7 +148,11 @@ fn graph(root:&Path)->Result{
     assert!(lib.mixed_store(scope,&[encode_operation(&many(1208))?]).is_err());
     let t=Instant::now();let state=lib.mixed_replay(scope)?;
     assert_eq!(state.pending().len(),2215);assert!(state.accepted().is_empty());assert!(state.catalog().is_none());
-    metric("dense_pending_graph_replay",t);rss("graph");Ok(())
+    metric("dense_pending_graph_replay",t);rss("graph");drop(state);
+    let t=Instant::now();let report=lib.rebuild_journal_index(scope)?;metric("graph_index_build",t);
+    assert_eq!(report.records,2215);assert_eq!(report.catalog_edges,65520);assert_eq!(report.required_edges,262060);assert!(report.fits_replay_budget);
+    let t=Instant::now();assert_eq!(lib.verify_journal_index(scope)?,report);metric("graph_index_verify",t);
+    println!("AUDIT_INDEX graph bytes={} edges={}",report.index_bytes,report.required_edges);rss("graph_index");Ok(())
 }
 fn sized_fields(mut payload:usize)->Fields{
     assert!((5..=5*MAX_METADATA_TEXT_BYTES).contains(&payload));let mut fields=Fields::new();
