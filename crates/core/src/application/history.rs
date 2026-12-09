@@ -2,6 +2,17 @@ use super::Library;
 use crate::{Result,history::*,mixed_journal::MixedReplay};
 
 impl Library {
+    /// Export one bounded canonical range without moving any source rows.
+    pub fn build_archive_segment(&self,range:crate::mixed_journal::ArchiveRange)->Result<Vec<u8>>{
+        self.db.build_archive_segment(range)
+    }
+    /// Exact comparison to checked original canonical bytes, not just
+    /// internally consistent segment checksums.
+    pub fn verify_archive_segment(&self,range:crate::mixed_journal::ArchiveRange,encoded:&[u8])
+        ->Result<crate::mixed_journal::ArchiveSegmentManifest>{
+        self.db.verify_archive_segment(range,encoded)
+    }
+
     /// Analyze an explicit inclusive per-origin cut. Never removes facts
     /// or authorizes compaction, even for a closed accepted prefix.
     pub fn analyze_retention_cut(&self,cut:crate::mixed_journal::RetentionCut)
