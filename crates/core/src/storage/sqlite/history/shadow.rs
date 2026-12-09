@@ -1,6 +1,7 @@
 //! Explicit diagnostic session. Read the original verified source, never
 //! use a sidecar to manufacture canonical facts.
 use super::{Db,load_mixed};
+mod revision_storage;
 use crate::{Error,Result,history::Scope,mixed_journal::{
     MixedOperation,ShadowReplay,ShadowReplayUpdate,JournalIndexUpdate}};
 impl Db{

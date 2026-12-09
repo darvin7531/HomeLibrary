@@ -159,3 +159,5 @@ E1.25c1 adds reference-checked shadow incremental admission and sidecar delta pa
 E1.25c2 shadow refresh materializes changed catalog entities only and indexes exact accepted run membership, with independent full reference parity.
 
 E1.25c3a batches shadow history parity checks and records phase-specific diagnostic measurements. Durable projection storage is a separate follow-up.
+
+E1.25c3b adds reference-verified binary status revisions and explicit bounded atomic publication in one disposable root-wide file. This diagnostic is not used for current reads, admission or backup and does not accelerate cold start. See docs/e1.md.

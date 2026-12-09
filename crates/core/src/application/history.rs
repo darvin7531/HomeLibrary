@@ -109,6 +109,21 @@ impl Library {
         self.db.refresh_shadow_replay(shadow,index)
     }
 
+    /// Explicit diagnostic rebuild. Replaces one disposable root-wide
+    /// revision; requesting a different scope does not retain both copies.
+    /// No current reads, authoring, admission, backups or ACK depend on it.
+    pub fn rebuild_projection_revision(&self, scope: Scope) -> Result<u64> {
+        self.db.rebuild_projection_revision(scope, &self.root, self.disk_policy)
+    }
+
+    /// Verify every byte against a fresh replay of the actual checked source.
+    /// Missing, stale, invalid or corrupt revision is an error. For explicit
+    /// diagnostic fallback use begin_shadow_replay(scope), then optionally
+    /// rebuild. There is no fast cold start or automatic recovery on open.
+    pub fn verify_projection_revision(&self, scope: Scope) -> Result<crate::mixed_journal::ShadowReplay> {
+        self.db.verify_projection_revision(scope, &self.root)
+    }
+
     /// Full immutable records, including catalog and archived evidence.
     /// No trust admission or durable ACK.
     pub fn mixed_records(&self,scope:Scope)->Result<Vec<Vec<u8>>>{self.db.mixed_records(scope)}
