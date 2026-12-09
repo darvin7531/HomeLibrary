@@ -39,6 +39,11 @@ impl Drop for RootLock {
     }
 }
 
+pub(crate) fn sync_dir(path: &Path) -> Result<()> {
+    File::open(path)?.sync_all()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod lock_tests {
     use super::*;
@@ -57,9 +62,4 @@ mod lock_tests {
         drop(successor);
         assert!(RootLock::acquire(dir.path()).is_ok());
     }
-}
-
-pub(crate) fn sync_dir(path: &Path) -> Result<()> {
-    File::open(path)?.sync_all()?;
-    Ok(())
 }
