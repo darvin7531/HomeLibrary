@@ -39,26 +39,6 @@ impl Library {
     pub fn recover_catalog(&mut self,plan:&crate::mixed_journal::RecoveryPlan)
         ->Result<Vec<crate::mixed_journal::CatalogEnvelope>>{self.db.recover_catalog(plan)}
 
-    /// Explicitly publish an already imported immutable TXT asset. The
-    /// caller supplies exact coordinates and two stable request IDs.
-    pub fn publish_txt_catalog(&mut self,scope:Scope,space:&TextSpace,work_request:uuid::Uuid,
-        edition_request:uuid::Uuid)->Result<crate::mixed_journal::TxtCatalogLink>{
-        let book=self.db.get(&space.edition.to_string())?;
-        // Do not publish a declaration merely because SQL has a hash.
-        self.cas.read_text(&book.hash,book.bytes)?;
-        self.db.publish_txt_catalog(scope,space,work_request,edition_request)
-    }
-    /// Immutable local association, including archived/hidden evidence.
-    pub fn txt_catalog_link(&self,scope:Scope,edition:uuid::Uuid)
-        ->Result<Option<crate::mixed_journal::TxtCatalogLink>>{self.db.txt_catalog_link(scope,edition)}
-    /// Current catalog reading path. Never fall back to a legacy title or
-    /// a stale/deleted/conflicted entity. Verify bytes on every read.
-    pub fn read_catalog_txt(&self,scope:Scope,edition:uuid::Uuid)->Result<String>{
-        let link=self.db.visible_txt_link(scope,edition)?;
-        let book=self.db.get(&link.space.edition.to_string())?;
-        self.cas.read_text(&book.hash,book.bytes)
-    }
-
     /// Atomically save a verified local TXT checkpoint and unpublished draft.
     pub fn save_history_checkpoint(&mut self,write:&DraftWrite)->Result<ProgressDraft>{
         let id=write.edition.to_string();
