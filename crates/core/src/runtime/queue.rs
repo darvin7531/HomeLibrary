@@ -1,5 +1,5 @@
-use super::{RuntimeConfig, io::{ImportRequest, IoDone}};
-use crate::{Error, Library, Result};
+use super::{RuntimeConfig, io::{ImportRequest, IoDone}, ticket::Reply};
+use crate::{Error, Library, Result, Verification};
 use std::{collections::VecDeque, sync::{Condvar, Mutex}};
 
 pub(super) type Task = Box<dyn FnOnce(&mut Library) + Send + 'static>;
@@ -10,6 +10,8 @@ pub(super) enum Lane { Control, Bulk }
 pub(super) enum Work {
     Local(Task),
     Import(ImportRequest),
+    Read(String, Reply<String>),
+    Verify(Reply<Vec<Verification>>),
     IoDone(IoDone),
     IoFailed,
 }
@@ -51,7 +53,7 @@ impl Scheduler {
         self.push_work(Lane::Bulk, Work::Import(request))
     }
 
-    fn push_work(&self, lane: Lane, work: Work) -> Result<()> {
+    pub(super) fn push_work(&self, lane: Lane, work: Work) -> Result<()> {
         let mut state = self.state.lock().expect("scheduler mutex");
         if !state.accepting { return Err(Error::RuntimeClosed); }
         let (queue, cap, name) = match lane {
@@ -64,11 +66,11 @@ impl Scheduler {
         Ok(())
     }
 
-    // Only one import phase can be in flight. Its completion has a reserved
+    // Only one file phase can be in flight. Its completion has a reserved
     // slot independent of user capacity and remains accepted during shutdown.
     pub(super) fn complete(&self, done: IoDone) {
         let mut state = self.state.lock().expect("scheduler mutex");
-        assert!(state.completion.is_none(), "multiple import completions");
+        assert!(state.completion.is_none(), "multiple file completions");
         state.completion = Some(done);
         self.ready.notify_one();
     }
@@ -80,23 +82,23 @@ impl Scheduler {
         self.ready.notify_all();
     }
 
-    pub(super) fn next(&self, import_active: bool) -> Option<Work> {
+    pub(super) fn next(&self, file_active: bool) -> Option<Work> {
         let mut state = self.state.lock().expect("scheduler mutex");
         loop {
             if state.io_failed { return Some(Work::IoFailed); }
             if let Some(done) = state.completion.take() { return Some(Work::IoDone(done)); }
-            if !state.control.is_empty() && (import_active || state.bulk.is_empty() || state.control_streak < CONTROL_BURST) {
+            if !state.control.is_empty() && (file_active || state.bulk.is_empty() || state.control_streak < CONTROL_BURST) {
                 state.control_streak = (state.control_streak + 1).min(CONTROL_BURST);
                 return state.control.pop_front();
             }
-            if !import_active {
+            if !file_active {
                 if let Some(task) = state.bulk.pop_front() {
                     state.control_streak = 0;
                     return Some(task);
                 }
                 if !state.accepting { return None; }
             }
-            // Even when closed, wait for the active import's internal completion.
+            // Even when closed, wait for the active file task's internal completion.
             state = self.ready.wait(state).expect("scheduler mutex");
         }
     }

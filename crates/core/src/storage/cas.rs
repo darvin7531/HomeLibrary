@@ -3,10 +3,31 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::os::unix::fs::MetadataExt;
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
 const MAX_TEXT: u64 = 16 * 1024 * 1024;
+
+// Linux/Android local-filesystem change detection for a short-lived cache.
+// Not a cryptographic proof against external writers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    device: u64,
+    inode: u64,
+    size: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+
+impl FileStamp {
+    fn from_metadata(m: &fs::Metadata) -> Self {
+        Self {
+            device: m.dev(), inode: m.ino(), size: m.len(),
+            mtime: (m.mtime(), m.mtime_nsec()), ctime: (m.ctime(), m.ctime_nsec()),
+        }
+    }
+}
 
 pub(crate) struct Staged {
     pub id: String,
@@ -116,6 +137,14 @@ impl Cas {
         super::sync_dir(&self.staging)
     }
 
+    pub(crate) fn stamp(&self, hash: &str, bytes: i64) -> Result<FileStamp> {
+        let m = fs::symlink_metadata(self.path(hash)?)?;
+        if !m.is_file() || bytes <= 0 || bytes as u64 > MAX_TEXT || m.len() != bytes as u64 {
+            return Err(Error::Integrity("invalid object type or size".into()));
+        }
+        Ok(FileStamp::from_metadata(&m))
+    }
+
     pub(crate) fn read_text(&self, hash: &str, bytes: i64) -> Result<String> {
         Self::verify_text(&self.path(hash)?, hash, bytes)
     }
@@ -124,12 +153,21 @@ impl Cas {
         if bytes <= 0 || bytes as u64 > MAX_TEXT {
             return Err(Error::Integrity("invalid stored TXT size".into()));
         }
-        if !fs::metadata(path)?.is_file() {
+        let path_metadata = fs::symlink_metadata(path)?;
+        if !path_metadata.is_file() {
             return Err(Error::Integrity("object is not a regular file".into()));
         }
-        let file = File::open(path)?;
+        let mut file = File::open(path)?;
+        let before = FileStamp::from_metadata(&file.metadata()?);
+        if before != FileStamp::from_metadata(&path_metadata) {
+            return Err(Error::Integrity("object changed before read".into()));
+        }
         let mut data = Vec::new();
-        file.take(bytes as u64 + 1).read_to_end(&mut data)?;
+        (&mut file).take(bytes as u64 + 1).read_to_end(&mut data)?;
+        if before != FileStamp::from_metadata(&file.metadata()?)
+            || before != FileStamp::from_metadata(&fs::symlink_metadata(path)?) {
+            return Err(Error::Integrity("object changed during read".into()));
+        }
         if data.len() as i64 != bytes || format!("{:x}", Sha256::digest(&data)) != hash {
             return Err(Error::Integrity(format!("object {hash} does not match manifest")));
         }

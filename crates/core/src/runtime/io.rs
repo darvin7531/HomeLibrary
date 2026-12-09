@@ -1,7 +1,7 @@
-//! One bounded import executor. No SQL access. Completion is delivered
+//! One bounded file executor. No SQL access. Completion is delivered
 //! through the owner's reserved slot, not the public admission queue.
 use super::{queue::{Scheduler, Work}, ticket::Reply};
-use crate::{Book, Library, Result, application::imports::{ImportFiles, ImportIntent}};
+use crate::{Book, Library, Result, Verification, application::{imports::{ImportFiles, ImportIntent}, reading::ReadFiles}};
 use std::{path::PathBuf, sync::mpsc, thread};
 
 pub(super) struct ImportRequest {
@@ -10,21 +10,25 @@ pub(super) struct ImportRequest {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum IoPhase { Stage, Publish, Cleanup }
+pub(super) enum IoPhase { Stage, Publish, Cleanup, Read, Verify }
 
 enum IoJob {
     Stage(ImportRequest),
     Publish(ImportIntent, Reply<Book>),
     Cleanup(ImportIntent, Book, Reply<Book>),
+    Read(Book, Reply<String>),
+    Verify(Vec<Book>, Reply<Vec<Verification>>),
 }
 
 pub(super) enum IoDone {
     Staged(Result<ImportIntent>, Reply<Book>),
     Published(ImportIntent, Result<()>, Reply<Book>),
     Cleaned(Book, Reply<Book>),
+    Read(Result<String>, Reply<String>),
+    Verified(Vec<Verification>, Reply<Vec<Verification>>),
 }
 
-fn file_loop(files: ImportFiles, receiver: mpsc::Receiver<IoJob>, scheduler: &Scheduler, mut before: impl FnMut(IoPhase)) {
+fn file_loop(files: ImportFiles, reads: ReadFiles, receiver: mpsc::Receiver<IoJob>, scheduler: &Scheduler, mut before: impl FnMut(IoPhase)) {
     while let Ok(job) = receiver.recv() {
         let done = match job {
             IoJob::Stage(request) => {
@@ -41,6 +45,14 @@ fn file_loop(files: ImportFiles, receiver: mpsc::Receiver<IoJob>, scheduler: &Sc
                 files.cleanup(&intent);
                 IoDone::Cleaned(book, reply)
             }
+            IoJob::Read(book, reply) => {
+                before(IoPhase::Read);
+                IoDone::Read(reads.read(&book), reply)
+            }
+            IoJob::Verify(books, reply) => {
+                before(IoPhase::Verify);
+                IoDone::Verified(reads.verify(books), reply)
+            }
         };
         scheduler.complete(done);
     }
@@ -49,7 +61,7 @@ fn file_loop(files: ImportFiles, receiver: mpsc::Receiver<IoJob>, scheduler: &Sc
 fn dispatch(sender: &mpsc::SyncSender<IoJob>, job: IoJob) {
     // At most one phase is outstanding. Full/disconnected is an invariant
     // failure, not a reason to block the SQLite owner indefinitely.
-    assert!(sender.try_send(job).is_ok(), "import executor unavailable");
+    assert!(sender.try_send(job).is_ok(), "file executor unavailable");
 }
 
 pub(super) fn run(library: &mut Library, scheduler: &Scheduler, before: impl FnMut(IoPhase) + Send) {
@@ -57,10 +69,11 @@ pub(super) fn run(library: &mut Library, scheduler: &Scheduler, before: impl FnM
     // and its root lock outlive the scope. The sender drops before scope joins.
     thread::scope(|scope| {
         let files = library.import_files();
+        let reads = library.read_files();
         let (sender, receiver) = mpsc::sync_channel(1);
         scope.spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                file_loop(files, receiver, scheduler, before);
+                file_loop(files, reads, receiver, scheduler, before);
             }));
             if result.is_err() { scheduler.io_failed(); }
         });
@@ -73,6 +86,22 @@ pub(super) fn run(library: &mut Library, scheduler: &Scheduler, before: impl FnM
                     request.reply.start();
                     active = true;
                     dispatch(&sender, IoJob::Stage(request));
+                }
+                Work::Read(id, reply) => {
+                    assert!(!active);
+                    reply.start();
+                    match library.lookup_book(&id) {
+                        Ok(book) => { active = true; dispatch(&sender, IoJob::Read(book, reply)); }
+                        Err(error) => reply.finish(Err(error)),
+                    }
+                }
+                Work::Verify(reply) => {
+                    assert!(!active);
+                    reply.start();
+                    match library.list() {
+                        Ok(books) => { active = true; dispatch(&sender, IoJob::Verify(books, reply)); }
+                        Err(error) => reply.finish(Err(error)),
+                    }
                 }
                 Work::IoDone(done) => {
                     assert!(active);
@@ -87,9 +116,11 @@ pub(super) fn run(library: &mut Library, scheduler: &Scheduler, before: impl FnM
                             Err(error) => { reply.finish(Err(error)); false }
                         },
                         IoDone::Cleaned(book, reply) => { reply.finish(Ok(book)); false }
+                        IoDone::Read(result, reply) => { reply.finish(result); false }
+                        IoDone::Verified(result, reply) => { reply.finish(Ok(result)); false }
                     };
                 }
-                Work::IoFailed => panic!("import file executor stopped"),
+                Work::IoFailed => panic!("file executor stopped"),
             }
         }
     });

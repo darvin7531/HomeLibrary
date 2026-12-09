@@ -1,4 +1,4 @@
-use super::{RuntimeHandle, Ticket, queue::Lane};
+use super::{RuntimeHandle, Ticket, queue::{Lane, Work}};
 use crate::{BackupReport, Book, Checkpoint, Identity, ImportStatus, Result, Verification};
 use std::path::Path;
 
@@ -28,13 +28,17 @@ impl RuntimeHandle {
     }
     pub fn read_text(&self, id: impl Into<String>) -> Result<Ticket<String>> {
         let id = id.into();
-        self.submit(Lane::Bulk, move |lib| lib.read_text(&id))
+        let (ticket, reply) = super::ticket::pair();
+        self.scheduler.push_work(Lane::Bulk, Work::Read(id, reply))?;
+        Ok(ticket)
     }
     pub fn backup(&self, destination: impl AsRef<Path>) -> Result<Ticket<BackupReport>> {
         let path = std::path::absolute(destination.as_ref())?;
         self.submit(Lane::Bulk, move |lib| lib.backup(path))
     }
     pub fn verify(&self) -> Result<Ticket<Vec<Verification>>> {
-        self.submit(Lane::Bulk, |lib| lib.verify())
+        let (ticket, reply) = super::ticket::pair();
+        self.scheduler.push_work(Lane::Bulk, Work::Verify(reply))?;
+        Ok(ticket)
     }
 }

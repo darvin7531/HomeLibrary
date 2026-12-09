@@ -173,3 +173,43 @@ fn file_executor_panic_preserves_pending_intent_and_releases_root() {
     assert_eq!(lib.list().unwrap().len(), 1);
     assert!(lib.verify().unwrap()[0].valid);
 }
+
+#[test]
+fn read_and_verify_do_not_block_checkpoint_commands() {
+    use super::io::IoPhase;
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("live");
+    let source = dir.path().join("book.txt");
+    std::fs::write(&source, "Hello, мир!").unwrap();
+    let mut lib = Library::open(&root).unwrap();
+    let book = lib.import_txt(source).unwrap();
+    drop(lib);
+    let (phase_tx, phase_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let rt = Runtime::start_inner(&root, RuntimeConfig::default(), move |phase| {
+        if matches!(phase, IoPhase::Read | IoPhase::Verify) {
+            phase_tx.send(phase).unwrap();
+            release_rx.recv_timeout(TIMEOUT).unwrap();
+        }
+    }).unwrap();
+    let h = rt.handle();
+    let read = h.read_text(&book.edition_id).unwrap();
+    assert_eq!(phase_rx.recv_timeout(TIMEOUT).unwrap(), IoPhase::Read);
+    let cp = h.save_checkpoint(&book.edition_id, 7, 0).unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || { let _ = tx.send(cp.wait()); });
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap().unwrap().revision, 1);
+    let verify = h.verify().unwrap();
+    assert_eq!(verify.state(), JobState::Queued);
+    release_tx.send(()).unwrap();
+    assert_eq!(read.wait().unwrap(), "Hello, мир!");
+    assert_eq!(phase_rx.recv_timeout(TIMEOUT).unwrap(), IoPhase::Verify);
+    let cp = h.save_checkpoint(&book.edition_id, 9, 1).unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || { let _ = tx.send(cp.wait()); });
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap().unwrap().revision, 2);
+    release_tx.send(()).unwrap();
+    rt.shutdown().unwrap();
+    assert!(verify.wait().unwrap()[0].valid);
+    assert_eq!(Library::open(root).unwrap().resume(&book.edition_id).unwrap().byte_offset, 9);
+}

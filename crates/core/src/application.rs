@@ -1,14 +1,17 @@
 //! Synchronous E0 facade: one owner per data root. No network or UI.
 use crate::storage::{RootLock, cas::Cas, sqlite::Db};
-use crate::{Book, Checkpoint, Error, Identity, Result, Verification};
+use crate::{Book, Error, Identity, Result};
 use std::path::Path;
 pub(crate) mod imports;
 mod backup;
+mod checkpoint;
+pub(crate) mod reading;
 
 pub struct Library {
     root: std::path::PathBuf,
     db: Db,
     cas: Cas,
+    checkpoint_cache: checkpoint::CheckpointCache,
     // Drop the database before releasing the process lock.
     _lock: RootLock,
 }
@@ -47,7 +50,7 @@ impl Library {
             marker.sync_all()?;
             crate::storage::sync_dir(root)?;
         }
-        let mut library = Self { root: canonical_root, db, cas, _lock: lock };
+        let mut library = Self { root: canonical_root, db, cas, checkpoint_cache: checkpoint::CheckpointCache::default(), _lock: lock };
         library.recover_imports()?;
         Ok(library)
     }
@@ -60,34 +63,7 @@ impl Library {
         self.db.list()
     }
 
-    pub fn read_text(&self, id: &str) -> Result<String> {
-        let book = self.db.get(id)?;
-        self.cas.read_text(&book.hash, book.bytes)
-    }
 
-    pub fn resume(&self, id: &str) -> Result<Checkpoint> {
-        self.db.checkpoint(id)
-    }
-
-    pub fn save_checkpoint(&mut self, id: &str, offset: i64, expected_revision: i64) -> Result<Checkpoint> {
-        let text = self.read_text(id)?;
-        let offset_usize = usize::try_from(offset).map_err(|_| Error::Invalid("negative/overflowing offset".into()))?;
-        if !text.is_char_boundary(offset_usize) {
-            return Err(Error::Invalid("offset must be a UTF-8 boundary within the book".into()));
-        }
-        self.db.save(id, offset, expected_revision)
-    }
-
-    pub fn verify(&self) -> Result<Vec<Verification>> {
-        Ok(self.db.list()?.into_iter().map(|book| {
-            let result = self.cas.read_text(&book.hash, book.bytes);
-            Verification {
-                edition_id: book.edition_id,
-                valid: result.is_ok(),
-                detail: result.err().map_or_else(|| "verified".into(), |e| e.to_string()),
-            }
-        }).collect())
-    }
 }
 
 fn reject_snapshot_root(root: &Path) -> Result<()> {

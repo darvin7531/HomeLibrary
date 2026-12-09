@@ -45,3 +45,7 @@ The CLI now uses the same dedicated owner runtime intended for later shells. Rus
 ### Import file executor
 
 Runtime imports now stage, hash, validate, publish and clean files on a dedicated single file thread. SQLite intent and catalog transactions remain on the owner. Control commands can run during these phases. One bulk import is active at a time; other bulk commands (including backups) wait to preserve snapshot consistency. The completion slot is reserved and works during shutdown. Direct synchronous Library calls remain supported. Checkpoint validation still reads the TXT object; full backup, read/verify and startup recovery still execute synchronously on the owner. No general IO pool or durable task queue yet.
+
+### Read/verify and checkpoint cache
+
+Runtime read and full catalog verification now use the same single file executor as import. Other bulk work stays serialized, while owner control commands can run during these file operations. A one-book in-memory checkpoint cache retains at most one verified E0 TXT (up to 16 MiB of text); repeated saves check file identity, size, mtime and ctime and UTF-8 boundaries without rehashing unchanged contents. Changed/missing files invalidate the cache; cold saves still perform a full read and hash on the owner. This cache assumes a trusted local Linux/Android filesystem and immutable CAS, not protection against adversarial external writes or undetected bit rot. Explicit read/verify still hash actual bytes; no global memory or latency guarantee. Backup and startup recovery still synchronous.
