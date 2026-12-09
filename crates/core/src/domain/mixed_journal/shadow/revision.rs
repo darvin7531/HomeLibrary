@@ -1,11 +1,11 @@
 //! Versioned, disposable status evidence for a reference-checked shadow.
 //! No I/O, no persisted authority and no fast cold-start path. Verification
 //! rebuilds the reference from the actual source and compares every byte.
-use super::{ShadowReplay, ShadowReplayError, digest};
+use super::{ShadowReplay, ShadowReplayError, digest_and_size};
 use crate::{
     catalog::{CatalogError, EntityId, EntityKind},
     history::{OpId, Rejection, Scope},
-    mixed_journal::{MixedOperation, MixedRejection, ReplayBudget, encode_mixed},
+    mixed_journal::{MixedRejection, ReplayBudget},
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -82,20 +82,17 @@ impl ShadowReplay {
     /// No operation payloads, materialized metadata or HistoryView are stored.
     pub fn projection_revision(&self) -> Result<Vec<u8>> {
         let mut budget = ReplayBudget::default();
-        let mut encoded_bytes = 0usize;
         for op in self.evidence.values() {
             budget.include(self.scope, op)?;
-            let bytes = encode_mixed(op).map_err(|_| ShadowReplayError::IndexMismatch)?;
-            encoded_bytes = encoded_bytes.checked_add(bytes.len())
-                .ok_or(ShadowReplayError::Parity("projection revision source size overflow"))?;
         }
+        let (source_digest, encoded_bytes) = digest_and_size(self.scope, &self.evidence)?;
         let (records, values, catalog_edges, mixed_edges, has_catalog) = budget.totals();
         let mut out = Vec::new();
         out.extend_from_slice(FORMAT);
         out.extend_from_slice(&REDUCER_VERSION.to_be_bytes());
         out.extend_from_slice(self.scope.library.as_bytes());
         out.extend_from_slice(self.scope.epoch.as_bytes());
-        out.extend_from_slice(&digest(self.scope, &self.evidence)?);
+        out.extend_from_slice(&source_digest);
         for total in [records, encoded_bytes, values, catalog_edges, mixed_edges] {
             count(&mut out, total);
         }
@@ -169,7 +166,7 @@ mod tests {
     use crate::{
         catalog::{CatalogEvent, CatalogFact, Field, Value},
         history::{Event, Operation, PositionKind, RunKind, TextSpace, OP_SCHEMA},
-        mixed_journal::{CatalogEnvelope, CATALOG_ENVELOPE_SCHEMA},
+        mixed_journal::{CatalogEnvelope, CATALOG_ENVELOPE_SCHEMA, MixedOperation, encode_mixed},
     };
     use std::collections::BTreeMap;
     use uuid::Uuid;
@@ -193,6 +190,33 @@ mod tests {
                 entity: EntityId { kind: EntityKind::Work, id: u(30) }, parent: None,
                 fields: BTreeMap::from([(Field::Title, Value::Text("book".into()))]),
             } }, delivery: BTreeMap::new() })
+    }
+
+
+    #[test]
+    fn v1_header_matches_independent_canonical_source_inventory() {
+        for facts in [vec![], vec![run(), pos(2, 101), pos(3, 10), create(40), create(41)]] {
+            let shadow = ShadowReplay::bootstrap(scope(), facts).unwrap();
+            let revision = shadow.projection_revision().unwrap();
+            let mut h = Sha256::new();
+            h.update(b"HomeLibrary/derived-index/v1");
+            h.update(scope().library.as_bytes());
+            h.update(scope().epoch.as_bytes());
+            let mut total = 0u64;
+            for (id, op) in &shadow.evidence {
+                let bytes = encode_mixed(op).unwrap();
+                total += bytes.len() as u64;
+                h.update(id.origin.as_bytes());
+                h.update(id.seq.to_be_bytes());
+                h.update((bytes.len() as u32).to_be_bytes());
+                h.update(Sha256::digest(&bytes));
+            }
+            let digest_offset = FORMAT.len() + 4 + 32;
+            assert_eq!(&revision[digest_offset..digest_offset+32], h.finalize().as_slice());
+            let size_offset = digest_offset + 32 + 8;
+            assert_eq!(&revision[size_offset..size_offset+8], &total.to_be_bytes());
+            assert_eq!(&revision[..FORMAT.len()], FORMAT);
+        }
     }
 
     #[test]
