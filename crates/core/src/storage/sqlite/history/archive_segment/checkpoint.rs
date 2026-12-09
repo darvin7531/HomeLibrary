@@ -136,7 +136,7 @@ mod tests{
             std::collections::BTreeSet::from([decision]));
         // A missing sequence in the live tail is not silently repaired.
         let late=key(99,5);
-        lib.mixed_store(scope,&[pos(scope,late,anchor,10,Some(key(99,4)))]).unwrap();
+        lib.mixed_store(scope,&[pos(scope,late,anchor,11,Some(key(99,4)))]).unwrap();
         let pending=lib.replay_archive_checkpoint(plan.clone()).unwrap();
         assert_eq!(pending.tail_records,1);assert!(!pending.state.is_complete());
         assert_eq!(pending.state.verified_initial(anchor,TEXT.as_bytes()).unwrap().recommendation,Recommendation::Incomplete);
