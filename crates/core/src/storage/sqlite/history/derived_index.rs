@@ -97,8 +97,8 @@ fn manifest(conn:&Connection,r:&JournalIndexReport,write:bool)->Result<()>{
 impl Db{
     fn scan_index(&self,scope:Scope,index:&Connection,write:bool,policy:Option<(DiskPolicy,&Path)>)
         ->Result<JournalIndexReport>{
-        self.check_read_scope(scope)?;
         let stamp=self.read_stamp()?;
+        self.check_read_scope(scope)?;
         let mut r=JournalIndexReport{scope,source_digest:[0;32],records:0,encoded_bytes:0,value_bytes:0,
             catalog_edges:0,required_edges:0,catalog_records:0,fits_replay_budget:true,index_bytes:0};
         let mut digest=Sha256::new();digest.update(b"HomeLibrary/derived-index/v1");

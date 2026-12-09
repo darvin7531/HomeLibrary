@@ -97,6 +97,9 @@ fn mixed_scope_legacy_ingress_obeys_common_edge_budget(){
     assert!(lib.mixed_store(scope,&[new]).is_err());
     assert_eq!(lib.history_records(scope).unwrap(),records);
     assert_eq!(lib.mixed_replay(scope).unwrap().pending().len(),1700);
+    let index=lib.rebuild_journal_index(scope).unwrap();
+    assert_eq!(index.records,1700);assert_eq!(index.catalog_records,0);assert!(index.required_edges>MAX_MIXED_EDGES);
+    assert!(index.fits_replay_budget);assert_eq!(lib.verify_journal_index(scope).unwrap(),index);
 
     let dir2=tempdir().unwrap();let mut lib=Library::open(dir2.path()).unwrap();let scope=lib.init_history().unwrap();
     let catalog=bytes(&create(scope,1,1));
@@ -126,6 +129,9 @@ fn previously_overbudget_evidence_remains_exportable_and_duplicate_retry_works()
     tx.commit().unwrap();drop(db);
     let records=lib.mixed_records(scope).unwrap();assert_eq!(records.len(),full);
     assert!(lib.mixed_replay(scope).is_err());
+    let index=lib.rebuild_journal_index(scope).unwrap();assert_eq!(index.records,full);
+    assert!(index.value_bytes>MAX_CATALOG_VALUE_BYTES);assert!(!index.fits_replay_budget);
+    assert_eq!(lib.verify_journal_index(scope).unwrap(),index);
     assert_eq!(lib.mixed_store(scope,std::slice::from_ref(&records[0])).unwrap().duplicates,1);
     assert!(lib.mixed_store(scope,&[bytes(&create(scope,full as u64+1,1))]).is_err());
     let snap=dir.path().join("snap");lib.backup(&snap).unwrap();Library::verify_backup(&snap).unwrap();
