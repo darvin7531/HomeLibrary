@@ -33,6 +33,25 @@ fn read_exact_export(path:&Path,range:ArchiveRange,expected:&[u8])->Result<Archi
     }
     Ok(segment.manifest().clone())
 }
+
+/// Read one sealed diagnostic segment. Verification against canonical source
+/// belongs to the caller, which must also fence the complete observation.
+pub(super) fn read_sealed(root:&Path,range:ArchiveRange)->Result<crate::mixed_journal::ArchiveSegment>{
+    let target=path(root,range);
+    let before=fs::symlink_metadata(&target)?;
+    if !before.is_file()||before.len()>MAX_ARCHIVE_SEGMENT_BYTES as u64{
+        return Err(invalid("unexpected segment type or length"));
+    }
+    let mut file=File::open(&target)?;
+    if stamp(&file.metadata()?)!=stamp(&before){return Err(invalid("segment changed before read"));}
+    let segment=read_archive_segment(range,&mut file).map_err(|e|invalid(&e.to_string()))?;
+    if segment.manifest().encoded_bytes as u64!=before.len()||
+        stamp(&file.metadata()?)!=stamp(&before)||stamp(&fs::symlink_metadata(&target)?)!=stamp(&before){
+        return Err(invalid("segment changed during read"));
+    }
+    Ok(segment)
+}
+
 fn check_room(root:&Path,additional:u64)->Result<()>{
     let mut files=0usize;let mut bytes=0u64;
     // Count interrupted temporary files too. Never silently delete evidence.
