@@ -1,7 +1,7 @@
 //! Checked read-only inventory, no dependency pruning or retained-cap change.
 use super::{read_records,usage,Db,MAX_JOURNAL_BYTES};
 use crate::{Error,Result,catalog::{MAX_CATALOG_EDGES,MAX_CATALOG_VALUE_BYTES},
-    history::{MAX_JOURNAL_RECORDS,MAX_JOURNAL_SCOPES,MAX_HISTORY_DRAFTS,MAX_HISTORY_PRODUCERS},
+    history::{MAX_HISTORY_REQUIRED_EDGES,MAX_JOURNAL_RECORDS,MAX_JOURNAL_SCOPES,MAX_HISTORY_DRAFTS,MAX_HISTORY_PRODUCERS},
     mixed_journal::{RetentionInventory,RetentionUsage,RetainedScope,RetainedLocalRows,
         IndexedFact,ReplayBudget,MixedError,MAX_MIXED_EDGES}};
 use rusqlite::{Connection,params};
@@ -48,7 +48,7 @@ impl Db{
                 history_records:0,catalog_records:0,shared_decisions:0,origins:BTreeMap::new(),
                 metadata:RetentionUsage{used:0,limit:MAX_CATALOG_VALUE_BYTES},
                 catalog_edges:RetentionUsage{used:0,limit:MAX_CATALOG_EDGES},
-                required_edges:0,semantic_edges:0,transport_edges:0,mixed_edge_limit:None,
+                required_edges:0,required_edge_limit:MAX_HISTORY_REQUIRED_EDGES,semantic_edges:0,transport_edges:0,mixed_edge_limit:None,
                 fits_replay_budget:true,local:local_counts(&self.conn,Some(scope))?};
             let mut reference=ReplayBudget::default();
             let mut digest=Sha256::new();
@@ -79,6 +79,7 @@ impl Db{
             })?;
             r.source_digest=digest.finalize().into();
             r.mixed_edge_limit=(r.catalog_records>0).then_some(MAX_MIXED_EDGES);
+            r.required_edge_limit=r.mixed_edge_limit.unwrap_or(MAX_HISTORY_REQUIRED_EDGES);
             if reference.totals()!=(r.records,r.metadata.used,r.catalog_edges.used,r.required_edges,r.catalog_records>0){
                 return Err(invalid("reference budget mismatch"));
             }
