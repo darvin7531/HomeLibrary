@@ -121,6 +121,26 @@ impl MixedReplay {
     pub fn diagnostic_catalog(&self)->&CatalogView{&self.catalog}
     pub fn catalog(&self) -> Option<&CatalogView> { self.is_complete().then_some(&self.catalog) }
 
+    /// Verified exact-coordinate initial-run view of the entire accepted
+    /// history inventory. This is diagnostic only: no durable aliases,
+    /// trust, cross-run supersession or authority to open a local asset.
+    /// Never replay filtered history as a separate origin sequence.
+    pub fn verified_initial(&self, anchor: OpId, bytes: &[u8])
+        -> Result<history::SharedHistory, history::SharedHistoryError> {
+        let op = self.accepted.get(&anchor).ok_or(HistoryError::UnknownRun(anchor))?;
+        let MixedOperation::History(anchor_fact) = op else {
+            return Err(HistoryError::NotRun(anchor).into());
+        };
+        let accepted = self.accepted.iter().filter_map(|(id, op)| match op {
+            MixedOperation::History(op) => Some((*id, op.clone())),
+            MixedOperation::Catalog(_) => None,
+        }).collect();
+        let state = history::Replay { accepted, frontier: BTreeMap::new(),
+            rejected: BTreeMap::new(), pending: BTreeMap::new() };
+        history::project_verified_initial_from_accepted(
+            anchor_fact.scope, &state, anchor, bytes, self.is_complete())
+    }
+
     /// The history projection consumes only accepted history facts, without
     /// replaying their filtered sequence. Global incompleteness disables auto
     /// recommendation, even when the missing/rejected fact belongs to catalog.
