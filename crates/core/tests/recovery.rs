@@ -72,7 +72,7 @@ fn upgrade_v1_preserves_identity_and_checkpoint() {
     assert_eq!(lib.import_status().unwrap()[0].state,"interrupted");
     drop(lib);
     let db = Connection::open(root.join("library.db")).unwrap();
-    assert_eq!(db.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).unwrap(),4);
+    assert_eq!(db.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).unwrap(),5);
     drop(db);
     let snapshots: Vec<_> = fs::read_dir(root.join(".migration-backups")).unwrap().map(|e| e.unwrap().path()).collect();
     assert_eq!(snapshots.len(), 1);
@@ -169,7 +169,7 @@ fn upgrade_v3_preserves_durable_receipts_and_old_snapshot() {
     assert_eq!(lib.durable_job(&id).unwrap().state,DurableJobState::AwaitingSource);
     drop(lib);
     let db=Connection::open(root.join("library.db")).unwrap();
-    assert_eq!(db.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).unwrap(),4);
+    assert_eq!(db.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).unwrap(),5);
     let cursor:Option<String>=db.query_row("SELECT last_import_id FROM recovery_cursor",[],|r|r.get(0)).unwrap();
     assert_eq!(cursor,None);
     drop(db);

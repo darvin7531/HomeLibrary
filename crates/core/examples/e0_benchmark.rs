@@ -33,6 +33,23 @@ fn fixture(path:&Path,index:usize,len:usize) {
     fs::write(path,bytes).unwrap();
 }
 
+// Inspect the exact page SQL shape after the runtime has released the root.
+// Read-only connection; no database mutation, query plan is diagnostic.
+fn catalog_plan(root:&Path) {
+    let db=rusqlite::Connection::open_with_flags(root.join("library.db"),rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let select="SELECT e.id,w.title,a.hash,a.bytes FROM work w CROSS JOIN edition e ON e.work_id=w.id CROSS JOIN asset a ON a.hash=e.asset_hash";
+    for (name,condition) in [("first",""),("after","WHERE w.title>=?1 AND (w.title,e.id) > (?1,?2)")] {
+        let sql=format!("EXPLAIN QUERY PLAN {select} {condition} ORDER BY w.title,e.id LIMIT 65");
+        let mut stmt=db.prepare(&sql).unwrap();
+        let rows=if name=="first" {
+            stmt.query_map([],|r|r.get::<_,String>(3)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+        } else {
+            stmt.query_map(["book-00000100",""],|r|r.get::<_,String>(3)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+        };
+        for detail in rows { println!("E0_PLAN {name}: {detail}"); }
+    }
+}
+
 fn main() {
     // Fixed profiles avoid arbitrary unbounded input. Heavy requires ~7 GiB
     // of temporary storage, plus filesystem and SQLite overhead.
@@ -166,6 +183,7 @@ fn main() {
     println!("E0_ENV snapshot_logical_bytes={}",report.bytes);
     rss("after_backup");
     rt.shutdown().unwrap();
+    catalog_plan(&root);
 
     let t=Instant::now();
     let rt=Runtime::start(&root,RuntimeConfig::default()).unwrap();
