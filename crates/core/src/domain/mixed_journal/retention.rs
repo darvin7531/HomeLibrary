@@ -51,6 +51,8 @@ pub struct RetainedScope {
     pub metadata:RetentionUsage,
     pub catalog_edges:RetentionUsage,
     pub required_edges:usize,
+    /// Applicable graph ceiling, including history-only scopes.
+    pub required_edge_limit:usize,
     pub semantic_edges:usize,
     pub transport_edges:usize,
     /// None for legacy-only scope: mixed edge ceiling is not enforced there.
