@@ -38,7 +38,7 @@ fn durable_pending_then_contiguous_replay_across_runtime_restart(){
 fn conflicting_key_and_bad_record_roll_back_entire_batch(){
     let dir=tempdir().unwrap();let mut lib=Library::open(dir.path()).unwrap();
     let scope=lib.init_history().unwrap();
-    let first=bytes(start(scope,id(10,1)));lib.history_store(scope,&[first.clone()]).unwrap();
+    let first=bytes(start(scope,id(10,1)));lib.history_store(scope,std::slice::from_ref(&first)).unwrap();
     let mut altered=start(scope,id(10,1));
     if let Event::RunStarted{run,..}=&mut altered.event{*run=u(99);}
     let extra=bytes(start(scope,id(20,1)));
@@ -65,7 +65,7 @@ fn semantic_rejection_is_retained_but_not_acknowledged(){
 fn isolated_restore_preserves_bytes_archives_old_scope_and_does_not_reuse_identity(){
     let dir=tempdir().unwrap();let root=dir.path().join("live");let snap=dir.path().join("snap");let restored=dir.path().join("restored");
     let mut lib=Library::open(&root).unwrap();let old=lib.init_history().unwrap();
-    let record=bytes(start(old,id(10,1)));lib.history_store(old,&[record.clone()]).unwrap();
+    let record=bytes(start(old,id(10,1)));lib.history_store(old,std::slice::from_ref(&record)).unwrap();
     let expected=lib.history_replay(old).unwrap();
     lib.backup(&snap).unwrap();Library::verify_backup(&snap).unwrap();
     Library::restore_backup(&snap,&restored).unwrap();
@@ -73,7 +73,7 @@ fn isolated_restore_preserves_bytes_archives_old_scope_and_does_not_reuse_identi
     assert_eq!(copy.history_scopes().unwrap(),vec![JournalScope{scope:old,active:false}]);
     assert_eq!(copy.history_records(old).unwrap(),vec![record.clone()]);
     assert_eq!(copy.history_replay(old).unwrap(),expected);
-    assert!(copy.history_store(old,&[record.clone()]).is_err());
+    assert!(copy.history_store(old,std::slice::from_ref(&record)).is_err());
     let new=copy.init_history().unwrap();
     assert_ne!(new.library,old.library);assert_ne!(new.epoch,old.epoch);
     assert!(copy.history_records(new).unwrap().is_empty());
@@ -119,7 +119,7 @@ fn upgrade_v5_retains_book_and_checkpoint_and_creates_empty_journal(){
     let mut lib=Library::open(&root).unwrap();let book=lib.import_txt(&source).unwrap();
     let saved=lib.save_checkpoint(&book.edition_id,3,0).unwrap();let identity=lib.identity().unwrap();drop(lib);
     let db=Connection::open(root.join("library.db")).unwrap();
-    db.execute_batch("BEGIN; DROP TABLE history_local_request; DROP TABLE history_operation; DROP TABLE history_scope;
+    db.execute_batch("BEGIN; DROP TABLE history_draft; DROP TABLE history_local_request; DROP TABLE history_operation; DROP TABLE history_scope;
         DELETE FROM migration WHERE version>=6; PRAGMA user_version=5; COMMIT;").unwrap();drop(db);
     let mut lib=Library::open(&root).unwrap();
     assert_eq!(lib.identity().unwrap(),identity);assert_eq!(lib.resume(&book.edition_id).unwrap(),saved);

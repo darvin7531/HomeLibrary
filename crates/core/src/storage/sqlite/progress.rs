@@ -1,6 +1,6 @@
 use super::Db;
 use crate::{Checkpoint, Error, Result};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection,OptionalExtension, params};
 
 impl Db {
     pub(crate) fn checkpoint(&self, id: &str) -> Result<Checkpoint> {
@@ -14,20 +14,30 @@ impl Db {
 
     pub(crate) fn save(&mut self, id: &str, offset: i64, expected: i64) -> Result<Checkpoint> {
         let tx = self.conn.transaction()?;
-        let actual: i64 = tx.query_row(
+        let draft:bool=tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM history_draft d JOIN history_scope s USING(library,epoch)
+                WHERE s.active=1 AND d.edition_id=?1)",[id],|r|r.get(0))?;
+        if draft{return Err(Error::Invalid("edition has an unpublished history draft".into()));}
+        let result=write_checkpoint(&tx,id,offset,expected)?;
+        tx.commit()?;
+        Ok(result)
+    }
+}
+
+// Caller owns the transaction; this helper does not commit.
+pub(super) fn write_checkpoint(conn:&Connection,id:&str,offset:i64,expected:i64)->Result<Checkpoint>{
+        let actual: i64 = conn.query_row(
             "SELECT revision FROM checkpoint WHERE edition_id=?1", [id], |r| r.get(0),
         ).optional()?.unwrap_or(0);
         if actual != expected {
             return Err(Error::Conflict { expected, actual });
         }
         let revision = actual.checked_add(1).ok_or_else(|| Error::Integrity("checkpoint revision exhausted".into()))?;
-        tx.execute(
+        conn.execute(
             "INSERT INTO checkpoint VALUES (?1,?2,?3) ON CONFLICT(edition_id) DO UPDATE SET byte_offset=excluded.byte_offset,revision=excluded.revision",
             params![id, offset, revision],
         )?;
-        tx.commit()?;
         Ok(Checkpoint { byte_offset: offset, revision })
-    }
 }
 
 impl crate::application::ports::CheckpointRepository for Db {

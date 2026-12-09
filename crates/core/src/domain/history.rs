@@ -8,6 +8,7 @@ mod equivalence;
 mod shared;
 mod codec;
 mod journal;
+mod draft;
 
 pub use model::*;
 pub use replay::{Replay, ReplayError, Rejection, replay};
@@ -23,3 +24,5 @@ pub use codec::{CodecError, MAX_OPERATION_BYTES, encode_operation, decode_operat
 
 pub use journal::{JournalScope, JournalReceipt, LocalHistoryCommand, MAX_JOURNAL_SCOPES, MAX_JOURNAL_RECORDS, MAX_JOURNAL_BATCH};
 pub(crate) use journal::check_batch;
+
+pub use draft::{DraftWrite,ProgressDraft,MAX_HISTORY_DRAFTS};

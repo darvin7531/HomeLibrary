@@ -17,10 +17,10 @@ fn upgrade_v4_indexes_preserve_order_checkpoint_and_snapshot() {
     let expected=lib.list().unwrap();
     let identity=lib.identity().unwrap();
     drop(lib);
-    // Construct an exact pre-index fixture: migrations 005 through 007 are removed
+    // Construct an exact pre-index fixture: migrations 005 through 008 are removed
     // from a disposable test DB. Production never performs a downgrade.
     let db=Connection::open(root.join("library.db")).unwrap();
-    db.execute_batch("BEGIN; DROP TABLE history_local_request; DROP TABLE history_operation; DROP TABLE history_scope; DROP INDEX work_title_id; DROP INDEX edition_work_id_id;
+    db.execute_batch("BEGIN; DROP TABLE history_draft; DROP TABLE history_local_request; DROP TABLE history_operation; DROP TABLE history_scope; DROP INDEX work_title_id; DROP INDEX edition_work_id_id;
         DELETE FROM migration WHERE version>=5; PRAGMA user_version=4; COMMIT;").unwrap();
     drop(db);
     let lib=Library::open(&root).unwrap();
@@ -30,7 +30,7 @@ fn upgrade_v4_indexes_preserve_order_checkpoint_and_snapshot() {
     assert_eq!(lib.list_page(None,128).unwrap().books,expected);
     drop(lib);
     let db=Connection::open(root.join("library.db")).unwrap();
-    assert_eq!(db.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).unwrap(),7);
+    assert_eq!(db.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).unwrap(),8);
     assert_eq!(db.query_row("SELECT count(*) FROM sqlite_schema WHERE name IN ('work_title_id','edition_work_id_id')",[],|r|r.get::<_,i64>(0)).unwrap(),2);
     drop(db);
     let snapshot=fs::read_dir(root.join(".migration-backups")).unwrap().next().unwrap().unwrap().path();

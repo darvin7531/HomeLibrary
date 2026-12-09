@@ -1,7 +1,7 @@
 use super::{RuntimeHandle, Ticket, queue::{Lane, Work}};
 use crate::{BackupReport, Book, BookCursor, BookPage, Checkpoint, DurableJob, DurableJobPage, Identity, ImportStatus, RecoveryPage, RecoveryReport, Result, Verification};
 use std::path::Path;
-use crate::history::{Scope,JournalScope,JournalReceipt,Replay,LocalHistoryCommand,Operation,check_batch};
+use crate::history::{Scope,JournalScope,JournalReceipt,Replay,LocalHistoryCommand,Operation,DraftWrite,ProgressDraft,check_batch};
 
 impl RuntimeHandle {
     pub fn init_history(&self)->Result<Ticket<Scope>>{
@@ -18,6 +18,12 @@ impl RuntimeHandle {
         if request.is_nil(){return Err(crate::Error::Invalid("nil local history request".into()));}
         command.intended(scope)?;
         self.submit(Lane::Bulk,move |lib|lib.history_append(scope,request,&command))
+    }
+    pub fn save_history_checkpoint(&self,write:DraftWrite)->Result<Ticket<ProgressDraft>>{
+        self.submit(Lane::Control,move |lib|lib.save_history_checkpoint(&write))
+    }
+    pub fn history_draft(&self,scope:Scope,edition:uuid::Uuid)->Result<Ticket<Option<ProgressDraft>>>{
+        self.submit(Lane::Control,move |lib|lib.history_draft(scope,edition))
     }
     pub fn history_records(&self,scope:Scope)->Result<Ticket<Vec<Vec<u8>>>>{
         self.submit(Lane::Bulk,move |lib|lib.history_records(scope))

@@ -5,13 +5,13 @@ use rusqlite::{Connection,OptionalExtension,TransactionBehavior,params};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-fn identity_uuid(value:&str)->Result<Uuid>{
+pub(super) fn identity_uuid(value:&str)->Result<Uuid>{
     let id=Uuid::parse_str(value).map_err(|_|Error::Integrity("history requires UUID identity".into()))?;
     if id.is_nil(){return Err(Error::Integrity("nil history identity".into()));}
     Ok(id)
 }
 
-fn load_ops(conn:&Connection,scope:Scope)->Result<Vec<Operation>>{
+pub(super) fn load_ops(conn:&Connection,scope:Scope)->Result<Vec<Operation>>{
     records(conn,scope)?.iter().map(|b|decode_operation(scope,b)
         .map_err(|e|Error::Integrity(format!("stored history: {e}")))).collect()
 }
@@ -49,6 +49,16 @@ fn prepare_append(conn:&Connection,scope:Scope,origin:Uuid,profile:Uuid,request:
             return Err(Error::Invalid("local request ID already used for a different command".into()));
         }
         return Ok(op);
+    }
+    // Do not publish positions or choices past an unpublished draft.
+    // A successful earlier request retry was handled above.
+    let target=match &intended {
+        Event::RunStarted{..}=>None,
+        Event::PositionRecorded{run_start,..}|Event::TraversalRecorded{run_start,..}|
+        Event::ResumeChosen{run_start,..}=>Some(*run_start),
+    };
+    if let Some(run)=target && super::draft::has_run_draft(conn,scope,run)? {
+        return Err(Error::Invalid("run has an unpublished draft; freeze required".into()));
     }
     let total=count(conn)?;
     if total>=MAX_JOURNAL_RECORDS{return Err(Error::Invalid("journal record capacity reached".into()));}

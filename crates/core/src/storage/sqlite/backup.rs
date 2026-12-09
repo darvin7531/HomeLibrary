@@ -51,6 +51,7 @@ impl Db {
         db.identity()?;
         if version>=6 {db.verify_history()?;}
         if version>=7 {db.verify_local_requests()?;}
+        if version>=8 {db.verify_drafts()?;}
         let mut unfinished: i64 = db.conn.query_row("SELECT count(*) FROM import_job WHERE state!='completed'", [], |r|r.get(0))?;
         if version >= 3 {
             let waiting: i64 = db.conn.query_row(

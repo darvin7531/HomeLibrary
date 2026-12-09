@@ -18,6 +18,19 @@ impl Library {
         self.db.history_append(scope,request,command)
     }
 
+    /// Atomically save a verified local TXT checkpoint and unpublished draft.
+    pub fn save_history_checkpoint(&mut self,write:&DraftWrite)->Result<ProgressDraft>{
+        let id=write.edition.to_string();
+        let book=self.db.get(&id)?;
+        self.checkpoint_cache.validate(&self.cas,&book,write.byte_offset)?;
+        self.db.save_history_checkpoint(write,&book)
+    }
+
+    /// Read the last unpublished position in an active or archived scope.
+    pub fn history_draft(&self,scope:Scope,edition:uuid::Uuid)->Result<Option<ProgressDraft>>{
+        self.db.history_draft(scope,edition)
+    }
+
     /// Includes archived read-only scope records after isolated restore.
     pub fn history_records(&self,scope:Scope)->Result<Vec<Vec<u8>>>{self.db.history_records(scope)}
 

@@ -17,7 +17,7 @@ struct Entry<S> {
 }
 
 impl<S: Eq> CheckpointCache<S> {
-    fn validate(&mut self, source: &impl VerifiedTextSource<Stamp=S>, book: &Book, offset: i64) -> Result<()> {
+    pub(super) fn validate(&mut self, source: &impl VerifiedTextSource<Stamp=S>, book: &Book, offset: i64) -> Result<()> {
         // Only one verified book is retained. The next call must check the
         // actual file identity, size and timestamps even on a cache hit.
         let previous = self.entry.take();
