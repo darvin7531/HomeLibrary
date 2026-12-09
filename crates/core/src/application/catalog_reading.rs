@@ -2,7 +2,7 @@
 //! history evidence. The file worker verifies immutable bytes, then the
 //! owner checks the current link and scope again before returning/committing.
 use super::Library;
-use crate::{Book,Error,Result,history::*,mixed_journal::{TxtCatalogLink,CatalogReadingState,MixedOperation,MixedReplay}};
+use crate::{Book,Error,Result,history::*,mixed_journal::{TxtCatalogLink,CatalogReadingState,CatalogSharedReadingState,MixedOperation,MixedReplay}};
 use uuid::Uuid;
 use crate::storage::sqlite::ReadStamp;
 
@@ -182,5 +182,70 @@ impl Library{
         let prepared=self.prepare_catalog_read(scope,edition,Some(run_start))?;
         let text=self.read_files().read(&prepared.book)?;
         self.finish_catalog_state(scope,edition,run_start,prepared,&text)
+    }
+
+    // No mixed journal or shared view is retained across file I/O. Unlike
+    // exact-run reads, always rebuild a fresh bounded mixed projection at
+    // completion: class membership and local drafts can change independently.
+    pub(crate) fn finish_catalog_shared_state(&self,scope:Scope,edition:Uuid,anchor:OpId,
+        prepared:PreparedCatalogRead,text:&str)->Result<CatalogSharedReadingState>{
+        if prepared.link.scope!=scope||prepared.link.space.edition!=edition||prepared.resume.is_some(){
+            return Err(Error::Integrity("shared reading observation context mismatch".into()));
+        }
+        let stamp=self.db.read_stamp()?;
+        let (link,state)=self.db.visible_txt_state(scope,edition)?;
+        let book=self.prepare_txt_publication(&link.space)?;
+        same(&prepared.book,&book)?;
+        if prepared.link!=link{
+            return Err(Error::Integrity("TXT link changed during shared reading verification".into()));
+        }
+        let profile=Uuid::parse_str(&self.identity()?.profile_id)
+            .map_err(|_|Error::Integrity("invalid local profile".into()))?;
+        run_matches(&state,anchor,&link.space,profile)?;
+        let mut history=state.verified_initial(anchor,text.as_bytes())
+            .map_err(|e|Error::Invalid(format!("shared history: {e}")))?;
+        // Consider every edition in the exact class, including the anchor.
+        // Drafts from another run on a participating edition still block
+        // automatic resume; they are not added to published history.
+        let mut editions=std::collections::BTreeSet::new();
+        editions.insert(edition);
+        for id in &history.runs{
+            let Some(MixedOperation::History(Operation{event:Event::RunStarted{space,..},..}))=
+                state.accepted().get(id) else{
+                return Err(Error::Integrity("shared run inventory changed".into()));
+            };
+            editions.insert(space.edition);
+        }
+        let mut drafts=Vec::new();
+        for edition in editions{
+            if let Some(draft)=self.db.history_draft(scope,edition)?{
+                let space=TextSpace{edition,..link.space.clone()};
+                run_matches(&state,draft.run_start,&space,profile)?;
+                // A local draft must still match its own physical asset;
+                // do not infer availability from matching run declarations.
+                let draft_book=self.prepare_txt_publication(&space)?;
+                if draft_book.hash!=book.hash||draft_book.bytes!=book.bytes{
+                    return Err(Error::Integrity("shared draft asset changed".into()));
+                }
+                boundary(text,u64::try_from(draft.checkpoint.byte_offset)
+                    .map_err(|_|Error::Integrity("negative draft offset".into()))?)?;
+                drafts.push(draft);
+            }
+        }
+        if !drafts.is_empty(){history.recommendation=Recommendation::Incomplete;}
+        if self.db.read_stamp()?!=stamp{
+            return Err(Error::Invalid("catalog changed during shared reading verification; retry".into()));
+        }
+        Ok(CatalogSharedReadingState{link,history,drafts})
+    }
+
+    /// Explicit read-only exact initial-run class for a current local TXT.
+    /// No implicit seek, alias creation, draft publication or cross-run choice.
+    /// The anchor must be an accepted initial run for this local edition/profile.
+    pub fn catalog_shared_reading_state(&self,scope:Scope,edition:Uuid,anchor:OpId)
+        ->Result<CatalogSharedReadingState>{
+        let prepared=self.prepare_catalog_read(scope,edition,None)?;
+        let text=self.read_files().read(&prepared.book)?;
+        self.finish_catalog_shared_state(scope,edition,anchor,prepared,&text)
     }
 }
