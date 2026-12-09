@@ -91,9 +91,8 @@ impl Db {
         super::super::usage(&self.conn)?;
         // Always regenerate from a checked authoritative snapshot, not
         // from the existing sidecar or an old in-memory session.
-        let shadow = self.begin_shadow_replay(scope)?;
-        let revision = expected(&shadow)?;
-        drop(shadow);
+        let revision = ShadowReplay::build_projection_revision(scope, self.shadow_source(scope)?)
+            .map_err(|e| invalid(&e.to_string()))?;
         let size = revision.len() as u64;
         policy.check_limit(size)?;
         policy.check_space(root, size)?;
