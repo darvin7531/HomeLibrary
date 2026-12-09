@@ -149,3 +149,5 @@ E1.24b adds opt-in release density, reading, authored-prefix, graph and aggregat
 E1.24c reuses the already validated complete mixed catalog for local command preparation and avoids duplicate inventory copies during publication. Full prospective replay and receipt validation remain.
 
 E1.24d uses a short-lived, version-checked catalog observation to avoid a second full replay during unchanged TXT read/start/resume; any intervening mutation causes full revalidation.
+
+E1.25a introduces an explicit disposable on-disk journal fact/dependency index for reference verification only. Authoritative SQLite v13 and existing admission unchanged.

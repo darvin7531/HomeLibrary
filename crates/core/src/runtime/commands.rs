@@ -95,6 +95,12 @@ impl RuntimeHandle {
             .map_err(|e|crate::Error::Invalid(format!("recovery plan: {e}")))?;
         self.submit(Lane::Bulk,move |lib|lib.recover_catalog(&plan))
     }
+    pub fn rebuild_journal_index(&self,scope:Scope)->Result<Ticket<crate::mixed_journal::JournalIndexReport>>{
+        self.submit(Lane::Bulk,move |lib|lib.rebuild_journal_index(scope))
+    }
+    pub fn verify_journal_index(&self,scope:Scope)->Result<Ticket<crate::mixed_journal::JournalIndexReport>>{
+        self.submit(Lane::Bulk,move |lib|lib.verify_journal_index(scope))
+    }
     pub fn mixed_records(&self,scope:Scope)->Result<Ticket<Vec<Vec<u8>>>>{
         self.submit(Lane::Bulk,move |lib|lib.mixed_records(scope))
     }

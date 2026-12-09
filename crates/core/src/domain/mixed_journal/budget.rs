@@ -13,6 +13,9 @@ pub(crate) struct ReplayBudget{
 }
 impl ReplayBudget{
     pub(crate) fn has_catalog(&self)->bool{self.has_catalog}
+    pub(crate) fn totals(&self)->(usize,usize,usize,usize,bool){
+        (self.records,self.value_bytes,self.catalog_edges,self.mixed_edges,self.has_catalog)
+    }
     pub(crate) fn include(&mut self,scope:Scope,op:&MixedOperation)->Result<(),MixedError>{
         let size=validate(scope,op)?;
         self.add_validated(op,size)
