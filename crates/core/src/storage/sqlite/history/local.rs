@@ -67,6 +67,9 @@ pub(super) fn prepare_append(conn:&Connection,scope:Scope,origin:Uuid,profile:Uu
         return Err(Error::Integrity("local history prefix is not accepted".into()));
     }
     validate_profile(&intended,&state,profile)?;
+    if let Event::RunStarted{space,..}=&intended{
+        super::txt_bridge::guard_linked_start(conn,scope,space,&state)?;
+    }
     // Position/traversal callbacks for a managed edition must use its
     // fenced path. The private freeze transaction is the sole exception.
     if !from_freeze {

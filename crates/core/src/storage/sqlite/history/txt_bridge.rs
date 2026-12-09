@@ -18,7 +18,7 @@ fn physical(conn:&Connection,edition:Uuid)->Result<Physical>{
         .optional()?.ok_or_else(||Error::NotFound(edition.to_string()))?;
     if hash.len()!=64||len<=0{return Err(Error::Integrity("invalid TXT coordinate".into()));}
     let mut resource_hash=[0u8;32];
-    for (i,pair) in hash.as_bytes().chunks_exact(2).enumerate(){
+    for (i,pair) in hash.as_bytes().as_chunks::<2>().0.iter().enumerate(){
         let text=std::str::from_utf8(pair).map_err(|_|Error::Integrity("invalid asset hash".into()))?;
         resource_hash[i]=u8::from_str_radix(text,16).map_err(|_|Error::Integrity("invalid asset hash".into()))?;
     }
@@ -148,13 +148,7 @@ impl Db{
         }
         let link=self.txt_catalog_link(scope,edition)?.ok_or_else(||Error::NotFound("TXT catalog link".into()))?;
         let state=self.mixed_replay(scope)?;
-        let catalog=state.catalog().ok_or_else(||Error::Invalid("catalog is incomplete".into()))?;
-        let work=catalog.entities.get(&entity(EntityKind::Work,link.work));
-        let edition=catalog.entities.get(&entity(EntityKind::Edition,edition));
-        if !work.is_some_and(|v|v.creation==link.work_creation&&v.visible_generation().is_some())||
-            !edition.is_some_and(|v|v.creation==link.edition_creation&&v.parent==Some(entity(EntityKind::Work,link.work))&&v.visible_generation().is_some()){
-            return Err(Error::Invalid("TXT edition is not visible".into()));
-        }
+        validate_visible(&link,&state)?;
         Ok(link)
     }
     pub(in crate::storage::sqlite) fn verify_txt_links(&self)->Result<()>{
@@ -170,4 +164,29 @@ impl Db{
         }
         Ok(())
     }
+}
+
+fn validate_visible(link:&TxtCatalogLink,state:&crate::mixed_journal::MixedReplay)->Result<()>{
+    let catalog=state.catalog().ok_or_else(||Error::Invalid("catalog is incomplete".into()))?;
+    let work=catalog.entities.get(&entity(EntityKind::Work,link.work));
+    let edition=catalog.entities.get(&entity(EntityKind::Edition,link.space.edition));
+    if !work.is_some_and(|v|v.creation==link.work_creation&&v.visible_generation().is_some())||
+        !edition.is_some_and(|v|v.creation==link.edition_creation&&v.parent==Some(entity(EntityKind::Work,link.work))&&v.visible_generation().is_some()){
+        return Err(Error::Invalid("TXT edition is not visible".into()));
+    }
+    Ok(())
+}
+
+// The raw history API stays usable for unlinked E1 fixtures and evidence.
+// A NEW run for a linked local edition cannot bypass the current catalog
+// or exact coordinate guard. Old committed retries are handled earlier.
+pub(super) fn guard_linked_start(conn:&Connection,scope:Scope,space:&TextSpace,
+    state:&super::replay::JournalState)->Result<()>{
+    let Some(s)=stored(conn,scope,space.edition)? else{return Ok(())};
+    let link=checked_link(conn,scope,&physical(conn,space.edition)?,&s)?;
+    if link.space!=*space{return Err(Error::Invalid("run does not match linked TXT coordinate".into()));}
+    let super::replay::JournalState::Mixed(state)=state else{
+        return Err(Error::Integrity("TXT link lacks mixed journal".into()));
+    };
+    validate_visible(&link,state)
 }

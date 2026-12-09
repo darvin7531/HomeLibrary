@@ -19,6 +19,7 @@ enum IoJob {
     Publish(ImportIntent, Reply<Book>),
     Cleanup(ImportIntent, Book, Reply<Book>),
     Read(Book, Reply<String>),
+    VerifiedTxt(Book, Box<TxtRequest>),
     Verify(Vec<Book>, Reply<Vec<Verification>>),
     Backup(PreparedBackup, Reply<BackupReport>),
 }
@@ -28,6 +29,7 @@ pub(super) enum IoDone {
     Published(ImportIntent, Result<()>, Reply<Book>),
     Cleaned(Book, Reply<Book>),
     Read(Result<String>, Reply<String>),
+    TxtVerified(Book,Result<String>,Box<TxtRequest>),
     Verified(Vec<Verification>, Reply<Vec<Verification>>),
     BackedUp(Result<BackupReport>, Reply<BackupReport>),
 }
@@ -56,6 +58,11 @@ fn file_loop(files: ImportFiles, reads: ReadFiles, receiver: mpsc::Receiver<IoJo
             IoJob::Read(book, reply) => {
                 before(IoPhase::Read);
                 IoDone::Read(reads.read(&book), reply)
+            }
+            IoJob::VerifiedTxt(book,request)=>{
+                before(IoPhase::Read);
+                let result=reads.read(&book);
+                IoDone::TxtVerified(book,result,request)
             }
             IoJob::Verify(books, reply) => {
                 before(IoPhase::Verify);
@@ -123,6 +130,14 @@ pub(super) fn run(library: &mut Library, scheduler: &Scheduler, before: impl FnM
                         Err(error) => reply.finish(Err(error)),
                     }
                 }
+                Work::VerifiedTxt(request)=>{
+                    assert!(!active);
+                    request.start();
+                    match request.book(library){
+                        Ok(book)=>{active=true;dispatch(&sender,IoJob::VerifiedTxt(book,request));}
+                        Err(error)=>request.fail(error),
+                    }
+                }
                 Work::Verify(reply) => {
                     assert!(!active);
                     reply.start();
@@ -155,6 +170,10 @@ pub(super) fn run(library: &mut Library, scheduler: &Scheduler, before: impl FnM
                         },
                         IoDone::Cleaned(book, reply) => { reply.finish(Ok(book)); false }
                         IoDone::Read(result, reply) => { reply.finish(result); false }
+                        IoDone::TxtVerified(book,result,request)=>{
+                            match result{Ok(text)=>request.finish(library,&book,text),Err(error)=>request.fail(error)}
+                            false
+                        }
                         IoDone::Verified(result, reply) => { reply.finish(Ok(result)); false }
                         IoDone::BackedUp(result, reply) => { reply.finish(result); false }
                     };
@@ -163,4 +182,41 @@ pub(super) fn run(library: &mut Library, scheduler: &Scheduler, before: impl FnM
             }
         }
     });
+}
+
+use crate::{history::{Scope,TextSpace,RunKind,Operation,OpId},
+    mixed_journal::{TxtCatalogLink,CatalogReadingState}};
+use uuid::Uuid;
+
+// One bounded file phase shared with ordinary reads. No SQLite capability
+// moves to the file worker; the owner revalidates current state on completion.
+pub(super) enum TxtRequest{
+    Read{scope:Scope,edition:Uuid,reply:Reply<String>},
+    Publish{scope:Scope,space:TextSpace,work_request:Uuid,edition_request:Uuid,reply:Reply<TxtCatalogLink>},
+    Start{scope:Scope,request:Uuid,space:TextSpace,run:Uuid,kind:RunKind,reply:Reply<Operation>},
+    Resume{scope:Scope,edition:Uuid,run_start:OpId,reply:Reply<CatalogReadingState>},
+}
+impl TxtRequest{
+    fn start(&self){match self{
+        Self::Read{reply,..}=>reply.start(),Self::Publish{reply,..}=>reply.start(),
+        Self::Start{reply,..}=>reply.start(),Self::Resume{reply,..}=>reply.start(),
+    }}
+    fn fail(self,error:crate::Error){match self{
+        Self::Read{reply,..}=>reply.finish(Err(error)),Self::Publish{reply,..}=>reply.finish(Err(error)),
+        Self::Start{reply,..}=>reply.finish(Err(error)),Self::Resume{reply,..}=>reply.finish(Err(error)),
+    }}
+    fn book(&self,lib:&Library)->Result<Book>{match self{
+        Self::Publish{space,..}=>lib.prepare_txt_publication(space),
+        Self::Start{scope,space,..}=>lib.prepare_catalog_start(*scope,space),
+        Self::Read{scope,edition,..}|Self::Resume{scope,edition,..}=>lib.prepare_catalog_read(*scope,*edition),
+    }}
+    fn finish(self,lib:&mut Library,book:&Book,text:String){match self{
+        Self::Read{scope,edition,reply}=>reply.finish(lib.finish_catalog_read(scope,edition,book).map(|()|text)),
+        Self::Publish{scope,space,work_request,edition_request,reply}=>
+            reply.finish(lib.finish_txt_publication(scope,&space,work_request,edition_request,book)),
+        Self::Start{scope,request,space,run,kind,reply}=>
+            reply.finish(lib.finish_catalog_start(scope,request,&space,run,kind,book)),
+        Self::Resume{scope,edition,run_start,reply}=>
+            reply.finish(lib.finish_catalog_state(scope,edition,run_start,book,&text)),
+    }}
 }

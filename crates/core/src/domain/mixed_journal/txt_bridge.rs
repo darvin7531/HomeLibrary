@@ -12,3 +12,12 @@ pub struct TxtCatalogLink {
     pub work_creation:OpId,
     pub edition_creation:OpId,
 }
+
+/// One exact run, never an automatic merge of other runs or legacy offsets.
+/// An unpublished draft is separate evidence and suppresses auto resume.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct CatalogReadingState {
+    pub link:TxtCatalogLink,
+    pub history:crate::history::HistoryView,
+    pub draft:Option<crate::history::ProgressDraft>,
+}

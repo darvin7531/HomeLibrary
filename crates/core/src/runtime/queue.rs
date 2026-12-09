@@ -14,6 +14,7 @@ pub(super) enum Work {
     RetryImport(String, Reply<crate::Book>),
     ExecuteQueuedImport(String, PathBuf, Reply<crate::Book>),
     Read(String, Reply<String>),
+    VerifiedTxt(Box<super::io::TxtRequest>),
     Verify(Reply<Vec<Verification>>),
     Backup(PathBuf, Reply<BackupReport>),
     IoDone(IoDone),

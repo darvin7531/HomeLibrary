@@ -61,13 +61,30 @@ impl RuntimeHandle {
     }
     pub fn publish_txt_catalog(&self,scope:Scope,space:TextSpace,work_request:uuid::Uuid,edition_request:uuid::Uuid)
         ->Result<Ticket<crate::mixed_journal::TxtCatalogLink>>{
-        self.submit(Lane::Bulk,move |lib|lib.publish_txt_catalog(scope,&space,work_request,edition_request))
+        let (ticket,reply)=super::ticket::pair();
+        self.scheduler.push_work(Lane::Bulk,Work::VerifiedTxt(Box::new(super::io::TxtRequest::Publish{
+            scope,space,work_request,edition_request,reply})))?;
+        Ok(ticket)
     }
     pub fn txt_catalog_link(&self,scope:Scope,edition:uuid::Uuid)->Result<Ticket<Option<crate::mixed_journal::TxtCatalogLink>>>{
         self.submit(Lane::Bulk,move |lib|lib.txt_catalog_link(scope,edition))
     }
     pub fn read_catalog_txt(&self,scope:Scope,edition:uuid::Uuid)->Result<Ticket<String>>{
-        self.submit(Lane::Bulk,move |lib|lib.read_catalog_txt(scope,edition))
+        let (ticket,reply)=super::ticket::pair();
+        self.scheduler.push_work(Lane::Bulk,Work::VerifiedTxt(Box::new(super::io::TxtRequest::Read{scope,edition,reply})))?;
+        Ok(ticket)
+    }
+    pub fn start_catalog_run(&self,scope:Scope,request:uuid::Uuid,space:TextSpace,run:uuid::Uuid,kind:crate::history::RunKind)
+        ->Result<Ticket<Operation>>{
+        let (ticket,reply)=super::ticket::pair();
+        self.scheduler.push_work(Lane::Bulk,Work::VerifiedTxt(Box::new(super::io::TxtRequest::Start{scope,request,space,run,kind,reply})))?;
+        Ok(ticket)
+    }
+    pub fn catalog_reading_state(&self,scope:Scope,edition:uuid::Uuid,run_start:crate::history::OpId)
+        ->Result<Ticket<crate::mixed_journal::CatalogReadingState>>{
+        let (ticket,reply)=super::ticket::pair();
+        self.scheduler.push_work(Lane::Bulk,Work::VerifiedTxt(Box::new(super::io::TxtRequest::Resume{scope,edition,run_start,reply})))?;
+        Ok(ticket)
     }
     pub fn recovery_preview(&self,source:Scope)->Result<Ticket<crate::mixed_journal::RecoveryPreview>>{
         self.submit(Lane::Bulk,move |lib|lib.recovery_preview(source))

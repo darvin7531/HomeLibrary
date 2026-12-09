@@ -213,3 +213,37 @@ fn read_and_verify_do_not_block_checkpoint_commands() {
     assert!(verify.wait().unwrap()[0].valid);
     assert_eq!(Library::open(root).unwrap().resume(&book.edition_id).unwrap().byte_offset, 9);
 }
+
+#[test]
+fn catalog_verification_uses_file_executor_and_preserves_control_lane(){
+    use super::io::IoPhase;
+    use crate::history::{TextSpace,RunKind};
+    use sha2::{Digest,Sha256};
+    use uuid::Uuid;
+    let dir=tempdir().unwrap();let root=dir.path().join("live");let source=dir.path().join("book.txt");
+    std::fs::write(&source,"Hello, мир!").unwrap();
+    let mut lib=Library::open(&root).unwrap();let book=lib.import_txt(&source).unwrap();
+    let scope=lib.init_history().unwrap();
+    let space=TextSpace{edition:Uuid::parse_str(&book.edition_id).unwrap(),
+        resource_hash:Sha256::digest("Hello, мир!".as_bytes()).into(),byte_len:book.bytes as u64};
+    drop(lib);
+    let (phase_tx,phase_rx)=mpsc::channel();let (release_tx,release_rx)=mpsc::channel();
+    let rt=Runtime::start_inner(&root,RuntimeConfig::default(),move |phase|{
+        if phase==IoPhase::Read{phase_tx.send(()).unwrap();release_rx.recv_timeout(TIMEOUT).unwrap();}
+    }).unwrap();let h=rt.handle();
+    let publication=h.publish_txt_catalog(scope,space.clone(),Uuid::from_u128(1),Uuid::from_u128(2)).unwrap();
+    phase_rx.recv_timeout(TIMEOUT).unwrap();
+    let cp=h.save_checkpoint(&book.edition_id,7,0).unwrap();
+    let (tx,rx)=mpsc::channel();std::thread::spawn(move ||{let _=tx.send(cp.wait());});
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap().unwrap().revision,1);
+    release_tx.send(()).unwrap();publication.wait().unwrap();
+    let start=h.start_catalog_run(scope,Uuid::from_u128(3),space.clone(),Uuid::from_u128(4),RunKind::Initial).unwrap();
+    phase_rx.recv_timeout(TIMEOUT).unwrap();
+    let identity=h.identity().unwrap();let (tx,rx)=mpsc::channel();
+    std::thread::spawn(move ||{let _=tx.send(identity.wait());});rx.recv_timeout(TIMEOUT).unwrap().unwrap();
+    release_tx.send(()).unwrap();let run=start.wait().unwrap();
+    let resume=h.catalog_reading_state(scope,space.edition,run.id).unwrap();
+    phase_rx.recv_timeout(TIMEOUT).unwrap();release_tx.send(()).unwrap();resume.wait().unwrap();
+    let read=h.read_catalog_txt(scope,space.edition).unwrap();phase_rx.recv_timeout(TIMEOUT).unwrap();
+    release_tx.send(()).unwrap();rt.shutdown().unwrap();assert_eq!(read.wait().unwrap(),"Hello, мир!");
+}
