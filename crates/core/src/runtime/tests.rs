@@ -247,3 +247,97 @@ fn catalog_verification_uses_file_executor_and_preserves_control_lane(){
     let read=h.read_catalog_txt(scope,space.edition).unwrap();phase_rx.recv_timeout(TIMEOUT).unwrap();
     release_tx.send(()).unwrap();rt.shutdown().unwrap();assert_eq!(read.wait().unwrap(),"Hello, мир!");
 }
+
+#[test]
+fn catalog_read_observation_rejects_external_same_count_corruption(){
+    use super::io::IoPhase;
+    use crate::{history::TextSpace,catalog::{EntityId,EntityKind,LocalCatalogCommand,Fields}};
+    use sha2::{Digest,Sha256};
+    use uuid::Uuid;
+    let dir=tempdir().unwrap();let root=dir.path().join("live");let source=dir.path().join("book.txt");
+    std::fs::write(&source,"Hello, мир!").unwrap();
+    let mut lib=Library::open(&root).unwrap();let book=lib.import_txt(&source).unwrap();
+    let scope=lib.init_history().unwrap();
+    let space=TextSpace{edition:Uuid::parse_str(&book.edition_id).unwrap(),
+        resource_hash:Sha256::digest("Hello, мир!".as_bytes()).into(),byte_len:book.bytes as u64};
+    lib.publish_txt_catalog(scope,&space,Uuid::from_u128(1),Uuid::from_u128(2)).unwrap();
+    // Corrupt an unrelated fact: link/physical readback alone cannot see it.
+    lib.catalog_append(scope,Uuid::from_u128(3),&LocalCatalogCommand::Create{
+        entity:EntityId{kind:EntityKind::Work,id:Uuid::from_u128(100)},parent:None,fields:Fields::new()}).unwrap();drop(lib);
+    let (phase_tx,phase_rx)=mpsc::channel();let (release_tx,release_rx)=mpsc::channel();
+    let rt=Runtime::start_inner(&root,RuntimeConfig::default(),move |phase|{
+        if phase==IoPhase::Read{phase_tx.send(()).unwrap();release_rx.recv_timeout(TIMEOUT).unwrap();}
+    }).unwrap();let h=rt.handle();
+    let read=h.read_catalog_txt(scope,space.edition).unwrap();
+    phase_rx.recv_timeout(TIMEOUT).unwrap();
+    let db=rusqlite::Connection::open(root.join("library.db")).unwrap();
+    let original:Vec<u8>=db.query_row("SELECT digest FROM history_operation WHERE seq=3",[],|r|r.get(0)).unwrap();
+    db.execute("UPDATE history_operation SET digest=zeroblob(32) WHERE seq=3",[]).unwrap();
+    release_tx.send(()).unwrap();assert!(read.wait().is_err());
+    db.execute("UPDATE history_operation SET digest=?1 WHERE seq=3",[original]).unwrap();
+    let read=h.read_catalog_txt(scope,space.edition).unwrap();phase_rx.recv_timeout(TIMEOUT).unwrap();
+    release_tx.send(()).unwrap();assert_eq!(read.wait().unwrap(),"Hello, мир!");
+    drop(db);rt.shutdown().unwrap();
+}
+
+#[test]
+fn catalog_read_observation_refreshes_own_hidden_generation_and_refuses_strict_retry(){
+    use super::io::IoPhase;
+    use crate::{history::{TextSpace,RunKind},catalog::{EntityId,EntityKind,EditTarget,LocalCatalogCommand}};
+    use sha2::{Digest,Sha256};
+    use uuid::Uuid;
+    let dir=tempdir().unwrap();let root=dir.path().join("live");let source=dir.path().join("book.txt");
+    std::fs::write(&source,"Hello, мир!").unwrap();
+    let mut lib=Library::open(&root).unwrap();let book=lib.import_txt(&source).unwrap();let scope=lib.init_history().unwrap();
+    let space=TextSpace{edition:Uuid::parse_str(&book.edition_id).unwrap(),
+        resource_hash:Sha256::digest("Hello, мир!".as_bytes()).into(),byte_len:book.bytes as u64};
+    let link=lib.publish_txt_catalog(scope,&space,Uuid::from_u128(1),Uuid::from_u128(2)).unwrap();
+    let run=lib.start_catalog_run(scope,Uuid::from_u128(3),&space,Uuid::from_u128(4),RunKind::Initial).unwrap();
+    let entity=EntityId{kind:EntityKind::Work,id:link.work};
+    let state=lib.mixed_replay(scope).unwrap();let cmd=LocalCatalogCommand::Delete{
+        target:EditTarget{entity,generation:link.work_creation,parent_generation:None},
+        expected:state.catalog().unwrap().entities[&entity].generation_context()};drop(state);drop(lib);
+    let (phase_tx,phase_rx)=mpsc::channel();let (release_tx,release_rx)=mpsc::channel();
+    let rt=Runtime::start_inner(&root,RuntimeConfig::default(),move |phase|{
+        if phase==IoPhase::Read{phase_tx.send(()).unwrap();release_rx.recv_timeout(TIMEOUT).unwrap();}
+    }).unwrap();let h=rt.handle();
+    let retry=h.start_catalog_run(scope,Uuid::from_u128(3),space.clone(),Uuid::from_u128(4),RunKind::Initial).unwrap();
+    phase_rx.recv_timeout(TIMEOUT).unwrap();
+    // Test-only injection into the same SQLite owner, so data_version alone
+    // cannot detect this. Production catalog mutation is normally bulk.
+    h.submit(Lane::Control,move |lib|lib.catalog_append(scope,Uuid::from_u128(5),&cmd)).unwrap().wait().unwrap();
+    release_tx.send(()).unwrap();assert!(retry.wait().is_err());
+    assert!(h.read_catalog_txt(scope,space.edition).unwrap().wait().is_err());
+    assert!(h.catalog_reading_state(scope,space.edition,run.id).unwrap().wait().is_err());
+    assert_eq!(h.mixed_records(scope).unwrap().wait().unwrap().len(),4);
+    rt.shutdown().unwrap();
+}
+
+#[test]
+fn catalog_resume_observation_refreshes_draft_after_control_commit(){
+    use super::io::IoPhase;
+    use crate::history::{TextSpace,RunKind,ProducerClaim,DraftWrite,Recommendation};
+    use sha2::{Digest,Sha256};
+    use uuid::Uuid;
+    let dir=tempdir().unwrap();let root=dir.path().join("live");let source=dir.path().join("book.txt");
+    std::fs::write(&source,"Hello, мир!").unwrap();
+    let mut lib=Library::open(&root).unwrap();let book=lib.import_txt(&source).unwrap();let scope=lib.init_history().unwrap();
+    let space=TextSpace{edition:Uuid::parse_str(&book.edition_id).unwrap(),
+        resource_hash:Sha256::digest("Hello, мир!".as_bytes()).into(),byte_len:book.bytes as u64};
+    lib.publish_txt_catalog(scope,&space,Uuid::from_u128(1),Uuid::from_u128(2)).unwrap();
+    let run=lib.start_catalog_run(scope,Uuid::from_u128(3),&space,Uuid::from_u128(4),RunKind::Initial).unwrap();
+    let session=Uuid::from_u128(5);
+    let lease=lib.claim_history_producer(&ProducerClaim{scope,edition:space.edition,run_start:run.id,session,expected_generation:0}).unwrap();
+    drop(lib);
+    let (phase_tx,phase_rx)=mpsc::channel();let (release_tx,release_rx)=mpsc::channel();
+    let rt=Runtime::start_inner(&root,RuntimeConfig::default(),move |phase|{
+        if phase==IoPhase::Read{phase_tx.send(()).unwrap();release_rx.recv_timeout(TIMEOUT).unwrap();}
+    }).unwrap();let h=rt.handle();
+    let resume=h.catalog_reading_state(scope,space.edition,run.id).unwrap();
+    phase_rx.recv_timeout(TIMEOUT).unwrap();
+    let draft=h.save_fenced_checkpoint(lease,DraftWrite{scope,edition:space.edition,run_start:run.id,
+        session,byte_offset:7,expected_revision:0}).unwrap().wait().unwrap();
+    release_tx.send(()).unwrap();let result=resume.wait().unwrap();
+    assert_eq!(result.draft,Some(draft));assert_eq!(result.history.recommendation,Recommendation::Incomplete);
+    assert!(result.history.coverage.is_empty());rt.shutdown().unwrap();
+}

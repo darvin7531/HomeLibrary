@@ -147,3 +147,5 @@ E1.24a audits local author receipt bindings, reconstructible TXT publication ass
 E1.24b adds opt-in release density, reading, authored-prefix, graph and aggregate-cap workloads. No production capacity or network admission claim.
 
 E1.24c reuses the already validated complete mixed catalog for local command preparation and avoids duplicate inventory copies during publication. Full prospective replay and receipt validation remain.
+
+E1.24d uses a short-lived, version-checked catalog observation to avoid a second full replay during unchanged TXT read/start/resume; any intervening mutation causes full revalidation.

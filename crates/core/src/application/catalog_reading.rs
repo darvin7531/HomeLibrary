@@ -4,6 +4,7 @@
 use super::Library;
 use crate::{Book,Error,Result,history::*,mixed_journal::{TxtCatalogLink,CatalogReadingState,MixedOperation,MixedReplay}};
 use uuid::Uuid;
+use crate::storage::sqlite::ReadStamp;
 
 fn exact(book:&Book,space:&TextSpace)->Result<()>{
     let hash=space.resource_hash.iter().map(|b|format!("{b:02x}")).collect::<String>();
@@ -30,6 +31,56 @@ fn run_matches(state:&MixedReplay,run:OpId,space:&TextSpace,profile:Uuid)->Resul
     Ok(())
 }
 
+
+// Bounded, one-request observation. No full mixed projection or journal
+// survives the file phase. Never used as evidence for remote admission.
+pub(crate) struct PreparedCatalogRead{
+    pub(crate) book:Book,
+    link:TxtCatalogLink,
+    stamp:ReadStamp,
+    resume:Option<PreparedResume>,
+}
+struct PreparedResume{
+    history:HistoryView,
+    draft:Option<ProgressDraft>,
+    // Original accepted endpoints, including superseded evidence. Each
+    // operation contributes at most two; bounded by MAX_JOURNAL_RECORDS.
+    offsets:Vec<u64>,
+}
+
+fn prepare_resume(state:&MixedReplay,link:&TxtCatalogLink,profile:Uuid,run_start:OpId,
+    draft:Option<ProgressDraft>)->Result<PreparedResume>{
+    run_matches(state,run_start,&link.space,profile)?;
+    let mut offsets=Vec::new();
+    for op in state.accepted().values(){
+        if let MixedOperation::History(op)=op{
+            match &op.event{
+                Event::PositionRecorded{run_start:r,byte_offset,..} if *r==run_start=>offsets.push(*byte_offset),
+                Event::TraversalRecorded{run_start:r,interval,..} if *r==run_start=>{
+                    offsets.push(interval.start);offsets.push(interval.end);
+                }
+                _=>{}
+            }
+        }
+    }
+    let mut history=state.history(run_start).map_err(|e|Error::Invalid(format!("history: {e}")))?;
+    if let Some(d)=&draft{
+        run_matches(state,d.run_start,&link.space,profile)?;
+        offsets.push(u64::try_from(d.checkpoint.byte_offset)
+            .map_err(|_|Error::Integrity("negative draft offset".into()))?);
+        history.recommendation=Recommendation::Incomplete;
+    }
+    Ok(PreparedResume{history,draft,offsets})
+}
+impl PreparedResume{
+    fn finish(self,link:TxtCatalogLink,text:&str)->Result<CatalogReadingState>{
+        for offset in self.offsets{boundary(text,offset)?;}
+        for candidate in &self.history.candidates{boundary(text,candidate.offset)?;}
+        for span in &self.history.coverage{boundary(text,span.start)?;boundary(text,span.end)?;}
+        if let Recommendation::Auto{byte_offset,..}=self.history.recommendation{boundary(text,byte_offset)?;}
+        Ok(CatalogReadingState{link,history:self.history,draft:self.draft})
+    }
+}
 impl Library{
     pub(crate) fn prepare_txt_publication(&self,space:&TextSpace)->Result<Book>{
         let book=self.db.get(&space.edition.to_string())?;
@@ -49,76 +100,87 @@ impl Library{
     pub fn txt_catalog_link(&self,scope:Scope,edition:Uuid)->Result<Option<TxtCatalogLink>>{
         self.db.txt_catalog_link(scope,edition)
     }
-    pub(crate) fn prepare_catalog_read(&self,scope:Scope,edition:Uuid)->Result<Book>{
-        let link=self.db.visible_txt_link(scope,edition)?;
-        self.prepare_txt_publication(&link.space)
+
+    pub(crate) fn prepare_catalog_read(&self,scope:Scope,edition:Uuid,run:Option<OpId>)->Result<PreparedCatalogRead>{
+        let stamp=self.db.read_stamp()?;
+        let (link,state)=self.db.visible_txt_state(scope,edition)?;
+        let book=self.prepare_txt_publication(&link.space)?;
+        let resume=if let Some(run_start)=run{
+            let profile=Uuid::parse_str(&self.identity()?.profile_id)
+                .map_err(|_|Error::Integrity("invalid local profile".into()))?;
+            let draft=self.db.history_draft(scope,edition)?;
+            Some(prepare_resume(&state,&link,profile,run_start,draft)?)
+        }else{None};
+        drop(state);
+        // Reject observations spanning external commits instead of caching
+        // a mixture of multiple SQLite statement snapshots.
+        if stamp!=self.db.read_stamp()?{
+            return Err(Error::Invalid("catalog changed during read preparation; retry".into()));
+        }
+        Ok(PreparedCatalogRead{book,link,stamp,resume})
     }
-    pub(crate) fn finish_catalog_read(&self,scope:Scope,edition:Uuid,book:&Book)->Result<()>{
-        same(book,&self.prepare_catalog_read(scope,edition)?)
+
+    fn refresh_catalog_read(&self,scope:Scope,edition:Uuid,run:Option<OpId>,prepared:PreparedCatalogRead)
+        ->Result<PreparedCatalogRead>{
+        if prepared.link.scope!=scope||prepared.link.space.edition!=edition||
+            prepared.resume.as_ref().map(|r|r.history.run_start)!=run{
+            return Err(Error::Integrity("catalog read observation context mismatch".into()));
+        }
+        if self.db.read_stamp()?==prepared.stamp{
+            // Always recheck the active link and physical receipt/coordinate.
+            let link=self.db.active_txt_link(scope,edition)?;
+            let book=self.prepare_txt_publication(&link.space)?;
+            same(&prepared.book,&book)?;
+            if self.db.read_stamp()?==prepared.stamp{
+                if link!=prepared.link{return Err(Error::Integrity("catalog link changed without version change".into()));}
+                return Ok(prepared);
+            }
+        }
+        // Any own or external DML (including conservative rollback counts)
+        // invalidates the observation. Build a fresh compact result; never
+        // reuse the old run view or unpublished draft after a change.
+        let current=self.prepare_catalog_read(scope,edition,run)?;
+        same(&prepared.book,&current.book)?;
+        Ok(current)
+    }
+
+    pub(crate) fn finish_catalog_read(&self,scope:Scope,edition:Uuid,prepared:PreparedCatalogRead)->Result<()>{
+        self.refresh_catalog_read(scope,edition,None,prepared).map(|_|())
     }
     pub fn read_catalog_txt(&self,scope:Scope,edition:Uuid)->Result<String>{
-        let book=self.prepare_catalog_read(scope,edition)?;
-        let text=self.read_files().read(&book)?;
-        self.finish_catalog_read(scope,edition,&book)?;Ok(text)
+        let prepared=self.prepare_catalog_read(scope,edition,None)?;
+        let text=self.read_files().read(&prepared.book)?;
+        self.finish_catalog_read(scope,edition,prepared)?;Ok(text)
     }
-    pub(crate) fn prepare_catalog_start(&self,scope:Scope,space:&TextSpace)->Result<Book>{
-        let book=self.prepare_catalog_read(scope,space.edition)?;
-        exact(&book,space)?;Ok(book)
+    pub(crate) fn prepare_catalog_start(&self,scope:Scope,space:&TextSpace)->Result<PreparedCatalogRead>{
+        let prepared=self.prepare_catalog_read(scope,space.edition,None)?;
+        exact(&prepared.book,space)?;Ok(prepared)
     }
     pub(crate) fn finish_catalog_start(&mut self,scope:Scope,request:Uuid,space:&TextSpace,run:Uuid,
-        kind:RunKind,book:&Book)->Result<Operation>{
-        same(book,&self.prepare_catalog_start(scope,space)?)?;
+        kind:RunKind,prepared:PreparedCatalogRead)->Result<Operation>{
+        let current=self.refresh_catalog_read(scope,space.edition,None,prepared)?;
+        exact(&current.book,space)?;
         let profile=Uuid::parse_str(&self.identity()?.profile_id)
             .map_err(|_|Error::Integrity("invalid local profile".into()))?;
+        // New local authoring still checks current linked visibility and
+        // exact coordinate inside the append transaction. Receipt retries
+        // are historical, but the strict start already checked visibility.
         self.db.history_append(scope,request,&LocalHistoryCommand::Record(Event::RunStarted{
             profile,run,kind,space:space.clone()}))
     }
-    /// Current-state start, including retry: visibility and verified bytes
-    /// are required. Raw history_append remains the historical receipt API.
     pub fn start_catalog_run(&mut self,scope:Scope,request:Uuid,space:&TextSpace,run:Uuid,kind:RunKind)->Result<Operation>{
-        let book=self.prepare_catalog_start(scope,space)?;
-        self.read_files().read(&book)?;
-        self.finish_catalog_start(scope,request,space,run,kind,&book)
+        let prepared=self.prepare_catalog_start(scope,space)?;
+        self.read_files().read(&prepared.book)?;
+        self.finish_catalog_start(scope,request,space,run,kind,prepared)
     }
-    pub(crate) fn finish_catalog_state(&self,scope:Scope,edition:Uuid,run_start:OpId,book:&Book,text:&str)
+    pub(crate) fn finish_catalog_state(&self,scope:Scope,edition:Uuid,run_start:OpId,prepared:PreparedCatalogRead,text:&str)
         ->Result<CatalogReadingState>{
-        // One complete projection for visibility and the exact run; avoid
-        // repeated full replay of the same durable scope at completion.
-        let (link,state)=self.db.visible_txt_state(scope,edition)?;
-        same(book,&self.prepare_txt_publication(&link.space)?)?;
-        let profile=Uuid::parse_str(&self.identity()?.profile_id)
-            .map_err(|_|Error::Integrity("invalid local profile".into()))?;
-        run_matches(&state,run_start,&link.space,profile)?;
-        // Validate every original position/traversal, including superseded
-        // facts: normalized coverage can hide an invalid interior endpoint.
-        for op in state.accepted().values(){
-            if let MixedOperation::History(op)=op{
-                match &op.event{
-                    Event::PositionRecorded{run_start:r,byte_offset,..} if *r==run_start=>boundary(text,*byte_offset)?,
-                    Event::TraversalRecorded{run_start:r,interval,..} if *r==run_start=>{
-                        boundary(text,interval.start)?;boundary(text,interval.end)?;
-                    }
-                    _=>{}
-                }
-            }
-        }
-        let mut history=state.history(run_start).map_err(|e|Error::Invalid(format!("history: {e}")))?;
-        for candidate in &history.candidates{boundary(text,candidate.offset)?;}
-        for span in &history.coverage{boundary(text,span.start)?;boundary(text,span.end)?;}
-        if let Recommendation::Auto{byte_offset,..}=history.recommendation{boundary(text,byte_offset)?;}
-        let draft=self.db.history_draft(scope,edition)?;
-        if let Some(d)=&draft{
-            run_matches(&state,d.run_start,&link.space,profile)?;
-            boundary(text,u64::try_from(d.checkpoint.byte_offset).map_err(|_|Error::Integrity("negative draft offset".into()))?)?;
-            // Even another run's unpublished position must be reviewed.
-            history.recommendation=Recommendation::Incomplete;
-        }
-        Ok(CatalogReadingState{link,history,draft})
+        let current=self.refresh_catalog_read(scope,edition,Some(run_start),prepared)?;
+        current.resume.ok_or_else(||Error::Integrity("missing run observation".into()))?.finish(current.link,text)
     }
-    /// Explicit run only, no automatic cross-run choice or legacy fallback.
     pub fn catalog_reading_state(&self,scope:Scope,edition:Uuid,run_start:OpId)->Result<CatalogReadingState>{
-        let book=self.prepare_catalog_read(scope,edition)?;
-        let text=self.read_files().read(&book)?;
-        self.finish_catalog_state(scope,edition,run_start,&book,&text)
+        let prepared=self.prepare_catalog_read(scope,edition,Some(run_start))?;
+        let text=self.read_files().read(&prepared.book)?;
+        self.finish_catalog_state(scope,edition,run_start,prepared,&text)
     }
 }

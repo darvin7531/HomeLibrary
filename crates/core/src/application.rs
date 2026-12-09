@@ -8,7 +8,7 @@ mod checkpoint;
 pub(crate) mod ports;
 mod jobs;
 mod history;
-mod catalog_reading;
+pub(crate) mod catalog_reading;
 pub(crate) mod reading;
 
 pub struct Library {
