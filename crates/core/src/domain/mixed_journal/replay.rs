@@ -1,5 +1,5 @@
-use super::model::*;
-use crate::{catalog::{CatalogReducer, CatalogError, CatalogEvent, MAX_CATALOG_VALUE_BYTES, validate_catalog_fact},
+use super::{model::*,budget::ReplayBudget};
+use crate::{catalog::{CatalogReducer, CatalogError, CatalogEvent, validate_catalog_fact},
     history::{self, MAX_DELIVERY_ORIGINS, MAX_INTEGER, OpId, Operation, Scope}};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,7 +38,7 @@ pub(super) fn validate(scope: Scope, op: &MixedOperation) -> Result<usize> {
 pub fn replay_mixed(scope: Scope, input: impl IntoIterator<Item = MixedOperation>) -> Result<MixedReplay> {
     if scope.library.is_nil() || scope.epoch.is_nil() { return Err(MixedError::InvalidScope); }
     let mut remaining = BTreeMap::<OpId, MixedOperation>::new();
-    let mut value_bytes = 0usize;
+    let mut budget = ReplayBudget::default();
     for (index, op) in input.into_iter().enumerate() {
         if index >= MAX_MIXED_INPUT { return Err(MixedError::Capacity); }
         let size = validate(scope, &op)?;
@@ -47,18 +47,29 @@ pub fn replay_mixed(scope: Scope, input: impl IntoIterator<Item = MixedOperation
             if old != &op { return Err(MixedError::Equivocation(id)); }
             continue;
         }
-        value_bytes += size;
-        if remaining.len() >= MAX_MIXED_OPERATIONS || value_bytes > MAX_CATALOG_VALUE_BYTES {
-            return Err(MixedError::Capacity);
-        }
+        budget.add_validated(&op,size)?;
         remaining.insert(id, op);
+    }
+
+    // Legacy-only replay has its own bounded reference contract. Do not
+    // retroactively impose mixed graph limits on previously valid history.
+    if !budget.has_catalog() {
+        let old=history::replay(scope,remaining.into_values().map(|op|match op {
+            MixedOperation::History(h)=>h,
+            MixedOperation::Catalog(_)=>unreachable!("no catalog facts"),
+        }))?;
+        return Ok(MixedReplay{
+            accepted:old.accepted.into_iter().map(|(id,op)|(id,op.into())).collect(),
+            frontier:old.frontier,
+            rejected:old.rejected.into_iter().map(|(id,reason)|(id,MixedRejection::History(reason))).collect(),
+            pending:old.pending,catalog:Default::default(),
+        });
     }
 
     let mut creations = BTreeMap::new();
     let mut pending = BTreeMap::<OpId, BTreeSet<OpId>>::new();
     let mut waiters = BTreeMap::<OpId, BTreeSet<OpId>>::new();
     let mut ready = BTreeSet::new();
-    let mut edges = 0usize;
     for (id, op) in &remaining {
         if let MixedOperation::Catalog(c) = op
             && let CatalogEvent::Create { entity, .. } = &c.fact.event
@@ -66,8 +77,6 @@ pub fn replay_mixed(scope: Scope, input: impl IntoIterator<Item = MixedOperation
             return Err(MixedError::CompetingCreation(*entity, previous, *id));
         }
         let deps = op.required();
-        edges += deps.len();
-        if edges > MAX_MIXED_EDGES { return Err(MixedError::Capacity); }
         if deps.is_empty() { ready.insert(*id); }
         for dep in &deps { waiters.entry(*dep).or_default().insert(*id); }
         pending.insert(*id, deps);

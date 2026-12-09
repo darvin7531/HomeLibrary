@@ -27,6 +27,15 @@ jobs:
         run: |
           set -o pipefail
           cargo +stable run --locked --release -p homelibrary-core --example e1_benchmark | tee e1-benchmark.txt
+      - name: E1 release mixed workload
+        run: |
+          set -o pipefail
+          cargo +stable run --locked --release -p homelibrary-core --example mixed_benchmark | tee mixed-benchmark.txt
+      - name: Save mixed workload results
+        uses: actions/upload-artifact@v4
+        with:
+          name: mixed-benchmark
+          path: mixed-benchmark.txt
       - name: Save E1 workload results
         uses: actions/upload-artifact@v4
         with:

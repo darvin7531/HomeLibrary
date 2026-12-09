@@ -2,6 +2,8 @@
 //! admission, SQLite persistence nor a durable ACK.
 mod model;
 mod replay;
+mod budget;
+pub(crate) use budget::ReplayBudget;
 pub use model::*;
 pub use replay::replay_mixed;
 
