@@ -103,3 +103,28 @@ jobs:
         with:
           name: e1-projection-audit
           path: audit-revision-*.txt
+
+  long-lived-journal:
+    if: github.ref == 'refs/heads/e1/long-lived-capacity' || github.head_ref == 'e1/long-lived-capacity' || (github.event_name == 'workflow_dispatch' && inputs.heavy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - name: Check experimental profile
+        run: cargo +stable check --locked --workspace --all-targets --features homelibrary-core/long-lived-journal
+      - name: Long-lived real mixed journal workload (32768 records)
+        run: |
+          set -o pipefail
+          cargo +stable run --locked --release -p homelibrary-core --features long-lived-journal --example long_lived_benchmark | tee long-lived.txt
+      - name: Experimental profile regression suite
+        run: cargo +stable test --locked --workspace --features homelibrary-core/long-lived-journal
+      - name: Experimental profile Clippy
+        run: cargo +stable clippy --locked --workspace --all-targets --features homelibrary-core/long-lived-journal
+      - name: Save long-lived workload measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e1-long-lived-journal
+          path: long-lived.txt
+          if-no-files-found: warn
