@@ -121,3 +121,5 @@ E1.13 adds the experimental pure Rust catalog reference reducer: field-level con
 E1.14 adds pure local catalog command preparation with exact field, generation, parent and restore-review contexts. No durable append or sequence allocation yet. See docs/e1.md.
 
 E1.15 adds a bounded typed mixed-domain replay: history and catalog share one origin/sequence prefix while keeping domain-specific semantic references. No codec or storage change. See docs/e1.md.
+
+E1.16 adds canonical HLC1 catalog records (32 KiB bound) alongside unchanged HLJ1 history encoding (4 KiB). Mixed codec remains offline; SQLite integration is a later slice. See docs/e1.md.
