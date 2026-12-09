@@ -14,6 +14,7 @@ use std::time::Duration;
 
 pub(crate) struct Db {
     conn: Connection,
+    draft_run_cache: Option<history::DraftRunCache>,
 }
 
 impl Db {
@@ -37,7 +38,7 @@ impl Db {
             // The caller holds the root lock and has created CAS directories.
             // No schema change is attempted until a complete verified snapshot exists.
             let root = path.parent().ok_or_else(|| Error::Invalid("database has no parent".into()))?;
-            let old = Self { conn };
+            let old = Self { conn, draft_run_cache: None };
             super::backup::before_migration(&old, root, version, migrations::CURRENT, policy)?;
             conn = old.conn;
         }
@@ -47,7 +48,7 @@ impl Db {
             return Err(Error::Schema("WAL mode unavailable".into()));
         }
         conn.pragma_update(None, "synchronous", "FULL")?;
-        Ok(Self { conn })
+        Ok(Self { conn, draft_run_cache: None })
     }
 
     pub(crate) fn identity(&self) -> Result<Identity> {

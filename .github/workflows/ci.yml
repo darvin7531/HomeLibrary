@@ -23,6 +23,15 @@ jobs:
         run: |
           set -o pipefail
           cargo +stable run --locked --release -p homelibrary-core --example e0_benchmark | tee e0-benchmark.txt
+      - name: E1 release history workload
+        run: |
+          set -o pipefail
+          cargo +stable run --locked --release -p homelibrary-core --example e1_benchmark | tee e1-benchmark.txt
+      - name: Save E1 workload results
+        uses: actions/upload-artifact@v4
+        with:
+          name: e1-benchmark
+          path: e1-benchmark.txt
       - name: Save E0 workload results
         uses: actions/upload-artifact@v4
         with:

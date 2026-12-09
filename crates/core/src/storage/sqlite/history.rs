@@ -8,6 +8,13 @@ use rusqlite::{Connection,OptionalExtension,TransactionBehavior,params};
 use sha2::{Digest,Sha256};
 use uuid::Uuid;
 
+// One verified accepted run fact, not a cached mutable projection.
+pub(super) struct DraftRunCache {
+    scope:Scope,
+    data_version:i64,
+    fact:Operation,
+}
+
 fn parse_uuid(bytes:&[u8])->Result<Uuid>{
     let id=Uuid::from_slice(bytes).map_err(|_|Error::Integrity("invalid journal UUID".into()))?;
     if id.is_nil(){return Err(Error::Integrity("nil journal UUID".into()));}
@@ -105,6 +112,8 @@ impl Db {
         if ops.iter().any(|op|op.id.origin==local){
             return Err(Error::Invalid("received record claims local origin".into()));
         }
+        // Invalidate before any potential journal mutation, even on failure.
+        self.draft_run_cache=None;
         let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut total=count(&tx)?;
         let mut receipt=JournalReceipt{inserted:0,duplicates:0};

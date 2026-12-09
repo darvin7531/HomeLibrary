@@ -124,6 +124,7 @@ impl Db{
         let identity=self.identity()?;
         let origin=identity_uuid(&identity.origin_id)?;
         let profile=identity_uuid(&identity.profile_id)?;
+        self.draft_run_cache=None;
         let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let is_freeze:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM history_freeze
             WHERE library=?1 AND epoch=?2 AND request=?3)",

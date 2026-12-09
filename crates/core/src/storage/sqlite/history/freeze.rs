@@ -51,6 +51,7 @@ impl Db {
         let profile=identity_uuid(&identity.profile_id)?;
         let book=self.get(&d.edition.to_string())?;
         let current=self.checkpoint(&book.edition_id)?;
+        self.draft_run_cache=None;
         let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         super::producer::guard(&tx,scope,d.edition,d.run_start,d.session,lease)?;
         // A retry never consumes a newer draft, and need not validate the
