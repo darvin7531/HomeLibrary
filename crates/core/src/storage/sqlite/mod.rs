@@ -12,7 +12,7 @@ pub(crate) struct Db {
 }
 
 impl Db {
-    pub(crate) fn open(path: &Path) -> Result<Self> {
+    pub(crate) fn open(path: &Path, initialized: bool) -> Result<Self> {
         // Conservative floor: refuse older versions, even if a backport is patched.
         if rusqlite::version_number() < 3_051_003 {
             return Err(Error::Schema("SQLite 3.51.3 or later required".into()));
@@ -20,6 +20,12 @@ impl Db {
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        if initialized {
+            let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            if version == 0 {
+                return Err(Error::Integrity("initialized database lost its schema; restore required".into()));
+            }
+        }
         migrations::apply(&mut conn)?;
         let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
