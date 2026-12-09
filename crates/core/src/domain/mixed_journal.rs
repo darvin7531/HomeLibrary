@@ -8,6 +8,9 @@ mod shadow;
 pub use shadow::{ShadowReplay,ShadowReplayError,ShadowReplayUpdate,ShadowReplayProfile};
 pub use index::{JournalIndexReport,JournalIndexUpdate};
 pub(crate) use index::IndexedFact;
+mod archive_checkpoint;
+pub use archive_checkpoint::{ArchiveCheckpointPlan,ArchiveCheckpointReplay,MAX_CHECKPOINT_SEGMENTS};
+pub(crate) use archive_checkpoint::in_prefix;
 mod archive_segment;
 pub use archive_segment::{ArchiveRange,ArchiveSegment,ArchiveSegmentManifest,ArchiveSegmentError,
     MAX_ARCHIVE_SEGMENT_RECORDS,MAX_ARCHIVE_SEGMENT_PAYLOAD,MAX_ARCHIVE_SEGMENT_BYTES,
