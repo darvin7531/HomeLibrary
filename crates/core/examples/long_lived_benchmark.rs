@@ -1,5 +1,5 @@
 //! Synthetic long-lived mixed journal; real storage, authoring, backup and
-//! restore. Run only with --features long-lived-journal in release mode.
+//! restore. Run with the standard v14 profile in release mode.
 //! Received fixtures are not a network/authentication test or real usage data.
 use homelibrary_core::{Library,Runtime,RuntimeConfig,catalog::*,history::*,mixed_journal::*};
 use sha2::{Digest,Sha256};
