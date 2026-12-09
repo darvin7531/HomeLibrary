@@ -117,6 +117,10 @@ jobs:
         run: |
           set -o pipefail
           cargo +stable run --locked --release -p homelibrary-core --features long-lived-journal --example long_lived_benchmark | tee long-lived.txt
+      - name: Expanded pure-history graph exact ceiling (663552 edges)
+        run: |
+          set -o pipefail
+          cargo +stable test --locked --release -p homelibrary-core --features long-lived-journal --test mixed_budget expanded_history_graph_exact_ceiling_and_overflow_rollback -- --exact --nocapture | tee history-graph.txt
       - name: Experimental profile regression suite
         run: cargo +stable test --locked --workspace --features homelibrary-core/long-lived-journal
       - name: Experimental profile Clippy
@@ -126,7 +130,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: e1-long-lived-journal
-          path: long-lived.txt
+          path: |
+            long-lived.txt
+            history-graph.txt
           if-no-files-found: warn
 
   capacity-compatibility:
