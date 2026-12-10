@@ -16,3 +16,7 @@ uuid.workspace = true
 thiserror.workspace = true
 tempfile.workspace = true
 fs2.workspace = true
+# E2 author-proof spike; no TLS or pairing yet.
+ed25519-dalek = { version = "=3.0.0", features = ["zeroize"] }
+# Explicit patched floor and full public-key validation API.
+curve25519-dalek = { version = "=5.1.0", default-features = false }

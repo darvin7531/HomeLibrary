@@ -157,3 +157,6 @@ pub struct ScopedOperationId{
     pub scope:Scope,
     pub operation:OpId,
 }
+
+mod author;
+pub use author::{AuthorProof,AuthorProofError,AuthorKeysetDraft,CheckedAuthorProof,author_signing_message};
