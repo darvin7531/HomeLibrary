@@ -163,3 +163,6 @@ pub use author::{AuthorProof,AuthorProofError,AuthorKeysetDraft,CheckedAuthorPro
 
 mod enrollment;
 pub use enrollment::{EnrollmentAnchor, EnrollmentContext, EnrollmentError, EnrollmentEvidence, EnrollmentSigner, CheckedEnrollment, check_enrollment, enrollment_signing_message};
+
+mod ledger;
+pub use ledger::{EnrollmentLedger, EnrollmentLedgerError, EnrollmentReceipt};
