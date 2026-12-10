@@ -4,6 +4,10 @@ use ed25519_dalek::SigningKey;
 use std::path::PathBuf;
 use uuid::Uuid;
 impl RuntimeHandle{
+ pub fn asset_page(&self,anchor:EnrollmentAnchor,after:Uuid,limit:usize)->Result<Ticket<crate::media::AssetPage>>{
+  if !(1..=crate::media::ASSET_PAGE_LIMIT).contains(&limit){return Err(Error::Invalid("asset page limit".into()));}
+  self.submit(Lane::Bulk,move|lib|lib.asset_page(anchor,after,limit))
+ }
  pub fn import_asset(&self,anchor:EnrollmentAnchor,device:DeviceId,key:SigningKey,edition:Uuid,format:MediaFormat,path:PathBuf)->Result<Ticket<AssetManifest>>{
   self.submit(Lane::Bulk,move|lib|lib.import_asset(anchor,device,&key,edition,format,&path))
  }
