@@ -59,6 +59,14 @@ impl LanServerTls {
     }
 }
 
+/// Explicit endpoint received from a locally approved configuration.
+#[derive(Debug, Clone)]
+pub struct LanEndpoint {
+    pub address: SocketAddr,
+    pub name: ServerName<'static>,
+    pub device: DeviceId,
+}
+
 /// Local-only network coordinator. Owns the caller-provided device key;
 /// no private key serialization or filesystem persistence in this module.
 pub struct LanPeer {
@@ -183,12 +191,12 @@ impl LanPeer {
         Ok(())
     }
 
-    pub fn pull_page(&self,tls:&LanClientTls,address:SocketAddr,name:ServerName<'static>,remote:DeviceId,
+    pub fn pull_page(&self,tls:&LanClientTls,endpoint:&LanEndpoint,
         origin:Uuid,after:u64,limit:usize) -> Result<Vec<SignedOperation>> {
         if origin.is_nil() || after > MAX_INTEGER || !(1..=MAX_JOURNAL_BATCH).contains(&limit) {
             return Err(invalid("invalid LAN page request"));
         }
-        let mut stream = self.connect(tls,address,name,remote)?;
+        let mut stream = self.connect(tls,endpoint.address,endpoint.name.clone(),endpoint.device)?;
         let mut request = vec![PULL];
         request.extend_from_slice(origin.as_bytes());
         request.extend_from_slice(&after.to_be_bytes());
@@ -205,10 +213,10 @@ impl LanPeer {
         Ok(page)
     }
 
-    pub fn push_batch(&self,tls:&LanClientTls,address:SocketAddr,name:ServerName<'static>,remote:DeviceId,
+    pub fn push_batch(&self,tls:&LanClientTls,endpoint:&LanEndpoint,
         batch:&[SignedOperation]) -> Result<JournalReceipt> {
         let request = encode_batch(PUSH,batch,false)?;
-        let mut stream = self.connect(tls,address,name,remote)?;
+        let mut stream = self.connect(tls,endpoint.address,endpoint.name.clone(),endpoint.device)?;
         write_frame(&mut stream,&request)?;
         let response = read_frame(&mut stream,5)?;
         if response.len()!=5 || response[0]!=STORED { return Err(invalid("invalid LAN storage receipt")); }
@@ -221,7 +229,7 @@ impl LanPeer {
     /// First reconciliation route: rescan signed pages from sequence zero,
     /// avoiding a persisted high-water mark that could skip late gaps. Only
     /// verified storage receipts; not accepted-state or completeness proof.
-    pub fn sync_from(&self,tls:&LanClientTls,address:SocketAddr,name:ServerName<'static>,remote:DeviceId)
+    pub fn sync_from(&self,tls:&LanClientTls,endpoint:&LanEndpoint)
         -> Result<LanSyncReport> {
         let (local,members)=self.members()?;
         let mut report=LanSyncReport::default();
@@ -230,7 +238,7 @@ impl LanPeer {
             if origin==local { continue; }
             let mut cursor=0;
             loop {
-                let page=self.pull_page(tls,address,name.clone(),remote,origin,cursor,MAX_JOURNAL_BATCH)?;
+                let page=self.pull_page(tls,endpoint,origin,cursor,MAX_JOURNAL_BATCH)?;
                 if page.is_empty() { break; }
                 if report.inserted+report.duplicates+page.len()>MAX_JOURNAL_RECORDS {
                     return Err(invalid("LAN sync capacity exceeded"));
