@@ -77,6 +77,16 @@ impl MediaStore{
   while left>0{let k=left.min(MEDIA_CHUNK as u64) as usize;f.read_exact(&mut buf[..k])?;t.write_all(&buf[..k])?;h.update(&buf[..k]);left-=k as u64;}
   if f.read(&mut buf[..1])?!=0{return Err(bad("source grew"));}t.as_file().sync_all()?;Ok((t,n,h.finalize().into()))
  }
+ fn local_path(&self,hash:&[u8;32])->PathBuf{self.root.join("objects").join(hash.iter().map(|b|format!("{b:02x}")).collect::<String>())}
+ pub(crate) fn verified_local(&self,hash:&[u8;32],size:u64)->Result<PathBuf>{
+  let p=self.local_path(hash);if digest(&p,size)?!=*hash{return Err(bad("local media digest mismatch"));}Ok(p)
+ }
+ pub(crate) fn publish_local(&self,hash:&[u8;32],size:u64,t:NamedTempFile)->Result<()>{
+  if digest(t.path(),size)?!=*hash{return Err(bad("local staged digest mismatch"));}
+  let p=self.local_path(hash);
+  if regular(&p)?.is_some(){self.verified_local(hash,size)?;return Ok(());}
+  fs::hard_link(t.path(),p)?;crate::storage::sync_dir(&self.root.join("objects"))
+ }
  pub(crate) fn publish(&self,m:&AssetManifest,t:NamedTempFile)->Result<()>{
   if digest(t.path(),m.size)?!=m.hash{return Err(bad("staged source mismatch"));}
   let obj=self.obj(m);if regular(&obj)?.is_some(){self.progress(m)?;return Ok(());}
