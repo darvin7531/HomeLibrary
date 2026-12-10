@@ -23,3 +23,19 @@ impl RuntimeHandle {
         self.submit(Lane::Control, move |lib| lib.enrollment_members(anchor))
     }
 }
+
+
+impl RuntimeHandle {
+    pub fn replication_roster(&self, anchor: EnrollmentAnchor) -> Result<Ticket<crate::replication::EpochRosterDraft>> {
+        self.submit(Lane::Control, move |lib| lib.replication_roster(anchor))
+    }
+    pub fn receive_signed_operations(&self, anchor: EnrollmentAnchor, operations: Vec<crate::replication::SignedOperation>)
+        -> Result<Ticket<crate::history::JournalReceipt>> {
+        crate::replication::SignedOperation::check_bounds(&operations)?;
+        self.submit(Lane::Bulk, move |lib| lib.receive_signed_operations(anchor, &operations))
+    }
+    pub fn signed_operation_page(&self, anchor: EnrollmentAnchor, origin: uuid::Uuid, after: u64, limit: usize)
+        -> Result<Ticket<Vec<crate::replication::SignedOperation>>> {
+        self.submit(Lane::Bulk, move |lib| lib.signed_operation_page(anchor, origin, after, limit))
+    }
+}
