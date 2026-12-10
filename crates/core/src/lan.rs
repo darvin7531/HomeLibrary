@@ -439,3 +439,44 @@ mod transfer;
 mod media;
 
 pub use media::{ActiveAsset,AssetFailure,AssetSyncReport};
+
+
+/// Signed public TLS trust root for an already enrolled device.
+/// The stable certificate name is derived from its enrolled UUID, not IP.
+pub const MAX_TLS_OFFER_BYTES:usize=16*1024+64+16+4;
+pub fn device_tls_name(device:DeviceId)->String{format!("{}.homelibrary.invalid",device.0)}
+fn tls_offer_message(anchor:&EnrollmentAnchor,body:&[u8])->Vec<u8>{
+    let mut m=b"HomeLibrary/device-tls-root/v1\0".to_vec();
+    let scope=anchor.scope();
+    for id in [scope.library,scope.epoch,anchor.authority().0]{m.extend_from_slice(id.as_bytes());}
+    m.extend_from_slice(body);m
+}
+impl LanPeer{
+    pub fn device_id(&self)->DeviceId{self.device}
+    pub fn signed_tls_root(&self,ca:&[u8])->Result<Vec<u8>>{
+        self.members()?;
+        if ca.is_empty()||ca.len()>16*1024{return Err(invalid("TLS root length"));}
+        LanClientTls::from_der(ca.to_vec())?;
+        let mut b=self.device.0.as_bytes().to_vec();
+        b.extend_from_slice(&(ca.len() as u32).to_be_bytes());b.extend_from_slice(ca);
+        let sig=self.key.sign(&tls_offer_message(&self.anchor,&b));b.extend_from_slice(&sig.to_bytes());Ok(b)
+    }
+    /// Check the exact enrolled signer, current scope and signature before
+    /// using this certificate as the sole TLS root. No TOFU/public roots.
+    pub fn tls_root_from_offer(&self,expected:DeviceId,offer:&[u8])->Result<Vec<u8>>{
+        if !(85..=MAX_TLS_OFFER_BYTES).contains(&offer.len()){return Err(invalid("TLS root offer length"));}
+        let device=DeviceId(Uuid::from_slice(&offer[..16]).map_err(tls_error)?);
+        if device!=expected{return Err(invalid("TLS root device mismatch"));}
+        let n=u32::from_be_bytes(offer[16..20].try_into().map_err(tls_error)?) as usize;
+        if n==0||n>16*1024||offer.len()!=20+n+64{return Err(invalid("TLS root certificate length"));}
+        let (_,members)=self.members()?;
+        let sig=offer[20+n..].try_into().map_err(tls_error)?;
+        self.verify_member(&members,device,&tls_offer_message(&self.anchor,&offer[..20+n]),&sig)?;
+        let ca=offer[20..20+n].to_vec();LanClientTls::from_der(ca.clone())?;Ok(ca)
+    }
+    pub fn provisioned_endpoint(&self,address:SocketAddr,expected:DeviceId,offer:&[u8])->Result<(LanClientTls,LanEndpoint)>{
+        if expected==self.device{return Err(invalid("self TLS endpoint"));}
+        let ca=self.tls_root_from_offer(expected,offer)?;
+        Ok((LanClientTls::from_der(ca)?,LanEndpoint::explicit(address,device_tls_name(expected),expected)?))
+    }
+}
