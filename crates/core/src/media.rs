@@ -47,3 +47,8 @@ pub(crate) fn range(offset:u64,len:usize,total:u64)->Result<()>{
 pub const ASSET_PAGE_LIMIT:usize=32;
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct AssetPage {pub manifests:Vec<AssetManifest>}
+
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct SharedMediaEntry{pub edition:Uuid,pub title:String,pub author:String,pub format:Option<MediaFormat>,pub bytes:Option<u64>,pub available:bool,pub local:bool}
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct SharedMediaPage{pub items:Vec<SharedMediaEntry>,pub next:Option<Uuid>}
