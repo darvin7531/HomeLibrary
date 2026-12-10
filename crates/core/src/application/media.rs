@@ -179,11 +179,13 @@ impl Library{
   let work=state.catalog().and_then(|c|c.entities.get(&EntityId{kind:EntityKind::Edition,id})).and_then(|e|e.parent).ok_or_else(||Error::Integrity("edition work missing".into()))?;
   let (_,_,fields)=self.signed_create(&anchor,work)?.ok_or_else(||Error::Integrity("work missing".into()))?;
   let Some(Value::Text(title))=fields.get(&Field::Title)else{return Err(Error::Invalid("shared title missing".into()));};
-  let index=LocalIndex::open(&self.root)?;
+  let mut index=LocalIndex::open(&self.root)?;
   if let Some(old)=index.by_hash(&m.hash,m.format)?{
    if old.id!=id||old.bytes!=m.size{return Err(Error::Invalid("same content already imported with another local ID".into()));}return Ok(old);
   }
-  let item=LocalMedia{id,title:title.clone(),format:m.format,hash:m.hash,bytes:m.size,position_ms:0,revision:0};
-  index.insert(&item)?;Ok(item)
+  let field=|f:Field|match fields.get(&f){Some(Value::Text(t))=>t.clone(),_=>String::new()};
+  let metadata=crate::local_media::MediaMetadata{title:title.clone(),author:field(Field::Author),description:field(Field::Description),revision:0}.checked()?;
+  let item=LocalMedia{id,title:metadata.title.clone(),format:m.format,hash:m.hash,bytes:m.size,position_ms:0,revision:0};
+  index.insert_shared(&item,metadata)?;Ok(item)
  }
 }
