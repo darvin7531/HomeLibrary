@@ -8,12 +8,14 @@ use tauri_plugin_dialog::DialogExt;
 mod audio;
 mod ebook;
 mod ebook_format;
+mod pdf;
 
 struct Desktop {
     owner: Mutex<Option<Runtime>>,
     handle: RuntimeHandle,
     player:Mutex<Option<audio::Player>>,
     ebook:Mutex<Option<ebook::Session>>,
+    pdf:Mutex<Option<pdf::Session>>,
 }
 #[derive(Serialize)]
 struct BookDto { edition_id:String,title:String,hash:String,bytes:i64 }
@@ -106,10 +108,10 @@ fn main(){
             let root=app.path().app_data_dir()?.join("library");
             let owner=Runtime::start(root,RuntimeConfig::default())?;
             let handle=owner.handle();
-            app.manage(Desktop{owner:Mutex::new(Some(owner)),handle,player:Mutex::new(None),ebook:Mutex::new(None)});
+            app.manage(Desktop{owner:Mutex::new(Some(owner)),handle,player:Mutex::new(None),ebook:Mutex::new(None),pdf:Mutex::new(None)});
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![catalog_page,import_txt,open_txt,save_position,media_page,import_media,audio::audio_open,audio::audio_control,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook])
+        .invoke_handler(tauri::generate_handler![catalog_page,import_txt,open_txt,save_position,media_page,import_media,audio::audio_open,audio::audio_control,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf])
         .build(tauri::generate_context!()).expect("HomeLibrary startup failed");
     app.run(|app,event|{
         if let tauri::RunEvent::Exit=event{

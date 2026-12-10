@@ -1,5 +1,5 @@
 //! Local media index is deliberately distinct from signed shared manifests.
-use crate::{Error,Result,local_media::{LocalMedia,LocalMediaPage,EbookCheckpoint,check_ebook,validate_item},media::MediaFormat};
+use crate::{Error,Result,local_media::{LocalMedia,LocalMediaPage,EbookCheckpoint,check_ebook,PdfCheckpoint,check_pdf,validate_item},media::MediaFormat};
 use rusqlite::{Connection,OptionalExtension,params};
 use std::path::Path;
 use uuid::Uuid;
@@ -27,7 +27,7 @@ impl LocalIndex{
       position_ms INTEGER NOT NULL DEFAULT 0 CHECK(position_ms>=0),revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
       UNIQUE(hash,format)) STRICT, WITHOUT ROWID;
       PRAGMA user_version=1; COMMIT;")?,
-   1|2=>{},_=>return Err(Error::Schema("local media index version".into()))
+   1|2|3=>{},_=>return Err(Error::Schema("local media index version".into()))
   }
   if version<2{
    c.execute_batch("BEGIN IMMEDIATE;
@@ -35,6 +35,12 @@ impl LocalIndex{
       text_len INTEGER NOT NULL CHECK(text_len>0),byte_offset INTEGER NOT NULL CHECK(byte_offset>=0 AND byte_offset<=text_len),
       revision INTEGER NOT NULL CHECK(revision>0)) STRICT, WITHOUT ROWID;
       PRAGMA user_version=2; COMMIT;")?;
+  }
+  if version<3{
+   c.execute_batch("BEGIN IMMEDIATE;
+      CREATE TABLE pdf_checkpoint(id BLOB PRIMARY KEY REFERENCES local_media(id),pages INTEGER NOT NULL CHECK(pages>0),
+      page INTEGER NOT NULL CHECK(page>0 AND page<=pages),revision INTEGER NOT NULL CHECK(revision>0)) STRICT, WITHOUT ROWID;
+      PRAGMA user_version=3; COMMIT;")?;
   }
   crate::storage::sync_dir(root)?;Ok(Self(c))
  }
@@ -55,6 +61,23 @@ impl LocalIndex{
   let mut items=stmt.query_map(params![after.as_bytes().as_slice(),(limit+1) as i64],row)?.collect::<rusqlite::Result<Vec<_>>>()?;
   let more=items.len()>limit;if more{items.pop();}
   let next=if more{items.last().map(|m|m.id)}else{None};Ok(LocalMediaPage{items,next})
+ }
+ pub(crate) fn pdf_checkpoint(&self,id:Uuid,pages:u32)->Result<PdfCheckpoint>{
+  if self.get(id)?.format!=MediaFormat::Pdf{return Err(Error::Invalid("not PDF".into()));}
+  let requested=PdfCheckpoint{page:1,pages,revision:0};check_pdf(&requested)?;
+  let old=self.0.query_row("SELECT page,pages,revision FROM pdf_checkpoint WHERE id=?1",[id.as_bytes().as_slice()],|r|
+   Ok(PdfCheckpoint{page:r.get(0)?,pages:r.get(1)?,revision:u64::try_from(r.get::<_,i64>(2)?).map_err(|_|rusqlite::Error::InvalidQuery)?})).optional()?;
+  if let Some(p)=old{check_pdf(&p)?;if p.pages!=pages{return Err(Error::Integrity("PDF page count changed".into()));}Ok(p)}else{Ok(requested)}
+ }
+ pub(crate) fn save_pdf(&self,id:Uuid,desired:PdfCheckpoint)->Result<PdfCheckpoint>{
+  check_pdf(&desired)?;let old=self.pdf_checkpoint(id,desired.pages)?;
+  if old.revision!=desired.revision{return Err(Error::Conflict{expected:desired.revision as i64,actual:old.revision as i64});}
+  if old.page==desired.page{return Ok(old);}
+  let n=self.0.execute("INSERT INTO pdf_checkpoint(id,pages,page,revision) VALUES(?1,?2,?3,1)
+   ON CONFLICT(id) DO UPDATE SET page=excluded.page,revision=pdf_checkpoint.revision+1 WHERE pdf_checkpoint.revision=?4",
+   params![id.as_bytes().as_slice(),desired.pages,desired.page,desired.revision as i64])?;
+  if n!=1{return Err(Error::Integrity("PDF checkpoint changed".into()));}
+  self.pdf_checkpoint(id,desired.pages)
  }
  pub(crate) fn ebook_checkpoint(&self,id:Uuid,fingerprint:[u8;32],text_len:u64)->Result<EbookCheckpoint>{
   if !self.get(id)?.format.is_ebook(){return Err(Error::Invalid("not an ebook".into()));}

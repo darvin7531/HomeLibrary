@@ -1,7 +1,8 @@
 <script lang="ts">
   import {onMount} from 'svelte';
-  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioStatus,type AudioAction,type Chapter} from './client';
+  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioStatus,type AudioAction,type Chapter,type PdfPage} from './client';
   import {pageStarts,PAGE_CHARS,type PageStart} from './reader';
+  import {readRecent,writeRecent,touchRecent,recentKey,type Recent} from './recent';
   type Reader={id:string;title:string;kind:'txt'|'ebook';bytes:number;chapters:Chapter[];text:string;pages:PageStart[];page:number;position:Position};
   let books=$state<Book[]>([]);
   let cursor=$state<Cursor|null>(null);
@@ -14,7 +15,20 @@
   let filter=$state<'all'|'text'|'audio'>('all');
   let visibleMedia=$derived(media.filter(m=>(filter==='all'||(filter==='audio'?m.audio:!m.audio))&&m.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
   let reader=$state<Reader|null>(null);
-  let route=$state<'home'|'library'>('library');
+  let pdf=$state<{id:string;title:string;data:PdfPage}|null>(null);
+  let pdfJump=$state(1);
+  let recents=$state<Recent[]>([]);
+  function remember(entry:Recent){recents=touchRecent(recents,entry);writeRecent(recents);}
+  function resumeRecent(entry:Recent){if(entry.kind==='txt')openBook(entry.book);else openMedia(entry.item);}
+  function forgetRecent(entry:Recent){recents=recents.filter(r=>recentKey(r)!==recentKey(entry));writeRecent(recents);}
+  function goPdf(page:number){void action(async()=>{
+    if(!pdf||!Number.isInteger(page)||page<1||page>pdf.data.pages)throw new Error('Неверный номер страницы');
+    const data=await client.pdfPage(pdf.id,page,pdf.data.revision);
+    pdf.data=data;pdfJump=data.page;
+    document.getElementById('pdf-image')?.scrollIntoView({block:'start'});
+  });}
+
+  let route=$state<'home'|'library'>('home');
   let query=$state('');
   let busy=$state(false);
   let ready=$state(false);
@@ -36,6 +50,7 @@
     try{await run();}catch(e){showError(e);}finally{busy=false;}
   }
   onMount(()=>{
+    recents=readRecent();
     void action(()=>load(true));
     audioTimer=setInterval(()=>{if(audio&&!audioBusy)void audioCommand('status');},2500);
     return ()=>{if(audioTimer!==undefined)clearInterval(audioTimer);};
@@ -56,6 +71,12 @@
           const page=pages.findIndex(p=>p.offset===data.position.byte_offset);
           if(page<0)throw new Error('Не удалось восстановить позицию');
           reader={id:item.id,title:item.title,kind:'ebook',bytes:new TextEncoder().encode(data.text).length,chapters:data.chapters,text:data.text,pages,page,position:data.position};
+          remember({kind:'media',item});
+        });
+      }else if(item.format==='pdf'){
+        void action(async()=>{
+          const data=await client.openPdf(item.id);
+          pdf={id:item.id,title:item.title,data};pdfJump=data.page;remember({kind:'media',item});
         });
       }else{notice='Файл сохранён. Просмотр '+item.format.toUpperCase()+' будет добавлен отдельно.';}
       return;
@@ -63,7 +84,7 @@
     if(audioBusy)return;
     audioBusy=true;audioError='';
     void client.audioOpen(item.id).then(result=>{
-      audio=result;
+      audio=result;remember({kind:'media',item});
       if(audioTimer===undefined)audioTimer=setInterval(()=>{if(audio&&!audioBusy)void audioCommand('status');},2500);
     }).catch(e=>{audio=null;audioError=String(e);}).finally(()=>{audioBusy=false;});
   }
@@ -86,7 +107,8 @@
     const pages=pageStarts(data.text,data.position.byte_offset);
     const page=pages.findIndex(p=>p.offset===data.position.byte_offset);
     if(page<0)throw new Error('Не удалось восстановить позицию');
-    reader={id:book.edition_id,title:book.title,kind:'txt',bytes:book.bytes,chapters:[],text:data.text,pages,page,position:data.position};
+    reader={id:book.edition_id,title:book.title,kind:'txt',bytes:new TextEncoder().encode(data.text).length,chapters:[],text:data.text,pages,page,position:data.position};
+    remember({kind:'txt',book});
   });}
   function move(delta:number){if(reader)goTo(reader.page+delta);}
   function goTo(target:number){void action(async()=>{
@@ -105,7 +127,8 @@
   });}
   function closeReader(next?:'home'|'library'){void action(async()=>{
     if(reader?.kind==='ebook')await client.closeEbook(reader.id);
-    reader=null;if(next)route=next;
+    if(pdf)await client.closePdf(pdf.id);
+    reader=null;pdf=null;if(next)route=next;
   });}
   function navigate(next:'home'|'library'){closeReader(next);}
   function chapterJump(event:Event){
@@ -121,8 +144,8 @@
     <div class="brand"><div class="brand-icon">H</div><div>HomeLibrary<small>Личная библиотека</small></div></div>
     <div class="nav-label">БИБЛИОТЕКА</div>
     <nav aria-label="Разделы">
-      <button class:chosen={!reader&&route==='home'} disabled={busy} onclick={()=>navigate('home')}>Главная</button>
-      <button class:chosen={!!reader||route==='library'} disabled={busy} onclick={()=>navigate('library')}>Книги</button>
+      <button class:chosen={!reader&&!pdf&&route==='home'} disabled={busy} onclick={()=>navigate('home')}>Главная</button>
+      <button class:chosen={!!reader||!!pdf||route==='library'} disabled={busy} onclick={()=>navigate('library')}>Книги</button>
       <button disabled title="В разработке">История <span>Скоро</span></button>
       <button disabled title="В разработке">Загрузки <span>Скоро</span></button>
       <button disabled title="В разработке">Устройства <span>Скоро</span></button>
@@ -130,11 +153,25 @@
     <div class="sidebar-footer"><span class="dot"></span> Локальная библиотека<br/><small>Предварительная версия · E4</small></div>
   </aside>
   <main>
-    <header class="topbar"><div class="eyebrow">{reader?'ЧИТАЛКА':route==='home'?'ГЛАВНАЯ':'МОЯ КОЛЛЕКЦИЯ'}</div>
+    <header class="topbar"><div class="eyebrow">{reader||pdf?'ЧИТАЛКА':route==='home'?'ГЛАВНАЯ':'МОЯ КОЛЛЕКЦИЯ'}</div>
       <div class="local-tag">Офлайн</div></header>
     {#if error}<div class="message error" role="alert">{error}<button onclick={()=>error=''} aria-label="Закрыть сообщение">×</button></div>{/if}
     {#if notice}<div class="message success" role="status">{notice}</div>{/if}
-    {#if reader}
+    {#if pdf}
+      <section class="reader pdf-reader">
+        <button class="secondary" disabled={busy} onclick={()=>closeReader()}>← К библиотеке</button>
+        <h1>{pdf.title}</h1>
+        <div class="reader-meta">PDF · Страница {pdf.data.page} из {pdf.data.pages} · Сохранено локально</div>
+        <div class="pdf-controls">
+          <button class="secondary" disabled={busy||pdf.data.page<=1} onclick={()=>goPdf(pdf!.data.page-1)}>← Назад</button>
+          <label>Страница <input type="number" min="1" max={pdf.data.pages} bind:value={pdfJump} disabled={busy}/></label>
+          <button class="secondary" disabled={busy} onclick={()=>goPdf(pdfJump)}>Перейти</button>
+          <button class="primary" disabled={busy||pdf.data.page>=pdf.data.pages} onclick={()=>goPdf(pdf!.data.page+1)}>Далее →</button>
+        </div>
+        <progress value={pdf.data.page} max={pdf.data.pages} aria-label="Страница PDF"></progress>
+        <img class="pdf-image" id="pdf-image" src={'data:image/png;base64,'+pdf.data.png} alt={'Страница '+pdf.data.page}/>
+      </section>
+    {:else if reader}
       <section class="reader">
         <button class="secondary" disabled={busy} onclick={()=>closeReader()}>← К библиотеке</button>
         <h1>{reader.title}</h1>
@@ -164,6 +201,25 @@
         <div><p class="eyebrow">{route==='home'?'В СВОЁМ ТЕМПЕ':'ВАШИ КНИГИ'}</p><h1>{route==='home'?'Время для чтения':'Библиотека'}</h1><p>Все ваши истории в одном месте, даже без интернета.</p></div>
         <div class="import-actions"><button class="primary" disabled={busy} onclick={importBook}>＋ Импорт TXT</button><button class="secondary" disabled={busy} onclick={importMedia}>＋ Книга / аудио</button></div>
       </section>
+      {#if route==='home'}
+        <section class="recent-section">
+          <div class="section-title"><h2>Продолжить</h2><span>Недавно открытое</span></div>
+          {#if recents.length===0}<p class="recent-empty">Откройте книгу или аудио, чтобы вернуться к ним здесь.</p>
+          {:else}
+            <div class="recent-list">
+              {#each recents as entry (recentKey(entry))}
+                <div class="recent-card">
+                  <button disabled={busy||audioBusy} onclick={()=>resumeRecent(entry)}>
+                    <strong>{entry.kind==='txt'?entry.book.title:entry.item.title}</strong>
+                    <small>{entry.kind==='txt'?'TXT':entry.item.format.toUpperCase()} · Продолжить</small>
+                  </button>
+                  <button class="recent-remove" aria-label="Убрать из недавних" onclick={()=>forgetRecent(entry)}>×</button>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </section>
+      {/if}
       <div class="toolbar">
         <label class="search"><span>⌕</span><input bind:value={query} placeholder="Поиск по загруженным книгам" aria-label="Поиск по загруженным книгам"/></label>
         <button class="secondary" disabled={busy} onclick={()=>void action(()=>load(true))}>Обновить</button>
