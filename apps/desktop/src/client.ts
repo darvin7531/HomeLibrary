@@ -10,7 +10,11 @@ export interface AudioStatus {id:string;title:string;position_ms:number;duration
 export type AudioAction='play'|'pause'|'seek'|'status';
 export interface Chapter {title:string;byte_offset:number}
 export interface OpenEbook extends OpenBook {chapters:Chapter[]}
+export interface PdfPage {page:number;pages:number;revision:number;png:string}
 export interface ClientPort {
+  openPdf(id:string):Promise<PdfPage>;
+  pdfPage(id:string,page:number,expectedRevision:number):Promise<PdfPage>;
+  closePdf(id:string):Promise<void>;
   openEbook(id:string):Promise<OpenEbook>;
   saveEbookPosition(id:string,byteOffset:number,expectedRevision:number):Promise<Position>;
   closeEbook(id:string):Promise<void>;
@@ -24,6 +28,9 @@ export interface ClientPort {
   savePosition(editionId:string,byteOffset:number,expectedRevision:number):Promise<Position>;
 }
 export const client:ClientPort={
+  openPdf:id=>invoke('open_pdf',{id}),
+  pdfPage:(id,page,expectedRevision)=>invoke('pdf_page',{id,page,expectedRevision}),
+  closePdf:id=>invoke('close_pdf',{id}),
   openEbook:id=>invoke('open_ebook',{id}),
   saveEbookPosition:(id,byteOffset,expectedRevision)=>invoke('save_ebook_position',{id,byteOffset,expectedRevision}),
   closeEbook:id=>invoke('close_ebook',{id}),
