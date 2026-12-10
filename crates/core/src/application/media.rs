@@ -25,6 +25,23 @@ impl Library{
   VerifyingKey::from_bytes(&key).map_err(|_|Error::Invalid("asset key".into()))?.verify_strict(&m.message()?,&Signature::from_bytes(&m.signature))
    .map_err(|_|Error::Invalid("asset signature".into()))
  }
+ /// Advertise only locally available assets for currently visible signed editions.
+ pub fn asset_page(&self,anchor:EnrollmentAnchor,after:Uuid,limit:usize)->Result<crate::media::AssetPage>{
+  if !(1..=crate::media::ASSET_PAGE_LIMIT).contains(&limit){return Err(Error::Invalid("asset page limit".into()));}
+  self.enrollment_ledger(anchor.clone())?;
+  let state=self.mixed_replay(anchor.scope())?;
+  let catalog=state.catalog().ok_or_else(||Error::Invalid("catalog incomplete".into()))?;
+  let store=self.media_store()?;let mut manifests=Vec::new();
+  for (key,view) in &catalog.entities{
+   if key.kind!=EntityKind::Edition||key.id<=after||view.visible_generation().is_none(){continue;}
+   if let Some(m)=store.get(key.id)?{
+    self.verify_asset(&anchor,&m)?;
+    if store.available(&m)?{manifests.push(m);}
+    if manifests.len()==limit{break;}
+   }
+  }
+  Ok(crate::media::AssetPage{manifests})
+ }
  pub fn import_asset(&mut self,anchor:EnrollmentAnchor,device:DeviceId,key:&SigningKey,edition:Uuid,format:MediaFormat,path:&Path)->Result<AssetManifest>{
   let (creation,author,pubkey)=self.asset_creation(&anchor,edition)?;
   let local=Uuid::parse_str(&self.identity()?.origin_id).map_err(|_|Error::Integrity("local origin".into()))?;
