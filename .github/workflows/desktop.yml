@@ -20,11 +20,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev poppler-utils libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav libssl-dev build-essential pkg-config
-      - name: Resolve first desktop lockfiles
+      - name: Install locked desktop dependencies
         working-directory: apps/desktop
         run: |
-          if [ -f package-lock.json ]; then npm ci; else npm install; fi
-          if [ ! -f src-tauri/Cargo.lock ]; then cargo +stable generate-lockfile --manifest-path src-tauri/Cargo.toml; fi
+          npm ci
+          cargo +stable metadata --locked --manifest-path src-tauri/Cargo.toml --format-version 1 > /dev/null
       - name: Frontend typecheck and reader tests
         working-directory: apps/desktop
         run: |
