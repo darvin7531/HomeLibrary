@@ -4,6 +4,10 @@ use std::path::PathBuf;
 use uuid::Uuid;
 impl RuntimeHandle{
  pub fn import_local_media(&self,path:PathBuf)->Result<Ticket<LocalMedia>>{self.submit(Lane::Bulk,move|lib|lib.import_local_media(&path))}
+ pub fn local_media_metadata(&self,id:Uuid)->Result<Ticket<crate::local_media::MediaMetadata>>{self.submit(Lane::Control,move|lib|lib.local_media_metadata(id))}
+ pub fn save_local_media_metadata(&self,id:Uuid,metadata:crate::local_media::MediaMetadata)->Result<Ticket<crate::local_media::MediaMetadata>>{
+  let metadata=metadata.checked()?;self.submit(Lane::Control,move|lib|lib.save_local_media_metadata(id,metadata))
+ }
  pub fn local_media_page(&self,after:Uuid,limit:usize)->Result<Ticket<LocalMediaPage>>{self.submit(Lane::Control,move|lib|lib.local_media_page(after,limit))}
  pub fn local_audio_source(&self,id:Uuid)->Result<Ticket<(LocalMedia,PathBuf)>>{self.submit(Lane::Bulk,move|lib|lib.local_audio_source(id))}
  pub fn local_pdf_source(&self,id:Uuid)->Result<Ticket<(LocalMedia,PathBuf)>>{self.submit(Lane::Bulk,move|lib|lib.local_pdf_source(id))}
