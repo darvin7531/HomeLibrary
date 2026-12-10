@@ -37,3 +37,17 @@ pub(crate) fn check_pdf(p:&PdfCheckpoint)->Result<()>{
   return Err(Error::Invalid("invalid PDF page coordinate".into()));
  }Ok(())
 }
+
+/// User-editable local bibliographic metadata, independent of reading checkpoints.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct MediaMetadata{pub title:String,pub author:String,pub description:String,pub revision:u64}
+impl MediaMetadata{
+ pub(crate) fn checked(mut self)->Result<Self>{
+  self.title=self.title.trim().to_owned();self.author=self.author.trim().to_owned();self.description=self.description.trim().to_owned();
+  if self.title.is_empty()||self.title.len()>1024||self.author.len()>1024||self.description.len()>16384||
+     self.title.chars().chain(self.author.chars()).any(char::is_control)||
+     self.description.chars().any(|c|c.is_control()&&!matches!(c,'\n'|'\r'|'\t'))||self.revision>=i64::MAX as u64{
+   return Err(Error::Invalid("invalid media metadata bounds".into()));
+  }Ok(self)
+ }
+}

@@ -101,6 +101,35 @@ async fn import_media(app:AppHandle)->CommandResult<Option<MediaDto>>{
   Ok(Some(h.import_local_media(path).map_err(err)?.wait().map_err(err)?.into()))
  }).await
 }
+#[derive(Serialize,Deserialize)]
+struct MetadataDto{title:String,author:String,description:String,revision:u64}
+impl From<homelibrary_core::local_media::MediaMetadata> for MetadataDto{
+ fn from(m:homelibrary_core::local_media::MediaMetadata)->Self{Self{title:m.title,author:m.author,description:m.description,revision:m.revision}}
+}
+#[tauri::command]
+async fn media_metadata(app:AppHandle,id:String)->CommandResult<MetadataDto>{
+ let h=handle(&app);blocking(move||{
+  let id=uuid::Uuid::parse_str(&id).map_err(err)?;
+  Ok(h.local_media_metadata(id).map_err(err)?.wait().map_err(err)?.into())
+ }).await
+}
+#[tauri::command]
+async fn save_media_metadata(app:AppHandle,id:String,metadata:MetadataDto)->CommandResult<MetadataDto>{
+ let h=handle(&app);blocking(move||{
+  let id=uuid::Uuid::parse_str(&id).map_err(err)?;
+  let m=homelibrary_core::local_media::MediaMetadata{title:metadata.title,author:metadata.author,description:metadata.description,revision:metadata.revision};
+  Ok(h.save_local_media_metadata(id,m).map_err(err)?.wait().map_err(err)?.into())
+ }).await
+}
+#[derive(Serialize)]
+struct LocalIdentity{library_id:String,profile_id:String,origin_id:String}
+#[tauri::command]
+async fn local_identity(app:AppHandle)->CommandResult<LocalIdentity>{
+ let h=handle(&app);blocking(move||{
+  let i=h.identity().map_err(err)?.wait().map_err(err)?;
+  Ok(LocalIdentity{library_id:i.library_id,profile_id:i.profile_id,origin_id:i.origin_id})
+ }).await
+}
 fn main(){
     let app=tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -111,7 +140,7 @@ fn main(){
             app.manage(Desktop{owner:Mutex::new(Some(owner)),handle,player:Mutex::new(None),ebook:Mutex::new(None),pdf:Mutex::new(None)});
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![catalog_page,import_txt,open_txt,save_position,media_page,import_media,audio::audio_open,audio::audio_control,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf])
+        .invoke_handler(tauri::generate_handler![catalog_page,import_txt,open_txt,save_position,media_page,import_media,audio::audio_open,audio::audio_control,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity])
         .build(tauri::generate_context!()).expect("HomeLibrary startup failed");
     app.run(|app,event|{
         if let tauri::RunEvent::Exit=event{

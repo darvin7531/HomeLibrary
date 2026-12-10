@@ -11,7 +11,12 @@ export type AudioAction='play'|'pause'|'seek'|'status';
 export interface Chapter {title:string;byte_offset:number}
 export interface OpenEbook extends OpenBook {chapters:Chapter[]}
 export interface PdfPage {page:number;pages:number;revision:number;png:string}
+export interface Metadata {title:string;author:string;description:string;revision:number}
+export interface LocalIdentity {library_id:string;profile_id:string;origin_id:string}
 export interface ClientPort {
+  mediaMetadata(id:string):Promise<Metadata>;
+  saveMediaMetadata(id:string,metadata:Metadata):Promise<Metadata>;
+  localIdentity():Promise<LocalIdentity>;
   openPdf(id:string):Promise<PdfPage>;
   pdfPage(id:string,page:number,expectedRevision:number):Promise<PdfPage>;
   closePdf(id:string):Promise<void>;
@@ -28,6 +33,9 @@ export interface ClientPort {
   savePosition(editionId:string,byteOffset:number,expectedRevision:number):Promise<Position>;
 }
 export const client:ClientPort={
+  mediaMetadata:id=>invoke('media_metadata',{id}),
+  saveMediaMetadata:(id,metadata)=>invoke('save_media_metadata',{id,metadata}),
+  localIdentity:()=>invoke('local_identity'),
   openPdf:id=>invoke('open_pdf',{id}),
   pdfPage:(id,page,expectedRevision)=>invoke('pdf_page',{id,page,expectedRevision}),
   closePdf:id=>invoke('close_pdf',{id}),
