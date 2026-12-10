@@ -3,6 +3,7 @@
 mod queue;
 mod ticket;
 mod commands;
+mod enrollment;
 mod io;
 #[cfg(test)]
 mod tests;
