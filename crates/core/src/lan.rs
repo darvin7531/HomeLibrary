@@ -27,6 +27,8 @@ const ASSET_INFO:u8=7;
 const ASSET_MANIFEST:u8=8;
 const ASSET_RANGE:u8=9;
 const ASSET_DATA:u8=10;
+const ASSET_LIST:u8=11;
+const ASSET_PAGE:u8=12;
 
 fn invalid(message: &str) -> Error { Error::Invalid(message.into()) }
 fn tls_error(error: impl std::fmt::Display) -> Error { Error::Invalid(format!("LAN TLS: {error}")) }
@@ -194,6 +196,15 @@ impl LanPeer {
                 let mut reply=vec![TXT_DATA];
                 reply.extend_from_slice(&offset.to_be_bytes());
                 reply.extend_from_slice(&bytes);
+                write_frame(&mut stream,&reply)?;
+            }
+            Some(&ASSET_LIST) if request.len()==19=>{
+                let after=Uuid::from_slice(&request[1..17]).map_err(tls_error)?;
+                let limit=u16::from_be_bytes([request[17],request[18]]) as usize;
+                let page=self.runtime.asset_page(self.anchor.clone(),after,limit)?.wait()?;
+                let mut reply=vec![ASSET_PAGE];
+                reply.extend_from_slice(&(page.manifests.len() as u16).to_be_bytes());
+                for m in page.manifests{reply.extend(m.encode()?);}
                 write_frame(&mut stream,&reply)?;
             }
             Some(&ASSET_INFO) if request.len()==17=>{
@@ -409,3 +420,5 @@ pub use service::{LanExchangeReport,LanListener,LanListenerStatus,LanSyncTask,La
 mod transfer;
 
 mod media;
+
+pub use media::{ActiveAsset,AssetFailure,AssetSyncReport};

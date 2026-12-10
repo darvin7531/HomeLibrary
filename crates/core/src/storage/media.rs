@@ -37,6 +37,10 @@ impl MediaStore{
   let mut t=NamedTempFile::new_in(&dir)?;t.write_all(&m.encode()?)?;t.as_file().sync_all()?;
   t.persist_noclobber(self.manifest(m.edition)).map_err(|e|e.error)?;crate::storage::sync_dir(&dir)
  }
+ /// Cheap availability hint; final completion is verified by progress/finish.
+ pub(crate) fn available(&self,m:&AssetManifest)->Result<bool>{
+  match regular(&self.obj(m))?{None=>Ok(false),Some(n) if n==m.size=>Ok(true),Some(_)=>Err(bad("published asset length"))}
+ }
  pub(crate) fn progress(&self,m:&AssetManifest)->Result<AssetProgress>{
   if regular(&self.obj(m))?.is_some(){if digest(&self.obj(m),m.size)?!=m.hash{return Err(bad("corrupt published asset"));}
    return Ok(AssetProgress{received:m.size,total:m.size,complete:true});}

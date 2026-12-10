@@ -282,3 +282,69 @@ fn binary_asset_resumes_after_runtime_restart() {
     assert_eq!(client.download_asset(&client_tls,&endpoint,edition).unwrap(),done);
     drop(client);listener.shutdown().unwrap();host.shutdown().unwrap();guest.shutdown().unwrap();
 }
+
+#[test]
+fn periodic_asset_sync_downloads_missing_file_and_skips_existing() {
+    use homelibrary_core::media::{MediaFormat,MEDIA_CHUNK};
+    let a=tempfile::tempdir().unwrap();let b=tempfile::tempdir().unwrap();let certs=tempfile::tempdir().unwrap();
+    let source=tempfile::tempdir().unwrap();let path=source.path().join("audio.mp3");
+    // Opaque binary fixture, not a playable MP3; transport does not parse media.
+    let bytes:Vec<u8>=(0..MEDIA_CHUNK*3+17).map(|i|(i%251) as u8).collect();
+    std::fs::write(&path,&bytes).unwrap();
+    let mut host=Library::open(a.path()).unwrap();let mut guest=Library::open(b.path()).unwrap();
+    let scope=host.init_history().unwrap();
+    let profile=Uuid::parse_str(&host.identity().unwrap().profile_id).unwrap();
+    let oa=Uuid::parse_str(&host.identity().unwrap().origin_id).unwrap();
+    let ob=Uuid::parse_str(&guest.identity().unwrap().origin_id).unwrap();
+    let owner=SigningKey::from_bytes(&[6;32]);let ka=SigningKey::from_bytes(&[7;32]);let kb=SigningKey::from_bytes(&[8;32]);
+    let anchor=EnrollmentAnchor::new(scope,AuthorityId(u(10)),owner.verifying_key().to_bytes()).unwrap();
+    let ea=approve(&anchor,&owner,&ka,oa,11);let eb=approve(&anchor,&owner,&kb,ob,13);
+    host.initialize_enrollment(anchor.clone()).unwrap();
+    for e in [ea,eb] {
+        host.begin_enrollment(anchor.clone(),e.context,300).unwrap();
+        host.commit_enrollment(anchor.clone(),e.context,e).unwrap();
+    }
+    let plan=SharedLibraryJoin{profile,local:eb.context,members:host.enrollment_members(anchor.clone()).unwrap()};
+    guest.join_shared_library(anchor.clone(),&plan).unwrap();
+    let work=EntityId{kind:EntityKind::Work,id:u(20)};let edition=u(30);
+    host.append_signed_catalog(anchor.clone(),ea.context.device,&ka,u(21),&LocalCatalogCommand::Create{
+        entity:work,parent:None,fields:BTreeMap::from([(Field::Title,Value::Text("Audio".into()))])}).unwrap();
+    host.append_signed_catalog(anchor.clone(),ea.context.device,&ka,u(22),&LocalCatalogCommand::Create{
+        entity:EntityId{kind:EntityKind::Edition,id:edition},
+        parent:Some(ParentContext{work,generation:OpId{origin:oa,seq:1}}),fields:BTreeMap::new()}).unwrap();
+    let _manifest=host.import_asset(anchor.clone(),ea.context.device,&ka,edition,MediaFormat::Mp3,&path).unwrap();
+    drop(host);drop(guest);
+    let host=Runtime::start(a.path(),RuntimeConfig::default()).unwrap();
+    let guest=Runtime::start(b.path(),RuntimeConfig::default()).unwrap();
+    let server_peer=LanPeer::new(host.handle(),anchor.clone(),ea.context.device,ka).unwrap();
+    let client=std::sync::Arc::new(LanPeer::new(guest.handle(),anchor.clone(),eb.context.device,kb).unwrap());
+    let (client_tls,server_tls)=tls(certs.path());
+    let listener=LanListener::start(std::sync::Arc::new(server_peer),server_tls,"127.0.0.1:0".parse().unwrap()).unwrap();
+    let endpoint=LanEndpoint{address:listener.local_addr(),name:ServerName::try_from("localhost").unwrap(),device:ea.context.device};
+    let task=LanSyncTask::start_with_assets(client.clone(),client_tls.clone(),endpoint.clone(),std::time::Duration::from_secs(60)).unwrap();
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    let report=loop {
+        let status=task.status();
+        if status.successful_passes>0 {break status.last_asset_report.unwrap();}
+        assert_eq!(status.failed_passes,0,"{:?}",status.last_error);
+        assert!(std::time::Instant::now()<deadline,"automatic asset sync timed out");
+        thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(report.downloaded,1);
+    assert_eq!(report.downloaded_bytes,bytes.len() as u64);
+    assert!(report.failed.is_empty());
+    task.shutdown().unwrap();
+    let page=client.fetch_asset_page(&client_tls,&endpoint,Uuid::nil(),1).unwrap();
+    assert_eq!(page.manifests.len(),1);
+    assert_eq!(page.manifests[0].edition,edition);
+    assert!(client.fetch_asset_page(&client_tls,&endpoint,edition,1).unwrap().manifests.is_empty());
+    let again=client.sync_assets(&client_tls,&endpoint).unwrap();
+    assert_eq!(again.downloaded,0);assert_eq!(again.already_present,1);assert!(again.failed.is_empty());
+    let mut actual=Vec::new();
+    while actual.len()<bytes.len(){
+        let offset=actual.len();let len=(bytes.len()-offset).min(MEDIA_CHUNK);
+        actual.extend(guest.handle().asset_range(anchor.clone(),edition,offset as u64,len).unwrap().wait().unwrap());
+    }
+    assert_eq!(actual,bytes);
+    drop(client);listener.shutdown().unwrap();host.shutdown().unwrap();guest.shutdown().unwrap();
+}
