@@ -13,6 +13,7 @@ mod replication;
 mod shared_library;
 mod transfer;
 mod media;
+mod local_media;
 pub(crate) mod catalog_reading;
 pub(crate) mod reading;
 
@@ -47,6 +48,7 @@ impl Library {
             let mut retained_data = initialized
                 || root.join("library.db-wal").try_exists()?
                 || root.join("library.db-shm").try_exists()?
+                || root.join("local-media.db").try_exists()?
                 || root.join("enrollment.db").try_exists()?
                 || root.join(".enrollment-initialized").try_exists()?;
             for directory in ["objects", "staging", "media"] {
