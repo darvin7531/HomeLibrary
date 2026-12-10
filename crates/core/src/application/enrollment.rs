@@ -19,7 +19,7 @@ fn now() -> Result<i64> {
     i64::try_from(seconds).map_err(|_| Error::Invalid("local clock out of range".into()))
 }
 
-fn configured(conn: Connection) -> Result<Connection> {
+pub(super) fn configured(conn: Connection) -> Result<Connection> {
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.pragma_update(None, "synchronous", "FULL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
