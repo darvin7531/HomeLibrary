@@ -127,3 +127,21 @@ pub(super) async fn pairing_connect(app:AppHandle)->CommandResult<()>{
   Ok(())
  }).await
 }
+
+#[cfg(test)]
+mod tests{
+ use super::*;
+ use homelibrary_core::history::Scope;
+ #[test]fn private_bundle_roundtrip_and_no_overwrite(){
+  let d=tempfile::tempdir().unwrap();let p=d.path().join("pairing.private");
+  let offer=Offer::new(Scope{library:Uuid::new_v4(),epoch:Uuid::new_v4()},Uuid::new_v4(),&[1;32]).unwrap();
+  let req=Request::new(offer,Uuid::new_v4(),&[2;32]).unwrap();
+  let l=Local{owner:Some([1;32]),seed:[2;32],request:req};
+  save(&p,&l).unwrap();assert_eq!(fs::metadata(&p).unwrap().permissions().mode()&0o777,0o600);
+  let reread=load(&p).unwrap().unwrap();assert_eq!(reread.request.encode(),req.encode());
+  assert!(save(&p,&l).is_err());
+  fs::set_permissions(&p,fs::Permissions::from_mode(0o644)).unwrap();assert!(load(&p).is_err());
+  assert!(review(&offer.encode(),&pairing::fingerprint(&offer.encode())).is_ok());
+  assert!(review(&offer.encode(),&"0".repeat(64)).is_err());
+ }
+}
