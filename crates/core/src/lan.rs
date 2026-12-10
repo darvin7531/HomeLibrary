@@ -23,6 +23,10 @@ const PAGE: u8 = 3;
 const STORED: u8 = 4;
 const TXT_RANGE: u8 = 5;
 const TXT_DATA: u8 = 6;
+const ASSET_INFO:u8=7;
+const ASSET_MANIFEST:u8=8;
+const ASSET_RANGE:u8=9;
+const ASSET_DATA:u8=10;
 
 fn invalid(message: &str) -> Error { Error::Invalid(message.into()) }
 fn tls_error(error: impl std::fmt::Display) -> Error { Error::Invalid(format!("LAN TLS: {error}")) }
@@ -190,6 +194,22 @@ impl LanPeer {
                 let mut reply=vec![TXT_DATA];
                 reply.extend_from_slice(&offset.to_be_bytes());
                 reply.extend_from_slice(&bytes);
+                write_frame(&mut stream,&reply)?;
+            }
+            Some(&ASSET_INFO) if request.len()==17=>{
+                let edition=Uuid::from_slice(&request[1..17]).map_err(tls_error)?;
+                let m=self.runtime.asset_manifest(self.anchor.clone(),edition)?.wait()?;
+                let mut reply=vec![ASSET_MANIFEST];reply.extend(m.encode()?);write_frame(&mut stream,&reply)?;
+            }
+            Some(&ASSET_RANGE) if request.len()==61=>{
+                let edition=Uuid::from_slice(&request[1..17]).map_err(tls_error)?;
+                let m=self.runtime.asset_manifest(self.anchor.clone(),edition)?.wait()?;
+                if request[17..49]!=m.hash{return Err(invalid("asset hash mismatch"));}
+                let offset=u64::from_be_bytes(request[49..57].try_into().map_err(|_|invalid("offset"))?);
+                let len=u32::from_be_bytes(request[57..61].try_into().map_err(|_|invalid("length"))?) as usize;
+                crate::media::range(offset,len,m.size)?;
+                let data=self.runtime.asset_range(self.anchor.clone(),edition,offset,len)?.wait()?;
+                let mut reply=vec![ASSET_DATA];reply.extend_from_slice(&offset.to_be_bytes());reply.extend(data);
                 write_frame(&mut stream,&reply)?;
             }
             Some(&PUSH) => {
@@ -387,3 +407,5 @@ mod service;
 pub use service::{LanExchangeReport,LanListener,LanListenerStatus,LanSyncTask,LanSyncStatus};
 
 mod transfer;
+
+mod media;

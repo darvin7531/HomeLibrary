@@ -215,3 +215,70 @@ fn shared_txt_download_preserves_catalog_identity_and_bytes() {
     assert_eq!(guest.list().unwrap(),vec![installed]);
     assert_eq!(guest.read_shared_txt(anchor,run).unwrap(),text);
 }
+
+
+#[test]
+fn binary_asset_resumes_after_runtime_restart() {
+    use homelibrary_core::media::{MediaFormat,MEDIA_CHUNK,AssetManifest};
+    let a=tempfile::tempdir().unwrap();let b=tempfile::tempdir().unwrap();let certs=tempfile::tempdir().unwrap();
+    let source=tempfile::tempdir().unwrap();let path=source.path().join("audio.mp3");
+    // Opaque binary fixture, not a playable MP3; transport does not parse media.
+    let bytes:Vec<u8>=(0..MEDIA_CHUNK*3+17).map(|i|(i%251) as u8).collect();
+    std::fs::write(&path,&bytes).unwrap();
+    let mut host=Library::open(a.path()).unwrap();let mut guest=Library::open(b.path()).unwrap();
+    let scope=host.init_history().unwrap();
+    let profile=Uuid::parse_str(&host.identity().unwrap().profile_id).unwrap();
+    let oa=Uuid::parse_str(&host.identity().unwrap().origin_id).unwrap();
+    let ob=Uuid::parse_str(&guest.identity().unwrap().origin_id).unwrap();
+    let owner=SigningKey::from_bytes(&[6;32]);let ka=SigningKey::from_bytes(&[7;32]);let kb=SigningKey::from_bytes(&[8;32]);
+    let anchor=EnrollmentAnchor::new(scope,AuthorityId(u(10)),owner.verifying_key().to_bytes()).unwrap();
+    let ea=approve(&anchor,&owner,&ka,oa,11);let eb=approve(&anchor,&owner,&kb,ob,13);
+    host.initialize_enrollment(anchor.clone()).unwrap();
+    for e in [ea,eb] {
+        host.begin_enrollment(anchor.clone(),e.context,300).unwrap();
+        host.commit_enrollment(anchor.clone(),e.context,e).unwrap();
+    }
+    let plan=SharedLibraryJoin{profile,local:eb.context,members:host.enrollment_members(anchor.clone()).unwrap()};
+    guest.join_shared_library(anchor.clone(),&plan).unwrap();
+    let work=EntityId{kind:EntityKind::Work,id:u(20)};let edition=u(30);
+    host.append_signed_catalog(anchor.clone(),ea.context.device,&ka,u(21),&LocalCatalogCommand::Create{
+        entity:work,parent:None,fields:BTreeMap::from([(Field::Title,Value::Text("Audio".into()))])}).unwrap();
+    host.append_signed_catalog(anchor.clone(),ea.context.device,&ka,u(22),&LocalCatalogCommand::Create{
+        entity:EntityId{kind:EntityKind::Edition,id:edition},
+        parent:Some(ParentContext{work,generation:OpId{origin:oa,seq:1}}),fields:BTreeMap::new()}).unwrap();
+    let manifest=host.import_asset(anchor.clone(),ea.context.device,&ka,edition,MediaFormat::Mp3,&path).unwrap();
+    assert_eq!(AssetManifest::decode(&manifest.encode().unwrap()).unwrap(),manifest);
+    assert_eq!(host.import_asset(anchor.clone(),ea.context.device,&ka,edition,MediaFormat::Mp3,&path).unwrap(),manifest);
+    drop(host);drop(guest);
+    let host=Runtime::start(a.path(),RuntimeConfig::default()).unwrap();
+    let guest=Runtime::start(b.path(),RuntimeConfig::default()).unwrap();
+    let server_peer=LanPeer::new(host.handle(),anchor.clone(),ea.context.device,ka).unwrap();
+    let client=LanPeer::new(guest.handle(),anchor.clone(),eb.context.device,kb.clone()).unwrap();
+    let (client_tls,server_tls)=tls(certs.path());
+    let listener=LanListener::start(std::sync::Arc::new(server_peer),server_tls,"127.0.0.1:0".parse().unwrap()).unwrap();
+    let endpoint=LanEndpoint{address:listener.local_addr(),name:ServerName::try_from("localhost").unwrap(),device:ea.context.device};
+    assert_eq!(client.sync_from(&client_tls,&endpoint).unwrap().inserted,2);
+    let m=client.fetch_asset_manifest(&client_tls,&endpoint,edition).unwrap();
+    assert_eq!(m,manifest);
+    let mut wrong=m;wrong.hash[0]^=1;
+    assert!(guest.handle().remember_asset(anchor.clone(),wrong).unwrap().wait().is_err());
+    assert_eq!(guest.handle().remember_asset(anchor.clone(),m).unwrap().wait().unwrap().received,0);
+    let first=client.fetch_asset_range(&client_tls,&endpoint,&m,0,MEDIA_CHUNK).unwrap();
+    assert_eq!(guest.handle().append_asset_range(anchor.clone(),edition,0,first).unwrap().wait().unwrap(),MEDIA_CHUNK as u64);
+    assert!(guest.handle().finish_asset(anchor.clone(),edition).unwrap().wait().is_err());
+    drop(client);guest.shutdown().unwrap();
+    let guest=Runtime::start(b.path(),RuntimeConfig::default()).unwrap();
+    let progress=guest.handle().asset_progress(anchor.clone(),edition).unwrap().wait().unwrap();
+    assert_eq!(progress.received,MEDIA_CHUNK as u64);assert!(!progress.complete);
+    let client=LanPeer::new(guest.handle(),anchor.clone(),eb.context.device,kb).unwrap();
+    let done=client.download_asset(&client_tls,&endpoint,edition).unwrap();
+    assert!(done.complete);assert_eq!(done.total,bytes.len() as u64);
+    let mut actual=Vec::new();
+    while actual.len()<bytes.len(){
+        let offset=actual.len();let len=(bytes.len()-offset).min(MEDIA_CHUNK);
+        actual.extend(guest.handle().asset_range(anchor.clone(),edition,offset as u64,len).unwrap().wait().unwrap());
+    }
+    assert_eq!(actual,bytes);
+    assert_eq!(client.download_asset(&client_tls,&endpoint,edition).unwrap(),done);
+    drop(client);listener.shutdown().unwrap();host.shutdown().unwrap();guest.shutdown().unwrap();
+}

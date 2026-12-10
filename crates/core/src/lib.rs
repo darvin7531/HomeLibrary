@@ -30,3 +30,6 @@ pub mod lan;
 
 /// Bounded shared file transfer contracts.
 pub mod transfer;
+
+/// Signed binary asset manifests and transfer progress.
+pub mod media;

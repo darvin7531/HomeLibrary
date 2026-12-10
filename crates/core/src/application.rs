@@ -12,6 +12,7 @@ mod enrollment;
 mod replication;
 mod shared_library;
 mod transfer;
+mod media;
 pub(crate) mod catalog_reading;
 pub(crate) mod reading;
 
@@ -48,7 +49,7 @@ impl Library {
                 || root.join("library.db-shm").try_exists()?
                 || root.join("enrollment.db").try_exists()?
                 || root.join(".enrollment-initialized").try_exists()?;
-            for directory in ["objects", "staging"] {
+            for directory in ["objects", "staging", "media"] {
                 let path = root.join(directory);
                 if path.try_exists()? && std::fs::read_dir(path)?.next().is_some() {
                     retained_data = true;

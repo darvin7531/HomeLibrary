@@ -63,3 +63,5 @@ mod lock_tests {
         assert!(RootLock::acquire(dir.path()).is_ok());
     }
 }
+
+pub(crate) mod media;
