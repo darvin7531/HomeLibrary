@@ -64,12 +64,12 @@ impl EnrollmentLedger {
             origin BLOB NOT NULL CHECK(length(origin)=16),
             device_key BLOB NOT NULL CHECK(length(device_key)=32),
             expires INTEGER NOT NULL CHECK(expires>0),
-            state INTEGER NOT NULL CHECK(state IN (0,1,2)),
+            state INTEGER NOT NULL CHECK(state IN (0,1,2,3)),
             device_sig BLOB,
             authority_sig BLOB,
             CHECK ((state=1 AND device_sig IS NOT NULL AND authority_sig IS NOT NULL
               AND length(device_sig)=64 AND length(authority_sig)=64)
-              OR (state IN (0,2) AND device_sig IS NULL AND authority_sig IS NULL))
+              OR (state IN (0,2,3) AND device_sig IS NULL AND authority_sig IS NULL))
         ) STRICT;
         CREATE UNIQUE INDEX enrolled_device ON enrollment_confirmation(device) WHERE state=1;
         CREATE UNIQUE INDEX enrolled_origin ON enrollment_confirmation(origin) WHERE state=1;
@@ -144,7 +144,13 @@ impl EnrollmentLedger {
             return Err(EnrollmentLedgerError::State);
         }
         if state != 0 { return Err(EnrollmentLedgerError::State); }
-        if now >= expires { return Err(EnrollmentLedgerError::Time); }
+        if now >= expires {
+            // Persist observed expiration and clock floor before returning
+            // refusal; an observed expired challenge must never revive.
+            tx.execute("UPDATE enrollment_confirmation SET state=3 WHERE challenge=?1 AND state=0", [&expected.challenge[..]])?;
+            tx.commit()?;
+            return Err(EnrollmentLedgerError::Time);
+        }
         let collision: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM enrollment_confirmation
             WHERE state=1 AND (device=?1 OR origin=?2 OR device_key=?3))",
             params![&expected.device.0.as_bytes()[..],&expected.origin.as_bytes()[..],&expected.device_key[..]], |r| r.get(0))?;
