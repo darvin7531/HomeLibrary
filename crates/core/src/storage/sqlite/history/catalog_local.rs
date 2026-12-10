@@ -46,6 +46,11 @@ pub(super) fn retry(conn:&Connection,scope:Scope,origin:Uuid,request:Uuid,comman
 }
 impl Db {
     pub(crate) fn catalog_append(&mut self,scope:Scope,request:Uuid,command:&LocalCatalogCommand)->Result<CatalogEnvelope>{
+        self.catalog_append_observed(scope,request,command,|_,_|Ok(()))
+    }
+
+    pub(crate) fn catalog_append_observed(&mut self,scope:Scope,request:Uuid,command:&LocalCatalogCommand,
+        observe:impl FnOnce(&CatalogEnvelope,bool)->Result<()>)->Result<CatalogEnvelope>{
         if request.is_nil(){return Err(Error::Invalid("nil local catalog request".into()));}
         let fingerprint=catalog_command_digest(scope,command)
             .map_err(|e|Error::Invalid(format!("catalog command: {e}")))?;
@@ -56,7 +61,7 @@ impl Db {
         self.draft_run_cache=None;
         let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Exact successful retry precedes any current-state or capacity check.
-        if let Some(old)=retry(&tx,scope,origin,request,&fingerprint)?{return Ok(old);}
+        if let Some(old)=retry(&tx,scope,origin,request,&fingerprint)?{observe(&old,false)?;return Ok(old);}
         let (total,bytes)=usage(&tx)?;check_room(total,bytes,0)?;
         let last=local_prefix(&tx,scope,origin)?;
         let state=replay_mixed(scope,load_mixed(&tx,scope)?)
@@ -92,6 +97,7 @@ impl Db {
         let stored=retry(&tx,scope,origin,request,&fingerprint)?
             .ok_or_else(||Error::Integrity("catalog receipt disappeared".into()))?;
         if stored!=op{return Err(Error::Integrity("catalog receipt operation changed".into()));}
+        observe(&op,true)?;
         tx.commit()?;Ok(op)
     }
 
