@@ -72,7 +72,7 @@ impl LocalIndex{
  pub(crate) fn metadata(&self,id:Uuid)->Result<MediaMetadata>{
   let m=self.get(id)?;
   let old=self.0.query_row("SELECT author,description,revision FROM media_metadata WHERE id=?1",[id.as_bytes().as_slice()],|r|
-   Ok(MediaMetadata{title:m.title.clone(),author:r.get(0)?,description:r.get(1)?,revision:r.get(2)?})).optional()?;
+   Ok(MediaMetadata{title:m.title.clone(),author:r.get(0)?,description:r.get(1)?,revision:u64::try_from(r.get::<_,i64>(2)?).map_err(|_|rusqlite::Error::InvalidQuery)?})).optional()?;
   if let Some(value)=old{let checked=value.clone().checked()?;if checked!=value{return Err(Error::Integrity("stored metadata is not canonical".into()));}Ok(value)}
   else{Ok(MediaMetadata{title:m.title,author:String::new(),description:String::new(),revision:0})}
  }
@@ -83,7 +83,7 @@ impl LocalIndex{
   let tx=self.0.transaction()?;
   let n=tx.execute("INSERT INTO media_metadata(id,author,description,revision) VALUES(?1,?2,?3,1)
    ON CONFLICT(id) DO UPDATE SET author=excluded.author,description=excluded.description,revision=media_metadata.revision+1
-   WHERE media_metadata.revision=?4",params![id.as_bytes().as_slice(),desired.author,desired.description,desired.revision])?;
+   WHERE media_metadata.revision=?4",params![id.as_bytes().as_slice(),desired.author,desired.description,desired.revision as i64])?;
   if n!=1{return Err(Error::Integrity("media metadata changed".into()));}
   let n=tx.execute("UPDATE local_media SET title=?1 WHERE id=?2",params![desired.title,id.as_bytes().as_slice()])?;
   if n!=1{return Err(Error::Integrity("media identity changed".into()));}tx.commit()?;
@@ -93,7 +93,7 @@ impl LocalIndex{
   if self.get(id)?.format!=MediaFormat::Pdf{return Err(Error::Invalid("not PDF".into()));}
   let requested=PdfCheckpoint{page:1,pages,revision:0};check_pdf(&requested)?;
   let old=self.0.query_row("SELECT page,pages,revision FROM pdf_checkpoint WHERE id=?1",[id.as_bytes().as_slice()],|r|
-   Ok(PdfCheckpoint{page:r.get(0)?,pages:r.get(1)?,revision:r.get(2)?})).optional()?;
+   Ok(PdfCheckpoint{page:r.get(0)?,pages:r.get(1)?,revision:u64::try_from(r.get::<_,i64>(2)?).map_err(|_|rusqlite::Error::InvalidQuery)?})).optional()?;
   if let Some(p)=old{check_pdf(&p)?;if p.pages!=pages{return Err(Error::Integrity("PDF page count changed".into()));}Ok(p)}else{Ok(requested)}
  }
  pub(crate) fn save_pdf(&self,id:Uuid,desired:PdfCheckpoint)->Result<PdfCheckpoint>{
@@ -102,7 +102,7 @@ impl LocalIndex{
   if old.page==desired.page{return Ok(old);}
   let n=self.0.execute("INSERT INTO pdf_checkpoint(id,pages,page,revision) VALUES(?1,?2,?3,1)
    ON CONFLICT(id) DO UPDATE SET page=excluded.page,revision=pdf_checkpoint.revision+1 WHERE pdf_checkpoint.revision=?4",
-   params![id.as_bytes().as_slice(),desired.pages,desired.page,desired.revision])?;
+   params![id.as_bytes().as_slice(),desired.pages,desired.page,desired.revision as i64])?;
   if n!=1{return Err(Error::Integrity("PDF checkpoint changed".into()));}
   self.pdf_checkpoint(id,desired.pages)
  }
