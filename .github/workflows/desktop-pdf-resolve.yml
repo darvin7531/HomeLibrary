@@ -1,0 +1,18 @@
+name: Resolve PDF desktop lock (temporary)
+on:
+  push:
+    branches: [e4/pdf-resume]
+    paths: ['.github/workflows/desktop-pdf-resolve.yml']
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable metadata --manifest-path apps/desktop/src-tauri/Cargo.toml --format-version 1 > /dev/null
+      - run: |
+          echo RUST_LOCK_BEGIN
+          cat apps/desktop/src-tauri/Cargo.lock
+          echo RUST_LOCK_END
