@@ -9,6 +9,7 @@ mod audio;
 mod ebook;
 mod ebook_format;
 mod pdf;
+mod network;
 
 struct Desktop {
     owner: Mutex<Option<Runtime>>,
@@ -16,6 +17,7 @@ struct Desktop {
     player:Mutex<Option<audio::Player>>,
     ebook:Mutex<Option<ebook::Session>>,
     pdf:Mutex<Option<pdf::Session>>,
+    network:Mutex<network::Network>,
 }
 #[derive(Serialize)]
 struct BookDto { edition_id:String,title:String,hash:String,bytes:i64 }
@@ -137,10 +139,10 @@ fn main(){
             let root=app.path().app_data_dir()?.join("library");
             let owner=Runtime::start(root,RuntimeConfig::default())?;
             let handle=owner.handle();
-            app.manage(Desktop{owner:Mutex::new(Some(owner)),handle,player:Mutex::new(None),ebook:Mutex::new(None),pdf:Mutex::new(None)});
+            app.manage(Desktop{owner:Mutex::new(Some(owner)),handle,player:Mutex::new(None),ebook:Mutex::new(None),pdf:Mutex::new(None),network:Mutex::new(network::Network::default())});
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![catalog_page,import_txt,open_txt,save_position,media_page,import_media,audio::audio_open,audio::audio_control,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity])
+        .invoke_handler(tauri::generate_handler![catalog_page,import_txt,open_txt,save_position,media_page,import_media,audio::audio_open,audio::audio_control,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity,network::network_status,network::network_load,network::network_listen,network::network_sync,network::network_stop])
         .build(tauri::generate_context!()).expect("HomeLibrary startup failed");
     app.run(|app,event|{
         if let tauri::RunEvent::Exit=event{
@@ -148,6 +150,7 @@ fn main(){
             if let Some(mut player)=state.player.lock().unwrap_or_else(|e|e.into_inner()).take(){
                 if let Err(e)=player.save(&state.handle){eprintln!("Audio checkpoint: {e}");}
             }
+            if let Err(e)=state.network.lock().unwrap_or_else(|e|e.into_inner()).shutdown(){eprintln!("LAN shutdown: {e}");}
             let owner=state.owner.lock().unwrap_or_else(|e|e.into_inner()).take();
             if let Some(owner)=owner{
                 if let Err(e)=owner.shutdown(){eprintln!("HomeLibrary shutdown: {e}");}
