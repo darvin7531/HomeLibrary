@@ -169,3 +169,6 @@ pub use ledger::{EnrollmentLedger, EnrollmentLedgerError, EnrollmentReceipt};
 
 mod signed;
 pub use signed::SignedOperation;
+
+mod join;
+pub use join::SharedLibraryJoin;

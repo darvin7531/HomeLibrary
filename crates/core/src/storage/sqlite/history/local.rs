@@ -153,6 +153,11 @@ pub(super) fn insert_local_with(conn:&Connection,scope:Scope,id:OpId,request:Uui
 
 impl Db{
     pub(crate) fn history_append(&mut self,scope:Scope,request:Uuid,command:&LocalHistoryCommand)->Result<Operation>{
+        self.history_append_observed(scope,request,command,|_,_|Ok(()))
+    }
+
+    pub(crate) fn history_append_observed(&mut self,scope:Scope,request:Uuid,command:&LocalHistoryCommand,
+        observe:impl FnOnce(&Operation,bool)->Result<()>)->Result<Operation>{
         if request.is_nil(){return Err(Error::Invalid("nil local history request".into()));}
         if !self.checked_scopes()?.iter().any(|s|s.active&&s.scope==scope){
             return Err(Error::Invalid("journal scope is absent or archived".into()));
@@ -166,7 +171,11 @@ impl Db{
             WHERE library=?1 AND epoch=?2 AND request=?3)",
             params![scope.library.as_bytes().as_slice(),scope.epoch.as_bytes().as_slice(),request.as_bytes().as_slice()],|r|r.get(0))?;
         if is_freeze{return Err(Error::Invalid("request belongs to a draft freeze".into()));}
+        let existed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM history_local_request
+            WHERE library=?1 AND epoch=?2 AND request=?3)",
+            params![scope.library.as_bytes().as_slice(),scope.epoch.as_bytes().as_slice(),request.as_bytes().as_slice()],|r|r.get(0))?;
         let op=prepare_append(&tx,scope,origin,profile,request,command,false)?;
+        observe(&op,!existed)?;
         tx.commit()?;
         Ok(op)
     }

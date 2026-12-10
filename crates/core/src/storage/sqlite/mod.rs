@@ -6,6 +6,7 @@ mod migrations;
 mod progress;
 mod recovery;
 mod history;
+mod shared_library;
 
 use crate::{DiskPolicy, Error, Identity, Result};
 use rusqlite::Connection;
