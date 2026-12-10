@@ -18,6 +18,14 @@ impl Library{
   let m=LocalMedia{id:Uuid::new_v4(),title,format,hash,bytes,position_ms:0,revision:0};
   s.publish_local(&hash,bytes,t)?;index.insert(&m)?;Ok(m)
  }
+ pub fn local_media_metadata(&self,id:Uuid)->Result<crate::local_media::MediaMetadata>{
+  if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}
+  LocalIndex::open(&self.root)?.metadata(id)
+ }
+ pub fn save_local_media_metadata(&self,id:Uuid,metadata:crate::local_media::MediaMetadata)->Result<crate::local_media::MediaMetadata>{
+  if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}
+  LocalIndex::open(&self.root)?.save_metadata(id,metadata)
+ }
  pub fn local_media_page(&self,after:Uuid,limit:usize)->Result<LocalMediaPage>{
   if !self.root.join("local-media.db").try_exists()?{
    if !(1..=128).contains(&limit){return Err(Error::Invalid("local media page limit".into()));}
