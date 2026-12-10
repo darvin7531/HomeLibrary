@@ -1,6 +1,12 @@
 # HomeLibrary
 
-Local-first personal library for Linux and Android. This is the E0 local-only prototype, not a released application.
+Local-first personal library for Linux and Android. E0/E1 offline core accepted (G1/G2); E2 trust and replication work has begun. Not a released application.
+
+## Current milestone
+
+G2 accepted at main `b985d75520472a59130254925adfa837ac5b6e23` (PR #46); [CI](https://github.com/darvin7531/HomeLibrary/actions/runs/48405357467) passed 340 standard test entries, zero Clippy warnings, v13 compatibility, 32,768-record and 663,552-edge workloads, six density and seven projection profiles. Standard SQLite v14; verified pre-upgrade backup required. Finite retained limits remain; diagnostic sealed archive copies do not replace original SQL rows. No automatic history pruning or unsupported downgrade. See [capacity and G2 evidence](docs/e1-capacity-default.md).
+
+E2 begins with the [offline epoch contract](docs/e2.md). Public draft roster values are not authenticated membership. No network endpoints yet.
 
 ## Run
 
@@ -18,7 +24,7 @@ cargo run -p homelibrary-cli -- --root ./demo verify
 
 Position is a UTF-8 **byte offset** for the E0 text fixture only, not a page number. Only nonempty UTF-8 TXT up to 16 MiB is accepted; no DRM, audio or EPUB support yet. Imports preserve originals. Same bytes in one root reuse the edition. Two roots are independent. Verify reports missing/corrupt originals without deleting metadata. Never use a network filesystem or an untrusted data root.
 
-E0 uses a synchronous exclusive root owner (single SQLite writer), bundled SQLite, durable CAS publication and transactional checkpoints. No network, cryptographic trust, replication journal, Tauri or Android integration yet. IDs are local UUIDs, not enrolled device identities. No automatic original deletion. See [E0 scope and limitations](docs/e0.md). Cargo.lock is committed from the successful Linux CI build. CI uses --locked. See the Actions runs for verified build and test status.
+E0 uses a synchronous exclusive root owner (single SQLite writer), bundled SQLite, durable CAS publication and transactional checkpoints. The E1 immutable mixed journal, conflict-aware projections, durable drafts and verified TXT reading paths are implemented. No authenticated network, Tauri or Android integration yet. IDs are local UUIDs, not enrolled device identities. No automatic original deletion. See [E0 scope and limitations](docs/e0.md). Cargo.lock is committed from the successful Linux CI build. CI uses --locked. See the Actions runs for verified build and test status.
 
 ### Interrupted imports
 

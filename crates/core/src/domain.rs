@@ -116,3 +116,6 @@ pub mod catalog;
 
 // E1 shared stream reference model, not durable storage.
 pub mod mixed_journal;
+
+// E2 unsigned trust-contract and closed-history review; no network admission.
+pub mod replication;
