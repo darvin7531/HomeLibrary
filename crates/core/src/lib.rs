@@ -24,3 +24,6 @@ pub use domain::mixed_journal;
 
 /// E2 offline trust-contract spike, never an authenticated membership grant.
 pub use domain::replication;
+
+/// Explicitly provisioned direct LAN replication transport.
+pub mod lan;
