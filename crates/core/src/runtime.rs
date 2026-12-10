@@ -5,6 +5,7 @@ mod ticket;
 mod commands;
 mod enrollment;
 mod shared_library;
+mod transfer;
 mod io;
 #[cfg(test)]
 mod tests;
