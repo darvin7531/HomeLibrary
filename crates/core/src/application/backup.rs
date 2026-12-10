@@ -4,14 +4,28 @@ use std::path::Path;
 pub(crate) use crate::storage::backup::PreparedBackup;
 
 impl Library {
+    // The portable snapshot format does not yet include generic media.
+    // Refuse rather than silently produce an incomplete backup.
+    fn guard_media_backup(&self)->Result<()> {
+        for name in ["manifests","objects","partial"] {
+            let path=self.root.join("media").join(name);
+            if path.try_exists()? && std::fs::read_dir(path)?.next().is_some(){
+                return Err(crate::Error::Invalid("generic media backup not implemented; preserve the complete data root".into()));
+            }
+        }
+        Ok(())
+    }
+
     /// A standalone, verified snapshot. The destination must not exist.
     pub fn backup(&self, destination: impl AsRef<Path>) -> Result<BackupReport> {
+        self.guard_media_backup()?;
         backup::create(&self.db, &self.root, destination.as_ref(), self.disk_policy)
     }
 
     // Internal split-phase contract: caller holds root lock and exclusive
     // bulk slot until PreparedBackup::finish completes.
     pub(crate) fn prepare_backup(&self, destination: &Path) -> Result<PreparedBackup> {
+        self.guard_media_backup()?;
         backup::prepare(&self.db, &self.root, destination, self.disk_policy)
     }
 
