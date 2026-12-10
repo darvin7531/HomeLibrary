@@ -21,6 +21,8 @@ const PULL: u8 = 1;
 const PUSH: u8 = 2;
 const PAGE: u8 = 3;
 const STORED: u8 = 4;
+const TXT_RANGE: u8 = 5;
+const TXT_DATA: u8 = 6;
 
 fn invalid(message: &str) -> Error { Error::Invalid(message.into()) }
 fn tls_error(error: impl std::fmt::Display) -> Error { Error::Invalid(format!("LAN TLS: {error}")) }
@@ -177,6 +179,18 @@ impl LanPeer {
                 }
                 let page = self.runtime.signed_operation_page(self.anchor.clone(),origin,after,limit)?.wait()?;
                 write_frame(&mut stream,&encode_batch(PAGE,&page,true)?)?;
+            }
+            Some(&TXT_RANGE) if request.len()==37 => {
+                let origin=Uuid::from_slice(&request[1..17]).map_err(tls_error)?;
+                let seq=u64::from_be_bytes(request[17..25].try_into().map_err(|_|invalid("run sequence"))?);
+                let offset=u64::from_be_bytes(request[25..33].try_into().map_err(|_|invalid("offset"))?);
+                let length=u32::from_be_bytes(request[33..37].try_into().map_err(|_|invalid("length"))?) as usize;
+                crate::transfer::check_range(offset,length)?;
+                let bytes=self.runtime.shared_txt_range(self.anchor.clone(),crate::history::OpId{origin,seq},offset,length)?.wait()?;
+                let mut reply=vec![TXT_DATA];
+                reply.extend_from_slice(&offset.to_be_bytes());
+                reply.extend_from_slice(&bytes);
+                write_frame(&mut stream,&reply)?;
             }
             Some(&PUSH) => {
                 let batch = decode_batch(&request,PUSH,false)?;
@@ -371,3 +385,5 @@ fn decode_batch(mut input:&[u8],kind:u8,allow_empty:bool)->Result<Vec<SignedOper
 
 mod service;
 pub use service::{LanExchangeReport,LanListener,LanListenerStatus,LanSyncTask,LanSyncStatus};
+
+mod transfer;
