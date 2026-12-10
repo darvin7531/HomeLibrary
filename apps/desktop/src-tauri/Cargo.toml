@@ -16,3 +16,7 @@ homelibrary-core = { path = "../../../crates/core" }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
+
+# Native Linux audio; WebView never receives a filesystem path.
+gstreamer = "=0.25.4"
+uuid = "1"
