@@ -1,0 +1,25 @@
+name: E2 temporary dependency resolution
+on:
+  push:
+    branches: [e2/author-proof]
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - name: Resolve only required new dependencies from existing lock
+        run: cargo +stable check --workspace --all-targets
+      - name: Emit generated public lockfile for review
+        if: always()
+        run: |
+          echo 'LOCK_BEGIN'
+          cat Cargo.lock
+          echo 'LOCK_END'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2-cargo-lock
+          path: Cargo.lock
