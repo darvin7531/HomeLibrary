@@ -1,0 +1,10 @@
+{
+  "identifier": "main",
+  "description": "Local HomeLibrary window. No filesystem, shell, or external network plugin permissions.",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}

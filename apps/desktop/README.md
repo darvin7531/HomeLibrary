@@ -1,0 +1,16 @@
+# HomeLibrary Linux Desktop (E4.1)
+
+A local Tauri 2 + Svelte 5/TypeScript/Vite application using the existing core Runtime. No mock catalog, no web backend. First slice: native TXT file picker, paginated catalog, filter loaded books, verified text read and local UTF-8 byte checkpoint saved on each page navigation with expected revision. No automatic history publishing or LAN setup yet. Sidebar unavailable features are explicitly disabled.
+
+Development: install Rust stable and Node 22 (>=22.12), Linux Tauri prerequisites (WebKitGTK 4.1, GTK3, AppIndicator, librsvg and build tools; see https://v2.tauri.app/start/prerequisites/). On Arch Linux use webkit2gtk-4.1, base-devel, curl, wget, file, openssl, appmenu-gtk-module, libappindicator-gtk3, librsvg, patchelf; consult Tauri prerequisites for current distro packages.
+
+```sh
+cd apps/desktop
+npm install # npm ci once lock is committed
+npm run check
+npm test
+npm run tauri dev
+npm run tauri build -- --no-bundle
+```
+
+The desktop crate is separate from the core workspace to avoid GTK/WebKit dependencies on CLI/headless. The native app uses the OS app-data directory under identifier ru.vernoda.homelibrary, subdirectory library. Do not copy a live SQLite data root. The root lock prevents concurrent CLI/desktop ownership. No arbitrary path passed from JS to Rust; native picker selects TXT. Book text is rendered as escaped text, not HTML. No shell/fs plugin permission or exposed local HTTP port. CSP restricts web content. Core errors surfaced; startup error currently stderr. Local checkpoint is page-start position, not reading coverage/time. Page size 2400 Unicode code points; exact stored UTF-8 boundary preserved (including EOF), font/layout improvements later. Catalog filtering is over loaded pages only. Generic media, signed history, device enrollment/sync UI, settings, EPUB/FB2/PDF readers and audio player remain upcoming. G4 not closed. Initial CI resolves separate npm/Rust lockfiles; review and commit them before accepting reproducible desktop build. No package installer yet.

@@ -1,0 +1,93 @@
+#![forbid(unsafe_code)]
+use homelibrary_core::{Runtime,RuntimeConfig,RuntimeHandle};
+use serde::{Deserialize,Serialize};
+use std::sync::Mutex;
+use tauri::{AppHandle,Manager};
+use tauri_plugin_dialog::DialogExt;
+
+struct Desktop {
+    owner: Mutex<Option<Runtime>>,
+    handle: RuntimeHandle,
+}
+#[derive(Serialize)]
+struct BookDto { edition_id:String,title:String,hash:String,bytes:i64 }
+impl From<homelibrary_core::Book> for BookDto {
+    fn from(b:homelibrary_core::Book)->Self{Self{edition_id:b.edition_id,title:b.title,hash:b.hash,bytes:b.bytes}}
+}
+#[derive(Serialize,Deserialize)]
+struct Cursor {title:String,edition_id:String}
+#[derive(Serialize)]
+struct Page {books:Vec<BookDto>,next_after:Option<Cursor>}
+#[derive(Serialize)]
+struct Position {byte_offset:i64,revision:i64}
+impl From<homelibrary_core::Checkpoint> for Position{
+    fn from(p:homelibrary_core::Checkpoint)->Self{Self{byte_offset:p.byte_offset,revision:p.revision}}
+}
+#[derive(Serialize)]
+struct OpenBook {text:String,position:Position}
+type CommandResult<T>=Result<T,String>;
+fn handle(app:&AppHandle)->RuntimeHandle{app.state::<Desktop>().handle.clone()}
+async fn blocking<T:Send+'static>(f:impl FnOnce()->CommandResult<T>+Send+'static)->CommandResult<T>{
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e|e.to_string())?
+}
+fn err(e:impl std::fmt::Display)->String{e.to_string()}
+
+#[tauri::command]
+async fn catalog_page(app:AppHandle,after:Option<Cursor>)->CommandResult<Page>{
+    let h=handle(&app);
+    blocking(move||{
+        let after=after.map(|c|homelibrary_core::BookCursor{title:c.title,edition_id:c.edition_id});
+        let p=h.list_page(after,64).map_err(err)?.wait().map_err(err)?;
+        Ok(Page{books:p.books.into_iter().map(Into::into).collect(),next_after:p.next_after.map(|c|Cursor{title:c.title,edition_id:c.edition_id})})
+    }).await
+}
+
+// No arbitrary source-path IPC. Only the native local file picker selects input.
+#[tauri::command]
+async fn import_txt(app:AppHandle)->CommandResult<Option<BookDto>>{
+    let h=handle(&app);
+    blocking(move||{
+        let chosen=app.dialog().file().add_filter("TXT",&["txt"]).blocking_pick_file();
+        let Some(chosen)=chosen else{return Ok(None);};
+        let path=chosen.into_path().map_err(err)?;
+        Ok(Some(h.import_txt(path).map_err(err)?.wait().map_err(err)?.into()))
+    }).await
+}
+#[tauri::command]
+async fn open_txt(app:AppHandle,edition_id:String)->CommandResult<OpenBook>{
+    let h=handle(&app);
+    blocking(move||{
+        let text=h.read_text(edition_id.clone()).map_err(err)?.wait().map_err(err)?;
+        let position=h.resume(edition_id).map_err(err)?.wait().map_err(err)?.into();
+        Ok(OpenBook{text,position})
+    }).await
+}
+#[tauri::command]
+async fn save_position(app:AppHandle,edition_id:String,byte_offset:i64,expected_revision:i64)->CommandResult<Position>{
+    let h=handle(&app);
+    blocking(move||{
+        Ok(h.save_checkpoint(edition_id,byte_offset,expected_revision).map_err(err)?.wait().map_err(err)?.into())
+    }).await
+}
+fn main(){
+    let app=tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app|{
+            let root=app.path().app_data_dir()?.join("library");
+            let owner=Runtime::start(root,RuntimeConfig::default())?;
+            let handle=owner.handle();
+            app.manage(Desktop{owner:Mutex::new(Some(owner)),handle});
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![catalog_page,import_txt,open_txt,save_position])
+        .build(tauri::generate_context!()).expect("HomeLibrary startup failed");
+    app.run(|app,event|{
+        if let tauri::RunEvent::Exit=event{
+            let state=app.state::<Desktop>();
+            let owner=state.owner.lock().unwrap_or_else(|e|e.into_inner()).take();
+            if let Some(owner)=owner{
+                if let Err(e)=owner.shutdown(){eprintln!("HomeLibrary shutdown: {e}");}
+            }
+        }
+    });
+}
