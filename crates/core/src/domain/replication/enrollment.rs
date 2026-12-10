@@ -32,6 +32,9 @@ pub struct EnrollmentAnchor {
 }
 
 impl EnrollmentAnchor {
+    pub fn scope(&self) -> Scope { self.scope }
+    pub fn authority(&self) -> AuthorityId { self.authority }
+
     pub(super) fn pin_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(80);
         bytes.extend_from_slice(self.scope.library.as_bytes());
