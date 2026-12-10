@@ -165,6 +165,41 @@ impl EnrollmentLedger {
         Ok(EnrollmentReceipt::Committed)
     }
 
+    /// Reconstruct and verify retained committed evidence for the device
+    /// inventory. No remote session or current-epoch authorization implied.
+    pub fn members(&self) -> Result<Vec<EnrollmentEvidence>, EnrollmentLedgerError> {
+        let mut stmt = self.conn.prepare("SELECT challenge,context,device,origin,device_key,device_sig,authority_sig
+            FROM enrollment_confirmation WHERE state=1 ORDER BY device LIMIT ?1")?;
+        let mut rows = stmt.query([MAX_EPOCH_MEMBERS as i64 + 1])?;
+        let mut result = Vec::new();
+        while let Some(row) = rows.next()? {
+            if result.len() >= MAX_EPOCH_MEMBERS {
+                return Err(EnrollmentLedgerError::Capacity);
+            }
+            let challenge = fixed::<32>(row.get(0)?)?;
+            let message: Vec<u8> = row.get(1)?;
+            let device = uuid::Uuid::from_bytes(fixed::<16>(row.get(2)?)?);
+            let origin = uuid::Uuid::from_bytes(fixed::<16>(row.get(3)?)?);
+            let device_key = fixed::<32>(row.get(4)?)?;
+            let transcript_hash = message.get(message.len().saturating_sub(32)..)
+                .and_then(|bytes| bytes.try_into().ok()).ok_or(EnrollmentLedgerError::Context)?;
+            let context = EnrollmentContext {
+                scope: self.anchor.scope(), authority: self.anchor.authority(),
+                device: super::DeviceId(device), origin, device_key, challenge, transcript_hash,
+            };
+            let evidence = EnrollmentEvidence {
+                context, device_signature: fixed::<64>(row.get(5)?)?,
+                authority_signature: fixed::<64>(row.get(6)?)?,
+            };
+            if enrollment_signing_message(&self.anchor, &context, EnrollmentSigner::Device)? != message {
+                return Err(EnrollmentLedgerError::Context);
+            }
+            check_enrollment(&self.anchor, &context, &evidence)?;
+            result.push(evidence);
+        }
+        Ok(result)
+    }
+
     /// Local cancellation, never remote authorization; retained tombstone.
     pub fn cancel(&mut self, challenge: [u8;32], now: i64) -> Result<(), EnrollmentLedgerError> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -184,4 +219,8 @@ fn advance_clock(tx: &Transaction<'_>, now: i64) -> Result<(), EnrollmentLedgerE
     if now <= 0 || now < floor { return Err(EnrollmentLedgerError::Time); }
     tx.execute("UPDATE enrollment_meta SET clock_floor=?1 WHERE singleton=1", [now])?;
     Ok(())
+}
+
+fn fixed<const N: usize>(bytes: Vec<u8>) -> Result<[u8; N], EnrollmentLedgerError> {
+    bytes.try_into().map_err(|_| EnrollmentLedgerError::Context)
 }
