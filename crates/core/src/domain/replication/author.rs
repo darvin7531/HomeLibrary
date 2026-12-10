@@ -36,7 +36,7 @@ pub struct AuthorKeysetDraft{
     roster:EpochRosterDraft,
     keys:BTreeMap<DeviceId,VerifyingKey>,
 }
-fn checked_key(bytes:&[u8;32])->Result<VerifyingKey,AuthorProofError>{
+pub(super) fn checked_key(bytes:&[u8;32])->Result<VerifyingKey,AuthorProofError>{
     let key=VerifyingKey::from_bytes(bytes).map_err(|_|AuthorProofError::Key)?;
     let point:EdwardsPoint=key.to_edwards();
     if key.is_weak()||!point.is_torsion_free()||point.compress().as_bytes()!=bytes{
