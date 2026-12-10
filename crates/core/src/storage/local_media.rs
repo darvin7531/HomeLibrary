@@ -1,5 +1,5 @@
 //! Local media index is deliberately distinct from signed shared manifests.
-use crate::{Error,Result,local_media::{LocalMedia,LocalMediaPage,EbookCheckpoint,check_ebook,PdfCheckpoint,check_pdf,validate_item},media::MediaFormat};
+use crate::{Error,Result,local_media::{LocalMedia,LocalMediaPage,EbookCheckpoint,check_ebook,PdfCheckpoint,check_pdf,MediaMetadata,validate_item},media::MediaFormat};
 use rusqlite::{Connection,OptionalExtension,params};
 use std::path::Path;
 use uuid::Uuid;
@@ -27,7 +27,7 @@ impl LocalIndex{
       position_ms INTEGER NOT NULL DEFAULT 0 CHECK(position_ms>=0),revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
       UNIQUE(hash,format)) STRICT, WITHOUT ROWID;
       PRAGMA user_version=1; COMMIT;")?,
-   1|2|3=>{},_=>return Err(Error::Schema("local media index version".into()))
+   1|2|3|4=>{},_=>return Err(Error::Schema("local media index version".into()))
   }
   if version<2{
    c.execute_batch("BEGIN IMMEDIATE;
@@ -42,6 +42,13 @@ impl LocalIndex{
       page INTEGER NOT NULL CHECK(page>0 AND page<=pages),revision INTEGER NOT NULL CHECK(revision>0)) STRICT, WITHOUT ROWID;
       PRAGMA user_version=3; COMMIT;")?;
   }
+  if version<4{
+   c.execute_batch("BEGIN IMMEDIATE;
+      CREATE TABLE media_metadata(id BLOB PRIMARY KEY REFERENCES local_media(id),author TEXT NOT NULL,description TEXT NOT NULL,
+      revision INTEGER NOT NULL CHECK(revision>0)) STRICT, WITHOUT ROWID;
+      PRAGMA user_version=4; COMMIT;")?;
+  }
+  c.pragma_update(None,"foreign_keys","ON")?;
   crate::storage::sync_dir(root)?;Ok(Self(c))
  }
  pub(crate) fn get(&self,id:Uuid)->Result<LocalMedia>{
@@ -61,6 +68,26 @@ impl LocalIndex{
   let mut items=stmt.query_map(params![after.as_bytes().as_slice(),(limit+1) as i64],row)?.collect::<rusqlite::Result<Vec<_>>>()?;
   let more=items.len()>limit;if more{items.pop();}
   let next=if more{items.last().map(|m|m.id)}else{None};Ok(LocalMediaPage{items,next})
+ }
+ pub(crate) fn metadata(&self,id:Uuid)->Result<MediaMetadata>{
+  let m=self.get(id)?;
+  let old=self.0.query_row("SELECT author,description,revision FROM media_metadata WHERE id=?1",[id.as_bytes().as_slice()],|r|
+   Ok(MediaMetadata{title:m.title.clone(),author:r.get(0)?,description:r.get(1)?,revision:r.get(2)?})).optional()?;
+  if let Some(value)=old{let checked=value.clone().checked()?;if checked!=value{return Err(Error::Integrity("stored metadata is not canonical".into()));}Ok(value)}
+  else{Ok(MediaMetadata{title:m.title,author:String::new(),description:String::new(),revision:0})}
+ }
+ pub(crate) fn save_metadata(&mut self,id:Uuid,desired:MediaMetadata)->Result<MediaMetadata>{
+  let desired=desired.checked()?;let old=self.metadata(id)?;
+  if old.revision!=desired.revision{return Err(Error::Conflict{expected:desired.revision as i64,actual:old.revision as i64});}
+  if old==desired{return Ok(old);}
+  let tx=self.0.transaction()?;
+  let n=tx.execute("INSERT INTO media_metadata(id,author,description,revision) VALUES(?1,?2,?3,1)
+   ON CONFLICT(id) DO UPDATE SET author=excluded.author,description=excluded.description,revision=media_metadata.revision+1
+   WHERE media_metadata.revision=?4",params![id.as_bytes().as_slice(),desired.author,desired.description,desired.revision])?;
+  if n!=1{return Err(Error::Integrity("media metadata changed".into()));}
+  let n=tx.execute("UPDATE local_media SET title=?1 WHERE id=?2",params![desired.title,id.as_bytes().as_slice()])?;
+  if n!=1{return Err(Error::Integrity("media identity changed".into()));}tx.commit()?;
+  self.metadata(id)
  }
  pub(crate) fn pdf_checkpoint(&self,id:Uuid,pages:u32)->Result<PdfCheckpoint>{
   if self.get(id)?.format!=MediaFormat::Pdf{return Err(Error::Invalid("not PDF".into()));}
