@@ -8,6 +8,7 @@ mod checkpoint;
 pub(crate) mod ports;
 mod jobs;
 mod history;
+mod enrollment;
 pub(crate) mod catalog_reading;
 pub(crate) mod reading;
 
@@ -41,7 +42,9 @@ impl Library {
         if !db_path.try_exists()? {
             let mut retained_data = initialized
                 || root.join("library.db-wal").try_exists()?
-                || root.join("library.db-shm").try_exists()?;
+                || root.join("library.db-shm").try_exists()?
+                || root.join("enrollment.db").try_exists()?
+                || root.join(".enrollment-initialized").try_exists()?;
             for directory in ["objects", "staging"] {
                 let path = root.join(directory);
                 if path.try_exists()? && std::fs::read_dir(path)?.next().is_some() {
