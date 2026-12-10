@@ -42,3 +42,8 @@ pub struct AssetProgress{pub received:u64,pub total:u64,pub complete:bool}
 pub(crate) fn range(offset:u64,len:usize,total:u64)->Result<()>{
  if len==0||len>MEDIA_CHUNK||total>MAX_MEDIA_BYTES||offset.checked_add(len as u64).is_none_or(|end|end>total){return Err(bad());}Ok(())
 }
+
+/// Bounded advertised manifest inventory. Availability is a hint, not proof.
+pub const ASSET_PAGE_LIMIT:usize=32;
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct AssetPage {pub manifests:Vec<AssetManifest>}
