@@ -27,3 +27,6 @@ pub use domain::replication;
 
 /// Explicitly provisioned direct LAN replication transport.
 pub mod lan;
+
+/// Bounded shared file transfer contracts.
+pub mod transfer;
