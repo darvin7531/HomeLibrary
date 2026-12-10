@@ -211,6 +211,36 @@ impl EnrollmentLedger {
         Ok(result)
     }
 
+    /// Import an explicitly approved membership snapshot into an empty
+    /// ledger. Certificate signatures do not establish roster freshness;
+    /// the authenticated pairing coordinator must approve this exact set.
+    pub fn bootstrap_members(&mut self, plan: &super::SharedLibraryJoin) -> Result<(), EnrollmentLedgerError> {
+        plan.validate(&self.anchor)?;
+        let existing = self.members()?;
+        if !existing.is_empty() {
+            if existing.len() == plan.members.len() && existing.iter().all(|a| plan.members.iter().any(|b|
+                a.context == b.context && a.device_signature == b.device_signature &&
+                a.authority_signature == b.authority_signature)) {
+                return Ok(());
+            }
+            return Err(EnrollmentLedgerError::State);
+        }
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let count: i64 = tx.query_row("SELECT count(*) FROM enrollment_confirmation", [], |r| r.get(0))?;
+        if count != 0 { return Err(EnrollmentLedgerError::State); }
+        for evidence in &plan.members {
+            let c = evidence.context;
+            let message = enrollment_signing_message(&self.anchor, &c, EnrollmentSigner::Device)?;
+            tx.execute("INSERT INTO enrollment_confirmation
+                (challenge,context,device,origin,device_key,expires,state,device_sig,authority_sig)
+                VALUES(?1,?2,?3,?4,?5,1,1,?6,?7)",
+                params![&c.challenge[..],message,&c.device.0.as_bytes()[..],&c.origin.as_bytes()[..],
+                    &c.device_key[..],&evidence.device_signature[..],&evidence.authority_signature[..]])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Local cancellation, never remote authorization; retained tombstone.
     pub fn cancel(&mut self, challenge: [u8;32], now: i64) -> Result<(), EnrollmentLedgerError> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
