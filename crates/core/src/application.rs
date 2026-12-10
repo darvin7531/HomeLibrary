@@ -10,6 +10,7 @@ mod jobs;
 mod history;
 mod enrollment;
 mod replication;
+mod shared_library;
 pub(crate) mod catalog_reading;
 pub(crate) mod reading;
 
