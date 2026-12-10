@@ -27,6 +27,7 @@ fn tls_error(error: impl std::fmt::Display) -> Error { Error::Invalid(format!("L
 
 /// No public web roots, custom verification, plaintext fallback or TLS 1.2.
 /// The local pairing coordinator must independently provision the CA.
+#[derive(Clone)]
 pub struct LanClientTls(Arc<ClientConfig>);
 impl LanClientTls {
     pub fn new(ca: CertificateDer<'static>) -> Result<Self> {
@@ -45,6 +46,7 @@ impl LanClientTls {
 
 /// The certificate authenticates the TLS endpoint. An additional enrolled
 /// device proof is always required before any application request is handled.
+#[derive(Clone)]
 pub struct LanServerTls(Arc<ServerConfig>);
 impl LanServerTls {
     pub fn new(chain: Vec<CertificateDer<'static>>, key: PrivateKeyDer<'static>) -> Result<Self> {
@@ -231,6 +233,11 @@ impl LanPeer {
     /// verified storage receipts; not accepted-state or completeness proof.
     pub fn sync_from(&self,tls:&LanClientTls,endpoint:&LanEndpoint)
         -> Result<LanSyncReport> {
+        self.sync_from_until(tls,endpoint,&|| false)
+    }
+
+    fn sync_from_until(&self,tls:&LanClientTls,endpoint:&LanEndpoint,stop:&impl Fn()->bool)
+        -> Result<LanSyncReport> {
         let (local,members)=self.members()?;
         let mut report=LanSyncReport::default();
         for member in members {
@@ -238,6 +245,7 @@ impl LanPeer {
             if origin==local { continue; }
             let mut cursor=0;
             loop {
+                if stop() { return Err(invalid("LAN synchronization cancelled")); }
                 let page=self.pull_page(tls,endpoint,origin,cursor,MAX_JOURNAL_BATCH)?;
                 if page.is_empty() { break; }
                 if report.inserted+report.duplicates+page.len()>MAX_JOURNAL_RECORDS {
@@ -253,6 +261,58 @@ impl LanPeer {
         }
         Ok(report)
     }
+
+    /// Push all materialized signed pages except the target's own origin.
+    /// Rescan on each pass so late gaps and lost receipts do not skip facts.
+    pub fn sync_to(&self,tls:&LanClientTls,endpoint:&LanEndpoint)->Result<LanSyncReport> {
+        self.sync_to_until(tls,endpoint,&|| false)
+    }
+
+    fn sync_to_until(&self,tls:&LanClientTls,endpoint:&LanEndpoint,stop:&impl Fn()->bool)->Result<LanSyncReport> {
+        let (_,members)=self.members()?;
+        if endpoint.device==self.device { return Err(invalid("cannot synchronize with self")); }
+        let remote_origin=members.iter().find(|e|e.context.device==endpoint.device)
+            .ok_or_else(||invalid("unknown LAN device"))?.context.origin;
+        let mut report=LanSyncReport::default();
+        for member in members {
+            let origin=member.context.origin;
+            if origin==remote_origin { continue; }
+            let mut cursor=0;
+            loop {
+                if stop() { return Err(invalid("LAN synchronization cancelled")); }
+                let page=self.runtime.signed_operation_page(self.anchor.clone(),origin,cursor,MAX_JOURNAL_BATCH)?.wait()?;
+                if page.is_empty() { break; }
+                if report.inserted+report.duplicates+page.len()>MAX_JOURNAL_RECORDS {
+                    return Err(invalid("LAN sync capacity exceeded"));
+                }
+                let mut last=cursor;
+                for op in &page {
+                    let id=decode_mixed(self.anchor.scope(),&op.record).map_err(tls_error)?.id();
+                    if id.origin!=origin || id.seq<=last {return Err(invalid("invalid local LAN page"));}
+                    last=id.seq;
+                }
+                let receipt=self.push_batch(tls,endpoint,&page)?;
+                cursor=last;
+                report.pages+=1;
+                report.inserted+=receipt.inserted;
+                report.duplicates+=receipt.duplicates;
+            }
+        }
+        Ok(report)
+    }
+
+    /// One explicit bidirectional pass; reports storage counts, not a proof
+    /// that all devices are caught up. A failed second half can be retried.
+    pub fn sync_both(&self,tls:&LanClientTls,endpoint:&LanEndpoint)->Result<LanExchangeReport> {
+        self.sync_both_until(tls,endpoint,&||false)
+    }
+
+    fn sync_both_until(&self,tls:&LanClientTls,endpoint:&LanEndpoint,stop:&impl Fn()->bool)->Result<LanExchangeReport> {
+        let received=self.sync_from_until(tls,endpoint,stop)?;
+        let sent=self.sync_to_until(tls,endpoint,stop)?;
+        Ok(LanExchangeReport{received,sent})
+    }
+
 }
 
 fn configure_socket(socket:&TcpStream)->Result<()> {
@@ -308,3 +368,6 @@ fn decode_batch(mut input:&[u8],kind:u8,allow_empty:bool)->Result<Vec<SignedOper
     if !input.is_empty() { return Err(invalid("trailing LAN message bytes")); }
     Ok(result)
 }
+
+mod service;
+pub use service::{LanExchangeReport,LanListener,LanListenerStatus,LanSyncTask,LanSyncStatus};

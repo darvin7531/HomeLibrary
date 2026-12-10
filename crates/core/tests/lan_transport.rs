@@ -92,3 +92,65 @@ fn two_joined_roots_exchange_signed_records_over_tls_tcp() {
     drop(client_peer);
     host.shutdown().unwrap();guest.shutdown().unwrap();
 }
+
+#[test]
+fn managed_listener_and_periodic_sync_exchange_both_directions() {
+    let a=tempfile::tempdir().unwrap();let b=tempfile::tempdir().unwrap();let certs=tempfile::tempdir().unwrap();
+    let mut host=Library::open(a.path()).unwrap();let mut guest=Library::open(b.path()).unwrap();
+    let scope=host.init_history().unwrap();
+    let profile=Uuid::parse_str(&host.identity().unwrap().profile_id).unwrap();
+    let oa=Uuid::parse_str(&host.identity().unwrap().origin_id).unwrap();
+    let ob=Uuid::parse_str(&guest.identity().unwrap().origin_id).unwrap();
+    let owner=SigningKey::from_bytes(&[6;32]);let ka=SigningKey::from_bytes(&[7;32]);let kb=SigningKey::from_bytes(&[8;32]);
+    let anchor=EnrollmentAnchor::new(scope,AuthorityId(u(10)),owner.verifying_key().to_bytes()).unwrap();
+    let ea=approve(&anchor,&owner,&ka,oa,11);let eb=approve(&anchor,&owner,&kb,ob,13);
+    host.initialize_enrollment(anchor.clone()).unwrap();
+    for e in [ea,eb] {
+        host.begin_enrollment(anchor.clone(),e.context,300).unwrap();
+        host.commit_enrollment(anchor.clone(),e.context,e).unwrap();
+    }
+    let plan=SharedLibraryJoin{profile,local:eb.context,members:host.enrollment_members(anchor.clone()).unwrap()};
+    guest.join_shared_library(anchor.clone(),&plan).unwrap();
+    let create=LocalCatalogCommand::Create{entity:EntityId{kind:EntityKind::Work,id:u(20)},parent:None,
+        fields:BTreeMap::from([(Field::Title,Value::Text("LAN book".into()))])};
+    host.append_signed_catalog(anchor.clone(),ea.context.device,&ka,u(21),&create).unwrap();
+    let reading=LocalHistoryCommand::Record(Event::RunStarted{profile,run:u(23),kind:RunKind::Initial,
+        space:TextSpace{edition:u(24),resource_hash:[9;32],byte_len:100}});
+    let _history=guest.append_signed_history(anchor.clone(),eb.context.device,&kb,u(25),&reading).unwrap();
+    drop(host);drop(guest);
+
+    let host=Runtime::start(a.path(),RuntimeConfig::default()).unwrap();
+    let guest=Runtime::start(b.path(),RuntimeConfig::default()).unwrap();
+    let server_peer=LanPeer::new(host.handle(),anchor.clone(),ea.context.device,ka).unwrap();
+    let client_peer=LanPeer::new(guest.handle(),anchor.clone(),eb.context.device,kb).unwrap();
+    let (client_tls,server_tls)=tls(certs.path());
+    let listener=LanListener::start(std::sync::Arc::new(server_peer),server_tls,"127.0.0.1:0".parse().unwrap()).unwrap();
+    let endpoint=LanEndpoint{address:listener.local_addr(),name:ServerName::try_from("localhost").unwrap(),
+        device:ea.context.device};
+    let client_peer=std::sync::Arc::new(client_peer);
+    let task=LanSyncTask::start(client_peer.clone(),client_tls.clone(),endpoint.clone(),std::time::Duration::from_secs(60)).unwrap();
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(20);
+    let report=loop {
+        let status=task.status();
+        if let Some(report)=status.last_report {break report;}
+        assert_eq!(status.failed_passes,0,"{:?}",status.last_error);
+        assert!(std::time::Instant::now()<deadline,"periodic synchronization timed out");
+        thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(report.received.inserted,1);
+    assert_eq!(report.sent.inserted,1);
+    task.shutdown().unwrap();
+    let again=client_peer.sync_both(&client_tls,&endpoint).unwrap();
+    assert_eq!(again.received.inserted,0);
+    assert_eq!(again.sent.inserted,0);
+    assert_eq!(again.received.duplicates,1);
+    assert_eq!(again.sent.duplicates,1);
+    assert!(listener.status().running);
+    listener.shutdown().unwrap();
+    let left=host.handle().mixed_records(scope).unwrap().wait().unwrap();
+    let right=guest.handle().mixed_records(scope).unwrap().wait().unwrap();
+    assert_eq!(left,right);
+    assert_eq!(left.len(),2);
+    drop(client_peer);
+    host.shutdown().unwrap();guest.shutdown().unwrap();
+}
