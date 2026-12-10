@@ -7,6 +7,7 @@ mod enrollment;
 mod shared_library;
 mod transfer;
 mod media;
+mod local_media;
 mod io;
 #[cfg(test)]
 mod tests;
