@@ -32,6 +32,15 @@ struct Failure{edition:String,error:String}
 #[derive(Serialize)]
 struct Asset{edition:String,received:u64,total:u64}
 impl Network{
+ pub(super) fn configured(&self)->bool{self.peer.is_some()}
+ pub(super) fn configure(&mut self,h:homelibrary_core::RuntimeHandle,anchor:EnrollmentAnchor,device:DeviceId,seed:&[u8;32])->CommandResult<()>{
+  if self.configured(){return Err("Disconnect current device credentials first".into());}
+  let members=h.enrollment_members(anchor.clone()).map_err(err)?.wait().map_err(err)?;
+  let peer=Arc::new(LanPeer::from_seed(h,anchor,device,seed).map_err(err)?);
+  self.members=members.iter().map(|e|e.context.device.0.to_string()).collect();
+  self.device=Some(device.0.to_string());self.peer=Some(peer);Ok(())
+ }
+
  fn status(&self)->NetworkStatus{
   let l=self.listener.as_ref().map(LanListener::status).unwrap_or_default();
   let s=self.task.as_ref().map(LanSyncTask::status).unwrap_or_default();
