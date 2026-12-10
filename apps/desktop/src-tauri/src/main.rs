@@ -5,9 +5,12 @@ use std::sync::Mutex;
 use tauri::{AppHandle,Manager};
 use tauri_plugin_dialog::DialogExt;
 
+mod audio;
+
 struct Desktop {
     owner: Mutex<Option<Runtime>>,
     handle: RuntimeHandle,
+    player:Mutex<Option<audio::Player>>,
 }
 #[derive(Serialize)]
 struct BookDto { edition_id:String,title:String,hash:String,bytes:i64 }
@@ -69,6 +72,30 @@ async fn save_position(app:AppHandle,edition_id:String,byte_offset:i64,expected_
         Ok(h.save_checkpoint(edition_id,byte_offset,expected_revision).map_err(err)?.wait().map_err(err)?.into())
     }).await
 }
+#[derive(Serialize)]
+struct MediaDto{id:String,title:String,format:String,bytes:u64,position_ms:u64,audio:bool}
+impl From<homelibrary_core::local_media::LocalMedia> for MediaDto{
+ fn from(m:homelibrary_core::local_media::LocalMedia)->Self{Self{id:m.id.to_string(),title:m.title,format:m.format.extension().into(),bytes:m.bytes,position_ms:m.position_ms,audio:m.format.is_audio()}}
+}
+#[derive(Serialize)]
+struct MediaPage{items:Vec<MediaDto>,next:Option<String>}
+#[tauri::command]
+async fn media_page(app:AppHandle,after:Option<String>)->CommandResult<MediaPage>{
+ let h=handle(&app);blocking(move||{
+  let cursor=after.map(|s|uuid::Uuid::parse_str(&s).map_err(err)).transpose()?.unwrap_or(uuid::Uuid::nil());
+  let p=h.local_media_page(cursor,64).map_err(err)?.wait().map_err(err)?;
+  Ok(MediaPage{items:p.items.into_iter().map(Into::into).collect(),next:p.next.map(|id|id.to_string())})
+ }).await
+}
+#[tauri::command]
+async fn import_media(app:AppHandle)->CommandResult<Option<MediaDto>>{
+ let h=handle(&app);blocking(move||{
+  let picked=app.dialog().file().add_filter("Книги и аудио",&["epub","fb2","pdf","mp3","m4b","ogg","flac","wav","m4a"]).blocking_pick_file();
+  let Some(picked)=picked else{return Ok(None);};
+  let path=picked.into_path().map_err(err)?;
+  Ok(Some(h.import_local_media(path).map_err(err)?.wait().map_err(err)?.into()))
+ }).await
+}
 fn main(){
     let app=tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -76,14 +103,17 @@ fn main(){
             let root=app.path().app_data_dir()?.join("library");
             let owner=Runtime::start(root,RuntimeConfig::default())?;
             let handle=owner.handle();
-            app.manage(Desktop{owner:Mutex::new(Some(owner)),handle});
+            app.manage(Desktop{owner:Mutex::new(Some(owner)),handle,player:Mutex::new(None)});
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![catalog_page,import_txt,open_txt,save_position])
+        .invoke_handler(tauri::generate_handler![catalog_page,import_txt,open_txt,save_position,media_page,import_media,audio::audio_open,audio::audio_control])
         .build(tauri::generate_context!()).expect("HomeLibrary startup failed");
     app.run(|app,event|{
         if let tauri::RunEvent::Exit=event{
             let state=app.state::<Desktop>();
+            if let Some(mut player)=state.player.lock().unwrap_or_else(|e|e.into_inner()).take(){
+                if let Err(e)=player.save(&state.handle){eprintln!("Audio checkpoint: {e}");}
+            }
             let owner=state.owner.lock().unwrap_or_else(|e|e.into_inner()).take();
             if let Some(owner)=owner{
                 if let Err(e)=owner.shutdown(){eprintln!("HomeLibrary shutdown: {e}");}

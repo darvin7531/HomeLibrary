@@ -65,3 +65,5 @@ mod lock_tests {
 }
 
 pub(crate) mod media;
+
+pub(crate) mod local_media;

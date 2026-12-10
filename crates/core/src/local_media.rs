@@ -1,0 +1,16 @@
+//! Local-only generic media records. Enrollment is not a prerequisite.
+use crate::{Error,Result,media::{MediaFormat,MAX_MEDIA_BYTES}};
+use uuid::Uuid;
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct LocalMedia {pub id:Uuid,pub title:String,pub format:MediaFormat,pub hash:[u8;32],pub bytes:u64,pub position_ms:u64,pub revision:u64}
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct LocalMediaPage {pub items:Vec<LocalMedia>,pub next:Option<Uuid>}
+impl MediaFormat{
+ pub fn from_extension(ext:&str)->Result<Self>{match ext.to_ascii_lowercase().as_str(){
+ "txt"=>Ok(Self::Txt),"epub"=>Ok(Self::Epub),"fb2"=>Ok(Self::Fb2),"pdf"=>Ok(Self::Pdf),"mp3"=>Ok(Self::Mp3),"m4b"=>Ok(Self::M4b),"ogg"=>Ok(Self::Ogg),"flac"=>Ok(Self::Flac),"wav"=>Ok(Self::Wav),"m4a"=>Ok(Self::M4a),_=>Err(Error::Invalid("unsupported format".into()))}}
+ pub fn extension(self)->&'static str{match self{Self::Txt=>"txt",Self::Epub=>"epub",Self::Fb2=>"fb2",Self::Pdf=>"pdf",Self::Mp3=>"mp3",Self::M4b=>"m4b",Self::Ogg=>"ogg",Self::Flac=>"flac",Self::Wav=>"wav",Self::M4a=>"m4a"}}
+ pub fn is_audio(self)->bool{matches!(self,Self::Mp3|Self::M4b|Self::Ogg|Self::Flac|Self::Wav|Self::M4a)}
+}
+pub(crate) fn validate_item(m:&LocalMedia)->Result<()>{
+ if m.id.is_nil()||m.title.trim().is_empty()||m.title.len()>1024||!(1..=MAX_MEDIA_BYTES).contains(&m.bytes)||m.position_ms>i64::MAX as u64||m.revision>i64::MAX as u64{return Err(Error::Integrity("invalid local media record".into()));}Ok(())
+}
