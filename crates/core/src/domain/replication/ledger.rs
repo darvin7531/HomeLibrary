@@ -22,6 +22,10 @@ pub enum EnrollmentLedgerError {
     Collision,
     #[error("enrollment ledger capacity exhausted")]
     Capacity,
+    #[error("conflicting signed operation evidence")]
+    OperationConflict,
+    #[error(transparent)]
+    Author(#[from] super::AuthorProofError),
     #[error(transparent)]
     Proof(#[from] EnrollmentError),
     #[error(transparent)]
@@ -38,8 +42,8 @@ pub enum EnrollmentReceipt {
 /// local path and independently verified anchor. The main library schema is
 /// never used. Receipts are not credentials or current membership proof.
 pub struct EnrollmentLedger {
-    conn: Connection,
-    anchor: EnrollmentAnchor,
+    pub(super) conn: Connection,
+    pub(super) anchor: EnrollmentAnchor,
 }
 
 impl EnrollmentLedger {
@@ -75,7 +79,8 @@ impl EnrollmentLedger {
         CREATE UNIQUE INDEX enrolled_origin ON enrollment_confirmation(origin) WHERE state=1;
         CREATE UNIQUE INDEX enrolled_key ON enrollment_confirmation(device_key) WHERE state=1;")?;
         tx.execute("INSERT INTO enrollment_meta VALUES(1,?1,0)", [anchor.pin_bytes()])?;
-        tx.pragma_update(None, "user_version", 1)?;
+        tx.execute_batch(super::signed::SCHEMA)?;
+        tx.pragma_update(None, "user_version", 2)?;
         tx.pragma_update(None, "application_id", 0x484c454eu32)?;
         tx.commit()?;
         Ok(Self { conn, anchor })
@@ -83,15 +88,21 @@ impl EnrollmentLedger {
 
     /// Reopen is never initialization. Reject foreign/missing anchor or
     /// unknown schema. No downgrade or automatic trust recovery.
-    pub fn reopen(conn: Connection, anchor: EnrollmentAnchor) -> Result<Self, EnrollmentLedgerError> {
+    pub fn reopen(mut conn: Connection, anchor: EnrollmentAnchor) -> Result<Self, EnrollmentLedgerError> {
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        if version != 1 || app_id != 0x484c454e {
+        if !matches!(version, 1 | 2) || app_id != 0x484c454e {
             return Err(EnrollmentLedgerError::Ledger);
         }
         let stored: Vec<u8> = conn.query_row("SELECT anchor FROM enrollment_meta WHERE singleton=1", [], |r| r.get(0))?;
         if stored != anchor.pin_bytes() {
             return Err(EnrollmentLedgerError::Ledger);
+        }
+        if version == 1 {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(super::signed::SCHEMA)?;
+            tx.pragma_update(None, "user_version", 2)?;
+            tx.commit()?;
         }
         Ok(Self { conn, anchor })
     }

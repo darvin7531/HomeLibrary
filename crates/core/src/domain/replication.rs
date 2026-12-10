@@ -166,3 +166,6 @@ pub use enrollment::{EnrollmentAnchor, EnrollmentContext, EnrollmentError, Enrol
 
 mod ledger;
 pub use ledger::{EnrollmentLedger, EnrollmentLedgerError, EnrollmentReceipt};
+
+mod signed;
+pub use signed::SignedOperation;

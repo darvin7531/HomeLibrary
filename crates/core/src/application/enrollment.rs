@@ -5,7 +5,7 @@ use crate::{Error, Result, replication::{EnrollmentAnchor, EnrollmentContext,
 use rusqlite::{Connection, OpenFlags};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-fn ledger_error(error: EnrollmentLedgerError) -> Error {
+pub(super) fn ledger_error(error: EnrollmentLedgerError) -> Error {
     match error {
         EnrollmentLedgerError::Sql(e) => Error::Sqlite(e),
         EnrollmentLedgerError::Ledger => Error::Integrity(error.to_string()),
@@ -55,7 +55,7 @@ impl Library {
         Ok(())
     }
 
-    fn enrollment_ledger(&self, anchor: EnrollmentAnchor) -> Result<EnrollmentLedger> {
+    pub(super) fn enrollment_ledger(&self, anchor: EnrollmentAnchor) -> Result<EnrollmentLedger> {
         self.check_enrollment_scope(&anchor)?;
         if !self.root.join(".enrollment-initialized").try_exists()? {
             return Err(Error::Invalid("local enrollment not initialized".into()));
