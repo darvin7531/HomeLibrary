@@ -11,6 +11,7 @@ mod history;
 mod enrollment;
 mod replication;
 mod shared_library;
+mod transfer;
 pub(crate) mod catalog_reading;
 pub(crate) mod reading;
 
