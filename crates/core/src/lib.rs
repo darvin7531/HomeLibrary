@@ -21,3 +21,6 @@ pub use domain::catalog;
 
 /// Experimental common stream replay for catalog and reading history.
 pub use domain::mixed_journal;
+
+/// E2 offline trust-contract spike, never an authenticated membership grant.
+pub use domain::replication;
