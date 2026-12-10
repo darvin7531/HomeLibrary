@@ -62,6 +62,18 @@ impl LocalIndex{
   self.0.execute("INSERT INTO local_media(id,title,format,hash,bytes) VALUES(?1,?2,?3,?4,?5)",
    params![m.id.as_bytes().as_slice(),m.title,m.format.extension(),&m.hash[..],m.bytes as i64])?;Ok(())
  }
+ pub(crate) fn insert_shared(&mut self,m:&LocalMedia,metadata:MediaMetadata)->Result<()>{
+  validate_item(m)?;let metadata=metadata.checked()?;
+  if metadata.title!=m.title||metadata.revision!=0{return Err(Error::Invalid("shared metadata snapshot mismatch".into()));}
+  let tx=self.0.transaction()?;
+  tx.execute("INSERT INTO local_media(id,title,format,hash,bytes) VALUES(?1,?2,?3,?4,?5)",
+   params![m.id.as_bytes().as_slice(),m.title,m.format.extension(),&m.hash[..],m.bytes as i64])?;
+  if !metadata.author.is_empty()||!metadata.description.is_empty(){
+   tx.execute("INSERT INTO media_metadata(id,author,description,revision) VALUES(?1,?2,?3,1)",
+    params![m.id.as_bytes().as_slice(),metadata.author,metadata.description])?;
+  }
+  tx.commit()?;Ok(())
+ }
  pub(crate) fn page(&self,after:Uuid,limit:usize)->Result<LocalMediaPage>{
   if !(1..=128).contains(&limit){return Err(Error::Invalid("local media page limit".into()));}
   let mut stmt=self.0.prepare(&format!("SELECT {COLS} FROM local_media WHERE id>?1 ORDER BY id LIMIT ?2"))?;
