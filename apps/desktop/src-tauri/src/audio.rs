@@ -13,10 +13,13 @@ impl Drop for Player{fn drop(&mut self){let _=self.pipeline.set_state(gst::State
 pub(super) struct AudioStatus{id:String,title:String,position_ms:u64,duration_ms:Option<u64>,playing:bool,ended:bool}
 impl Player{
  fn open(item:LocalMedia,path:&std::path::Path)->CommandResult<Self>{
+  Self::open_pipeline(item,path,"filesrc name=source ! decodebin ! audioconvert ! audioresample ! autoaudiosink")
+ }
+ fn open_pipeline(item:LocalMedia,path:&std::path::Path,description:&str)->CommandResult<Self>{
   gst::init().map_err(err)?;
   // Constant pipeline; source is a verified CAS file set as a property,
   // not interpolated into a launch string or accepted as a network URI.
-  let pipeline=gst::parse::launch("filesrc name=source ! decodebin ! audioconvert ! audioresample ! autoaudiosink")
+  let pipeline=gst::parse::launch(description)
    .map_err(err)?.downcast::<gst::Pipeline>().map_err(|_|"audio pipeline not created".to_string())?;
   let source=pipeline.by_name("source").ok_or("missing audio source")?;
   source.set_property("location",path.to_str().ok_or("non-UTF-8 media path")?);
@@ -90,4 +93,30 @@ pub(super) async fn audio_control(app:AppHandle,action:String,position_ms:Option
   }
   Ok(p.status())
  })).await
+}
+
+// Decode an actual PCM WAV through the same file pipeline, but no CI sound device.
+#[cfg(test)]
+mod tests{
+ use super::*;
+ use homelibrary_core::media::MediaFormat;
+ #[test]
+ fn native_wav_pipeline_prerolls_and_seeks(){
+  let path=std::env::temp_dir().join(format!("homelibrary-{}.wav",Uuid::new_v4()));
+  struct Cleanup(std::path::PathBuf);
+  impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
+  let _cleanup=Cleanup(path.clone());
+  let samples=16000u32;let length=samples*2;let mut wav=Vec::new();
+  wav.extend(b"RIFF");wav.extend((36+length).to_le_bytes());wav.extend(b"WAVEfmt ");
+  wav.extend(16u32.to_le_bytes());wav.extend(1u16.to_le_bytes());wav.extend(1u16.to_le_bytes());
+  wav.extend(8000u32.to_le_bytes());wav.extend(16000u32.to_le_bytes());wav.extend(2u16.to_le_bytes());
+  wav.extend(16u16.to_le_bytes());wav.extend(b"data");wav.extend(length.to_le_bytes());wav.resize(44+length as usize,0);
+  std::fs::write(&path,&wav).unwrap();
+  let item=LocalMedia{id:Uuid::new_v4(),title:"test".into(),format:MediaFormat::Wav,hash:[0;32],bytes:wav.len() as u64,position_ms:500,revision:0};
+  let player=Player::open_pipeline(item,&path,"filesrc name=source ! decodebin ! audioconvert ! audioresample ! fakesink sync=true").unwrap();
+  assert_eq!(player.duration(),Some(2000));
+  player.seek(1000).unwrap();
+  let (result,state,_)=player.pipeline.state(gst::ClockTime::from_seconds(5));result.unwrap();assert_eq!(state,gst::State::Paused);
+  assert!(player.position().is_some_and(|p|(900..=1100).contains(&p)));
+ }
 }
