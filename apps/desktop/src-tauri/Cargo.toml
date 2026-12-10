@@ -20,3 +20,8 @@ serde = { version = "1", features = ["derive"] }
 # Native Linux audio; WebView never receives a filesystem path.
 gstreamer = "=0.25.4"
 uuid = "1"
+
+# Plain-text EPUB/FB2 extraction, no HTML engine or external resource loader.
+roxmltree = "=0.21.1"
+zip = { version = "=8.6.0", default-features = false, features = ["deflate"] }
+sha2 = "0.10"

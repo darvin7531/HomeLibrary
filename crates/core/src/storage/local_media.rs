@@ -1,5 +1,5 @@
 //! Local media index is deliberately distinct from signed shared manifests.
-use crate::{Error,Result,local_media::{LocalMedia,LocalMediaPage,validate_item},media::MediaFormat};
+use crate::{Error,Result,local_media::{LocalMedia,LocalMediaPage,EbookCheckpoint,check_ebook,validate_item},media::MediaFormat};
 use rusqlite::{Connection,OptionalExtension,params};
 use std::path::Path;
 use uuid::Uuid;
@@ -27,7 +27,14 @@ impl LocalIndex{
       position_ms INTEGER NOT NULL DEFAULT 0 CHECK(position_ms>=0),revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
       UNIQUE(hash,format)) STRICT, WITHOUT ROWID;
       PRAGMA user_version=1; COMMIT;")?,
-   1=>{},_=>return Err(Error::Schema("local media index version".into()))
+   1|2=>{},_=>return Err(Error::Schema("local media index version".into()))
+  }
+  if version<2{
+   c.execute_batch("BEGIN IMMEDIATE;
+      CREATE TABLE ebook_checkpoint(id BLOB PRIMARY KEY REFERENCES local_media(id),fingerprint BLOB NOT NULL CHECK(length(fingerprint)=32),
+      text_len INTEGER NOT NULL CHECK(text_len>0),byte_offset INTEGER NOT NULL CHECK(byte_offset>=0 AND byte_offset<=text_len),
+      revision INTEGER NOT NULL CHECK(revision>0)) STRICT, WITHOUT ROWID;
+      PRAGMA user_version=2; COMMIT;")?;
   }
   crate::storage::sync_dir(root)?;Ok(Self(c))
  }
@@ -48,6 +55,32 @@ impl LocalIndex{
   let mut items=stmt.query_map(params![after.as_bytes().as_slice(),(limit+1) as i64],row)?.collect::<rusqlite::Result<Vec<_>>>()?;
   let more=items.len()>limit;if more{items.pop();}
   let next=if more{items.last().map(|m|m.id)}else{None};Ok(LocalMediaPage{items,next})
+ }
+ pub(crate) fn ebook_checkpoint(&self,id:Uuid,fingerprint:[u8;32],text_len:u64)->Result<EbookCheckpoint>{
+  if !self.get(id)?.format.is_ebook(){return Err(Error::Invalid("not an ebook".into()));}
+  let requested=EbookCheckpoint{fingerprint,text_len,byte_offset:0,revision:0};check_ebook(&requested)?;
+  let old=self.0.query_row("SELECT fingerprint,text_len,byte_offset,revision FROM ebook_checkpoint WHERE id=?1",
+    [id.as_bytes().as_slice()],|r|{
+    let hash:Vec<u8>=r.get(0)?;
+    Ok(EbookCheckpoint{fingerprint:hash.try_into().map_err(|_|rusqlite::Error::InvalidQuery)?,
+      text_len:u64::try_from(r.get::<_,i64>(1)?).map_err(|_|rusqlite::Error::InvalidQuery)?,
+      byte_offset:u64::try_from(r.get::<_,i64>(2)?).map_err(|_|rusqlite::Error::InvalidQuery)?,
+      revision:u64::try_from(r.get::<_,i64>(3)?).map_err(|_|rusqlite::Error::InvalidQuery)?})
+    }).optional()?;
+  if let Some(p)=old{check_ebook(&p)?;if p.fingerprint!=fingerprint||p.text_len!=text_len{
+   return Err(Error::Integrity("ebook extraction changed; explicit migration required".into()));}Ok(p)}else{Ok(requested)}
+ }
+ pub(crate) fn save_ebook(&self,id:Uuid,desired:EbookCheckpoint)->Result<EbookCheckpoint>{
+  check_ebook(&desired)?;
+  let old=self.ebook_checkpoint(id,desired.fingerprint,desired.text_len)?;
+  if old.revision!=desired.revision{return Err(Error::Conflict{expected:desired.revision as i64,actual:old.revision as i64});}
+  if old.byte_offset==desired.byte_offset{return Ok(old);}
+  let n=self.0.execute("INSERT INTO ebook_checkpoint(id,fingerprint,text_len,byte_offset,revision)
+   VALUES(?1,?2,?3,?4,1) ON CONFLICT(id) DO UPDATE SET byte_offset=excluded.byte_offset,revision=ebook_checkpoint.revision+1
+   WHERE ebook_checkpoint.revision=?5",
+   params![id.as_bytes().as_slice(),&desired.fingerprint[..],desired.text_len as i64,desired.byte_offset as i64,desired.revision as i64])?;
+  if n!=1{return Err(Error::Integrity("ebook checkpoint changed".into()));}
+  self.ebook_checkpoint(id,desired.fingerprint,desired.text_len)
  }
  pub(crate) fn checkpoint(&self,id:Uuid,position:u64,expected:u64)->Result<LocalMedia>{
   if position>i64::MAX as u64||expected>=i64::MAX as u64{return Err(Error::Invalid("audio checkpoint bounds".into()));}

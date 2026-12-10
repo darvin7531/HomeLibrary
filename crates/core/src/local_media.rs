@@ -14,3 +14,16 @@ impl MediaFormat{
 pub(crate) fn validate_item(m:&LocalMedia)->Result<()>{
  if m.id.is_nil()||m.title.trim().is_empty()||m.title.len()>1024||!(1..=MAX_MEDIA_BYTES).contains(&m.bytes)||m.position_ms>i64::MAX as u64||m.revision>i64::MAX as u64{return Err(Error::Integrity("invalid local media record".into()));}Ok(())
 }
+
+/// Local extracted-text coordinate; parser identity is covered by fingerprint.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct EbookCheckpoint{pub fingerprint:[u8;32],pub text_len:u64,pub byte_offset:u64,pub revision:u64}
+pub const MAX_EBOOK_TEXT:u64=16*1024*1024;
+impl MediaFormat{
+ pub fn is_ebook(self)->bool{matches!(self,Self::Epub|Self::Fb2)}
+}
+pub(crate) fn check_ebook(p:&EbookCheckpoint)->Result<()>{
+ if !(1..=MAX_EBOOK_TEXT).contains(&p.text_len)||p.byte_offset>p.text_len||p.revision>=i64::MAX as u64{
+  return Err(Error::Invalid("invalid ebook checkpoint bounds".into()));
+ }Ok(())
+}

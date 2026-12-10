@@ -6,11 +6,14 @@ use tauri::{AppHandle,Manager};
 use tauri_plugin_dialog::DialogExt;
 
 mod audio;
+mod ebook;
+mod ebook_format;
 
 struct Desktop {
     owner: Mutex<Option<Runtime>>,
     handle: RuntimeHandle,
     player:Mutex<Option<audio::Player>>,
+    ebook:Mutex<Option<ebook::Session>>,
 }
 #[derive(Serialize)]
 struct BookDto { edition_id:String,title:String,hash:String,bytes:i64 }
@@ -103,10 +106,10 @@ fn main(){
             let root=app.path().app_data_dir()?.join("library");
             let owner=Runtime::start(root,RuntimeConfig::default())?;
             let handle=owner.handle();
-            app.manage(Desktop{owner:Mutex::new(Some(owner)),handle,player:Mutex::new(None)});
+            app.manage(Desktop{owner:Mutex::new(Some(owner)),handle,player:Mutex::new(None),ebook:Mutex::new(None)});
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![catalog_page,import_txt,open_txt,save_position,media_page,import_media,audio::audio_open,audio::audio_control])
+        .invoke_handler(tauri::generate_handler![catalog_page,import_txt,open_txt,save_position,media_page,import_media,audio::audio_open,audio::audio_control,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook])
         .build(tauri::generate_context!()).expect("HomeLibrary startup failed");
     app.run(|app,event|{
         if let tauri::RunEvent::Exit=event{

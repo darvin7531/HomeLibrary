@@ -32,6 +32,23 @@ impl Library{
   if !m.format.is_audio(){return Err(Error::Invalid("not an audio edition".into()));}
   let path=MediaStore::open(&self.root,self.disk_policy)?.verified_local(&m.hash,m.bytes)?;Ok((m,path))
  }
+ /// Trusted native parser only, never raw filesystem path over UI IPC.
+ pub fn local_ebook_source(&self,id:Uuid)->Result<(LocalMedia,PathBuf)>{
+  if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}
+  let m=LocalIndex::open(&self.root)?.get(id)?;
+  if !m.format.is_ebook(){return Err(Error::Invalid("not a supported ebook".into()));}
+  if m.bytes>64*1024*1024{return Err(Error::Invalid("ebook source exceeds 64 MiB parser limit".into()));}
+  let p=MediaStore::open(&self.root,self.disk_policy)?.verified_local(&m.hash,m.bytes)?;Ok((m,p))
+ }
+ pub fn ebook_checkpoint(&self,id:Uuid,fingerprint:[u8;32],text_len:u64)->Result<crate::local_media::EbookCheckpoint>{
+  if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}
+  LocalIndex::open(&self.root)?.ebook_checkpoint(id,fingerprint,text_len)
+ }
+ /// Caller must verify UTF-8 boundary against the exact extracted text.
+ pub fn save_ebook_checkpoint(&self,id:Uuid,position:crate::local_media::EbookCheckpoint)->Result<crate::local_media::EbookCheckpoint>{
+  if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}
+  LocalIndex::open(&self.root)?.save_ebook(id,position)
+ }
  pub fn save_audio_checkpoint(&self,id:Uuid,position_ms:u64,expected_revision:u64)->Result<LocalMedia>{
   if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}
   LocalIndex::open(&self.root)?.checkpoint(id,position_ms,expected_revision)

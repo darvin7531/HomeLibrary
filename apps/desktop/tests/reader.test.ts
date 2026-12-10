@@ -12,3 +12,9 @@ test('refuses invalid boundary and preserves EOF',()=>{
  assert.throws(()=>pageStarts('🙂',5));
  assert.deepEqual(pageStarts('🙂',4),[{index:0,offset:0},{index:2,offset:4}]);
 });
+
+test('chapter starts and resumed byte position are both exact',()=>{
+ const p=pageStarts('А🙂бabc',8,20,[0,6,9]);
+ assert.deepEqual(p.map(x=>x.offset),[0,6,8,9]);
+ assert.throws(()=>pageStarts('А🙂б',0,20,[3]));
+});

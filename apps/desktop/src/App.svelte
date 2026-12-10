@@ -1,8 +1,8 @@
 <script lang="ts">
   import {onMount} from 'svelte';
-  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioStatus,type AudioAction} from './client';
-  import {pageStarts,type PageStart} from './reader';
-  type Reader={book:Book;text:string;pages:PageStart[];page:number;position:Position};
+  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioStatus,type AudioAction,type Chapter} from './client';
+  import {pageStarts,PAGE_CHARS,type PageStart} from './reader';
+  type Reader={id:string;title:string;kind:'txt'|'ebook';bytes:number;chapters:Chapter[];text:string;pages:PageStart[];page:number;position:Position};
   let books=$state<Book[]>([]);
   let cursor=$state<Cursor|null>(null);
   let media=$state<MediaItem[]>([]);
@@ -48,7 +48,18 @@
     finally{audioBusy=false;}
   }
   function openMedia(item:MediaItem){
-    if(!item.audio){notice='Файл сохранён. Просмотр '+item.format.toUpperCase()+' будет добавлен отдельно.';return;}
+    if(!item.audio){
+      if(item.format==='epub'||item.format==='fb2'){
+        void action(async()=>{
+          const data=await client.openEbook(item.id);
+          const pages=pageStarts(data.text,data.position.byte_offset,PAGE_CHARS,data.chapters.map(c=>c.byte_offset));
+          const page=pages.findIndex(p=>p.offset===data.position.byte_offset);
+          if(page<0)throw new Error('Не удалось восстановить позицию');
+          reader={id:item.id,title:item.title,kind:'ebook',bytes:new TextEncoder().encode(data.text).length,chapters:data.chapters,text:data.text,pages,page,position:data.position};
+        });
+      }else{notice='Файл сохранён. Просмотр '+item.format.toUpperCase()+' будет добавлен отдельно.';}
+      return;
+    }
     if(audioBusy)return;
     audioBusy=true;audioError='';
     void client.audioOpen(item.id).then(result=>{
@@ -75,24 +86,33 @@
     const pages=pageStarts(data.text,data.position.byte_offset);
     const page=pages.findIndex(p=>p.offset===data.position.byte_offset);
     if(page<0)throw new Error('Не удалось восстановить позицию');
-    reader={book,text:data.text,pages,page,position:data.position};
+    reader={id:book.edition_id,title:book.title,kind:'txt',bytes:book.bytes,chapters:[],text:data.text,pages,page,position:data.position};
   });}
-  function move(delta:number){void action(async()=>{
+  function move(delta:number){if(reader)goTo(reader.page+delta);}
+  function goTo(target:number){void action(async()=>{
     if(!reader)return;
-    const target=reader.page+delta;
     if(target<0||target>=reader.pages.length)return;
-    const saved=await client.savePosition(reader.book.edition_id,reader.pages[target].offset,reader.position.revision);
+    const saved=await (reader.kind==='ebook'?client.saveEbookPosition(reader.id,reader.pages[target].offset,reader.position.revision):client.savePosition(reader.id,reader.pages[target].offset,reader.position.revision));
     reader.position=saved;reader.page=target;
     document.getElementById('reading-text')?.scrollIntoView({block:'start'});
   });}
   function finish(){void action(async()=>{
     if(!reader)return;
-    const saved=await client.savePosition(reader.book.edition_id,reader.book.bytes,reader.position.revision);
+    const saved=await (reader.kind==='ebook'?client.saveEbookPosition(reader.id,reader.bytes,reader.position.revision):client.savePosition(reader.id,reader.bytes,reader.position.revision));
     reader.position=saved;
-    reader.pages=pageStarts(reader.text,saved.byte_offset);reader.page=reader.pages.length-1;
+    reader.pages=pageStarts(reader.text,saved.byte_offset,PAGE_CHARS,reader.chapters.map(c=>c.byte_offset));reader.page=reader.pages.length-1;
     notice='Позиция сохранена. Книга дочитана.';
   });}
-  function navigate(next:'home'|'library'){if(!busy){route=next;reader=null;error='';notice='';}}
+  function closeReader(next?:'home'|'library'){void action(async()=>{
+    if(reader?.kind==='ebook')await client.closeEbook(reader.id);
+    reader=null;if(next)route=next;
+  });}
+  function navigate(next:'home'|'library'){closeReader(next);}
+  function chapterJump(event:Event){
+    const select=event.currentTarget as HTMLSelectElement;
+    if(!reader||select.value==='')return;
+    const target=reader.pages.findIndex(p=>p.offset===Number(select.value));if(target>=0)goTo(target);
+  }
   function size(bytes:number){return bytes>=1048576?(bytes/1048576).toFixed(1)+' МиБ':Math.ceil(bytes/1024)+' КиБ';}
 </script>
 
@@ -116,17 +136,26 @@
     {#if notice}<div class="message success" role="status">{notice}</div>{/if}
     {#if reader}
       <section class="reader">
-        <button class="secondary" disabled={busy} onclick={()=>{reader=null;notice='';error='';}}>← К библиотеке</button>
-        <h1>{reader.book.title}</h1>
-        <div class="reader-meta">Страница {reader.page+1} из {reader.pages.length} · {Math.floor(reader.position.byte_offset / reader.book.bytes*100)}% · Сохранено локально</div>
-        <progress value={reader.position.byte_offset} max={reader.book.bytes} aria-label="Прогресс чтения"></progress>
+        <button class="secondary" disabled={busy} onclick={()=>closeReader()}>← К библиотеке</button>
+        <h1>{reader.title}</h1>
+        <div class="reader-meta">Страница {reader.page+1} из {reader.pages.length} · {Math.floor(reader.position.byte_offset / reader.bytes*100)}% · Сохранено локально</div>
+        {#if reader.chapters.length}
+          <label class="chapter-select">Оглавление
+            <select aria-label="Перейти к главе" disabled={busy} value={reader.chapters.filter(c=>c.byte_offset<=reader!.position.byte_offset).at(-1)?.byte_offset??''} onchange={chapterJump}>
+              {#each reader.chapters as chapter (chapter.byte_offset)}
+                <option value={chapter.byte_offset}>{chapter.title}</option>
+              {/each}
+            </select>
+          </label>
+        {/if}
+        <progress value={reader.position.byte_offset} max={reader.bytes} aria-label="Прогресс чтения"></progress>
         <article class="reading-text" id="reading-text">{currentText || 'Конец книги'}</article>
         <div class="reader-controls">
           <button class="secondary" disabled={busy||reader.page===0} onclick={()=>move(-1)}>← Назад</button>
           {#if reader.page+1<reader.pages.length}
             <button class="primary" disabled={busy} onclick={()=>move(1)}>Далее →</button>
           {:else}
-            <button class="primary" disabled={busy||reader.position.byte_offset===reader.book.bytes} onclick={finish}>Завершить чтение</button>
+            <button class="primary" disabled={busy||reader.position.byte_offset===reader.bytes} onclick={finish}>Завершить чтение</button>
           {/if}
         </div>
       </section>
