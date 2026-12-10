@@ -33,6 +33,20 @@ impl Library{
   let path=MediaStore::open(&self.root,self.disk_policy)?.verified_local(&m.hash,m.bytes)?;Ok((m,path))
  }
  /// Trusted native parser only, never raw filesystem path over UI IPC.
+ pub fn local_pdf_source(&self,id:Uuid)->Result<(LocalMedia,PathBuf)>{
+  if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}
+  let m=LocalIndex::open(&self.root)?.get(id)?;
+  if m.format!=MediaFormat::Pdf||m.bytes>256*1024*1024{return Err(Error::Invalid("not PDF or exceeds 256 MiB viewer limit".into()));}
+  let p=MediaStore::open(&self.root,self.disk_policy)?.verified_local(&m.hash,m.bytes)?;Ok((m,p))
+ }
+ pub fn pdf_checkpoint(&self,id:Uuid,pages:u32)->Result<crate::local_media::PdfCheckpoint>{
+  if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}
+  LocalIndex::open(&self.root)?.pdf_checkpoint(id,pages)
+ }
+ pub fn save_pdf_checkpoint(&self,id:Uuid,p:crate::local_media::PdfCheckpoint)->Result<crate::local_media::PdfCheckpoint>{
+  if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}
+  LocalIndex::open(&self.root)?.save_pdf(id,p)
+ }
  pub fn local_ebook_source(&self,id:Uuid)->Result<(LocalMedia,PathBuf)>{
   if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}
   let m=LocalIndex::open(&self.root)?.get(id)?;
