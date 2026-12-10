@@ -32,6 +32,15 @@ pub struct EnrollmentAnchor {
 }
 
 impl EnrollmentAnchor {
+    pub(super) fn pin_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(80);
+        bytes.extend_from_slice(self.scope.library.as_bytes());
+        bytes.extend_from_slice(self.scope.epoch.as_bytes());
+        bytes.extend_from_slice(self.authority.0.as_bytes());
+        bytes.extend_from_slice(self.key.as_bytes());
+        bytes
+    }
+
     pub fn new(scope: Scope, authority: AuthorityId, key: [u8; 32]) -> Result<Self, EnrollmentError> {
         if scope.library.is_nil() || scope.epoch.is_nil() || authority.0.is_nil() {
             return Err(EnrollmentError::Context);
