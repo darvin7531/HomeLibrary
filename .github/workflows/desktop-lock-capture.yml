@@ -1,0 +1,28 @@
+name: Capture resolved desktop locks (temporary)
+on:
+  push:
+    branches: [e4/linux-desktop]
+    paths: ['.github/workflows/desktop-lock-capture.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-lockfiles
+          run-id: 48511039494
+          github-token: ${{ github.token }}
+          path: locks
+      - name: npm lock
+        run: |
+          echo NPM_LOCK_BEGIN
+          cat locks/package-lock.json
+          echo NPM_LOCK_END
+      - name: Rust lock
+        run: |
+          echo RUST_LOCK_BEGIN
+          cat locks/src-tauri/Cargo.lock
+          echo RUST_LOCK_END
