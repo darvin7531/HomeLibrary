@@ -1,6 +1,6 @@
 //! Bounded, plain-text ebook extraction. No HTML renderer, resource fetching,
 /// filesystem extraction, external XML entities or active content.
-use roxmltree::{Document,Node,NodeEdge,ParsingOptions};
+use roxmltree::{Document,Node,ParsingOptions};
 use serde::Serialize;
 use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},fs::File,io::{Read,Seek},path::Path};
@@ -28,28 +28,31 @@ fn child<'a,'i>(n:Node<'a,'i>,name:&str)->Option<Node<'a,'i>>{n.children().find(
 fn blocked(n:Node<'_,'_>)->bool{n.is_element()&&matches!(n.tag_name().name(),"script"|"style"|"svg"|"math"|"iframe"|"object"|"audio"|"video"|"binary"|"head"|"nav"|"template")}
 fn block(n:Node<'_,'_>)->bool{n.is_element()&&matches!(n.tag_name().name(),"p"|"div"|"section"|"title"|"subtitle"|"h1"|"h2"|"h3"|"h4"|"h5"|"h6"|"li"|"blockquote"|"br"|"empty-line"|"v"|"stanza"|"text-author"|"tr")}
 fn render(node:Node<'_,'_>)->Result<String>{
- let mut output=String::new();let mut skip=0usize;let mut pending_space=false;
- for event in node.traverse(){
-  match event{
-   NodeEdge::Open(n)=>{
-    if skip>0{skip+=1;continue;}
-    if blocked(n){skip=1;continue;}
-    if block(n)&&!output.is_empty()&&!output.ends_with('\n'){output.push('\n');pending_space=false;}
-    if n.is_text(){
-     for ch in n.text().unwrap_or("").chars(){
-      if ch.is_whitespace(){pending_space=true;continue;}
-      if pending_space&&!output.is_empty()&&!output.ends_with('\n'){output.push(' ');}
-      pending_space=false;output.push(ch);
-      if output.len()>MAX_EBOOK_TEXT as usize{return Err(bad("extracted text limit"));}
-     }
+ let mut output=String::new();let mut pending_space=false;
+ // Iterative depth-first traversal via sibling/parent links: bounded stack
+ // usage even for adversarially deep XML.
+ let mut current=node;let mut entering=true;
+ loop{
+  if entering{
+   if blocked(current){entering=false;continue;}
+   if block(current)&&!output.is_empty()&&!output.ends_with('\n'){output.push('\n');pending_space=false;}
+   if current.is_text(){
+    for ch in current.text().unwrap_or("").chars(){
+     if ch.is_whitespace(){pending_space=true;continue;}
+     if pending_space&&!output.is_empty()&&!output.ends_with('\n'){output.push(' ');}
+     pending_space=false;output.push(ch);
+     if output.len()>MAX_EBOOK_TEXT as usize{return Err(bad("extracted text limit"));}
     }
    }
-   NodeEdge::Close(n)=>{
-    if skip>0{skip-=1;continue;}
-    if block(n)&&!output.is_empty()&&!output.ends_with('\n'){output.push('\n');pending_space=false;}
-   }
+   if let Some(first)=current.first_child(){current=first;continue;}
+   entering=false;
+  }else{
+   if !blocked(current)&&block(current)&&!output.is_empty()&&!output.ends_with('\n'){output.push('\n');pending_space=false;}
+   if output.len()>MAX_EBOOK_TEXT as usize{return Err(bad("extracted text limit"));}
+   if current==node{break;}
+   if let Some(next)=current.next_sibling(){current=next;entering=true;}
+   else{current=current.parent().ok_or_else(||bad("invalid XML tree"))?;}
   }
-  if output.len()>MAX_EBOOK_TEXT as usize{return Err(bad("extracted text limit"));}
  }
  Ok(output.trim().to_owned())
 }
