@@ -38,6 +38,8 @@ fn tls_error(error: impl std::fmt::Display) -> Error { Error::Invalid(format!("L
 #[derive(Clone)]
 pub struct LanClientTls(Arc<ClientConfig>);
 impl LanClientTls {
+    /// Explicit local DER trust root; no implicit public CA store.
+    pub fn from_der(ca:Vec<u8>)->Result<Self>{Self::new(CertificateDer::from(ca))}
     pub fn new(ca: CertificateDer<'static>) -> Result<Self> {
         let mut roots = RootCertStore::empty();
         roots.add(ca).map_err(tls_error)?;
@@ -57,6 +59,10 @@ impl LanClientTls {
 #[derive(Clone)]
 pub struct LanServerTls(Arc<ServerConfig>);
 impl LanServerTls {
+    /// Native provisioned leaf and unencrypted PKCS#8 private key DER.
+    pub fn from_der(cert:Vec<u8>,key:Vec<u8>)->Result<Self>{
+        Self::new(vec![CertificateDer::from(cert)],PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(key)))
+    }
     pub fn new(chain: Vec<CertificateDer<'static>>, key: PrivateKeyDer<'static>) -> Result<Self> {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut config = ServerConfig::builder_with_provider(provider)
@@ -77,6 +83,13 @@ pub struct LanEndpoint {
     pub device: DeviceId,
 }
 
+impl LanEndpoint {
+    pub fn explicit(address:SocketAddr,name:String,device:DeviceId)->Result<Self>{
+        let name=ServerName::try_from(name).map_err(tls_error)?;
+        Ok(Self{address,name,device})
+    }
+}
+
 /// Local-only network coordinator. Owns the caller-provided device key;
 /// no private key serialization or filesystem persistence in this module.
 pub struct LanPeer {
@@ -94,6 +107,10 @@ pub struct LanSyncReport {
 }
 
 impl LanPeer {
+    /// Local native credential loader; validates against existing enrollment.
+    pub fn from_seed(runtime:RuntimeHandle,anchor:EnrollmentAnchor,device:DeviceId,seed:&[u8;32])->Result<Self>{
+        Self::new(runtime,anchor,device,SigningKey::from_bytes(seed))
+    }
     pub fn new(runtime: RuntimeHandle, anchor: EnrollmentAnchor, device: DeviceId, key: SigningKey) -> Result<Self> {
         let peer = Self { runtime, anchor, device, key };
         peer.members()?;
