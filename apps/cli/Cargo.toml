@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+default = ["long-lived-journal"]
+long-lived-journal = ["homelibrary-core/long-lived-journal"]
+
 [dependencies]
-homelibrary-core = { path = "../../crates/core" }
+homelibrary-core = { path = "../../crates/core", default-features = false }
 clap.workspace = true

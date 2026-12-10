@@ -1,6 +1,6 @@
-//! Cross-build compatibility fixture: seed with the default v13 build,
-//! upgrade with the expanded v14 build. CI also runs the actual historical
- //! v13 CLI against the original and upgraded roots/snapshots.
+//! Cross-build compatibility fixture: seed with the explicit v13 compatibility build,
+//! upgrade with the default v14 build. CI also runs the actual historical
+//! v13 CLI against the original and upgraded roots/snapshots.
 use homelibrary_core::{Library,DiskPolicy,history::*,mixed_journal::CatalogSharedChoice};
 use rusqlite::{Connection,OpenFlags};
 use sha2::{Digest,Sha256};

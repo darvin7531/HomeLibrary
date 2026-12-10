@@ -68,7 +68,7 @@ jobs:
           name: e0-heavy
           path: e0-heavy.txt
   density-audit:
-    if: github.ref == 'refs/heads/e1/density-audit' || github.ref == 'refs/heads/e1/replay-reuse' || github.ref == 'refs/heads/e1/read-proof' || github.ref == 'refs/heads/e1/derived-index' || github.ref == 'refs/heads/e1/index-update' || github.ref == 'refs/heads/e1/shadow-replay' || github.ref == 'refs/heads/e1/entity-projection' || github.ref == 'refs/heads/e1/shadow-parity-budget' || (github.event_name == 'workflow_dispatch' && inputs.heavy)
+    if: github.ref == 'refs/heads/e1/density-audit' || github.ref == 'refs/heads/e1/replay-reuse' || github.ref == 'refs/heads/e1/read-proof' || github.ref == 'refs/heads/e1/derived-index' || github.ref == 'refs/heads/e1/index-update' || github.ref == 'refs/heads/e1/shadow-replay' || github.ref == 'refs/heads/e1/entity-projection' || github.ref == 'refs/heads/e1/shadow-parity-budget' || github.ref == 'refs/heads/e1/capacity-default' || github.head_ref == 'e1/capacity-default' || github.ref == 'refs/heads/e1/final-g2' || github.head_ref == 'e1/final-g2' || (github.event_name == 'workflow_dispatch' && inputs.heavy)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -86,7 +86,7 @@ jobs:
           name: e1-density-audit
           path: audit-*.txt
   projection-audit:
-    if: github.ref == 'refs/heads/e1/projection-revision-audit' || github.head_ref == 'e1/projection-revision-audit' || github.ref == 'refs/heads/e1/projection-revision-budget' || github.head_ref == 'e1/projection-revision-budget' || github.ref == 'refs/heads/e1/projection-revision-memory' || github.head_ref == 'e1/projection-revision-memory' || github.ref == 'refs/heads/e1/projection-revision-check' || github.head_ref == 'e1/projection-revision-check' || (github.event_name == 'workflow_dispatch' && inputs.heavy)
+    if: github.ref == 'refs/heads/e1/projection-revision-audit' || github.head_ref == 'e1/projection-revision-audit' || github.ref == 'refs/heads/e1/projection-revision-budget' || github.head_ref == 'e1/projection-revision-budget' || github.ref == 'refs/heads/e1/projection-revision-memory' || github.head_ref == 'e1/projection-revision-memory' || github.ref == 'refs/heads/e1/projection-revision-check' || github.head_ref == 'e1/projection-revision-check' || github.ref == 'refs/heads/e1/capacity-default' || github.head_ref == 'e1/capacity-default' || github.ref == 'refs/heads/e1/final-g2' || github.head_ref == 'e1/final-g2' || (github.event_name == 'workflow_dispatch' && inputs.heavy)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -105,26 +105,26 @@ jobs:
           path: audit-revision-*.txt
 
   long-lived-journal:
-    if: github.ref == 'refs/heads/e1/long-lived-capacity' || github.head_ref == 'e1/long-lived-capacity' || github.ref == 'refs/heads/e1/capacity-compatibility' || github.head_ref == 'e1/capacity-compatibility' || (github.event_name == 'workflow_dispatch' && inputs.heavy)
+    if: github.ref == 'refs/heads/e1/long-lived-capacity' || github.head_ref == 'e1/long-lived-capacity' || github.ref == 'refs/heads/e1/capacity-compatibility' || github.head_ref == 'e1/capacity-compatibility' || github.ref == 'refs/heads/e1/capacity-default' || github.head_ref == 'e1/capacity-default' || github.ref == 'refs/heads/e1/final-g2' || github.head_ref == 'e1/final-g2' || (github.event_name == 'workflow_dispatch' && inputs.heavy)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --component clippy
-      - name: Check experimental profile
-        run: cargo +stable check --locked --workspace --all-targets --features homelibrary-core/long-lived-journal
+      - name: Check standard v14 profile
+        run: cargo +stable check --locked --workspace --all-targets
       - name: Long-lived real mixed journal workload (32768 records)
         run: |
           set -o pipefail
-          cargo +stable run --locked --release -p homelibrary-core --features long-lived-journal --example long_lived_benchmark | tee long-lived.txt
+          cargo +stable run --locked --release -p homelibrary-core --example long_lived_benchmark | tee long-lived.txt
       - name: Expanded pure-history graph exact ceiling (663552 edges)
         run: |
           set -o pipefail
-          cargo +stable test --locked --release -p homelibrary-core --features long-lived-journal --test mixed_budget expanded_history_graph_exact_ceiling_and_overflow_rollback -- --exact --nocapture | tee history-graph.txt
-      - name: Experimental profile regression suite
-        run: cargo +stable test --locked --workspace --features homelibrary-core/long-lived-journal
-      - name: Experimental profile Clippy
-        run: cargo +stable clippy --locked --workspace --all-targets --features homelibrary-core/long-lived-journal
+          cargo +stable test --locked --release -p homelibrary-core --test mixed_budget expanded_history_graph_exact_ceiling_and_overflow_rollback -- --exact --nocapture | tee history-graph.txt
+      - name: Legacy v13 compatibility regression suite (explicit opt-out)
+        run: cargo +stable test --locked --workspace --no-default-features
+      - name: Legacy v13 compatibility Clippy
+        run: cargo +stable clippy --locked --workspace --all-targets --no-default-features
       - name: Save long-lived workload measurements
         if: always()
         uses: actions/upload-artifact@v4
@@ -136,7 +136,7 @@ jobs:
           if-no-files-found: warn
 
   capacity-compatibility:
-    if: github.ref == 'refs/heads/e1/capacity-compatibility' || github.head_ref == 'e1/capacity-compatibility' || (github.event_name == 'workflow_dispatch' && inputs.heavy)
+    if: github.ref == 'refs/heads/e1/capacity-compatibility' || github.head_ref == 'e1/capacity-compatibility' || github.ref == 'refs/heads/e1/capacity-default' || github.head_ref == 'e1/capacity-default' || github.ref == 'refs/heads/e1/final-g2' || github.head_ref == 'e1/final-g2' || (github.event_name == 'workflow_dispatch' && inputs.heavy)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -154,9 +154,10 @@ jobs:
           fixture="$(mktemp -d)"
           trap 'rm -rf "$fixture"' EXIT
           legacy="$PWD/legacy-v13/target/debug/homelibrary-cli"
-          cargo +stable run --locked -p homelibrary-core --example capacity_compatibility -- seed "$fixture/live" "$fixture/book.txt"
+          cargo +stable run --locked -p homelibrary-core --no-default-features --example capacity_compatibility -- seed "$fixture/live" "$fixture/book.txt"
           "$legacy" --root "$fixture/live" list
-          cargo +stable run --locked -p homelibrary-core --features long-lived-journal --example capacity_compatibility -- upgrade "$fixture/live" "$fixture/backup"
+          cargo +stable run --locked -p homelibrary-core --example capacity_compatibility -- upgrade "$fixture/live" "$fixture/backup"
+          cargo +stable run --locked -p homelibrary-cli -- --root "$fixture/live" list
           sha256sum "$fixture/live/library.db" "$fixture/backup/library.db" "$fixture/backup.restored/library.db" > "$fixture/before.sha256"
           refuse() {
             if "$legacy" "$@" > "$fixture/refusal.txt" 2>&1; then

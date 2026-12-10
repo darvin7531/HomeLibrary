@@ -96,17 +96,54 @@ fn freeze_crash_child(){
     let Some(root)=std::env::var_os("HOMELIBRARY_FREEZE_CRASH") else{return};
     let root=PathBuf::from(root);
     let (mut lib,w)=setup(&root,&root.parent().unwrap().join("book.txt"));
-    let draft=lib.save_history_checkpoint(&w).unwrap();drop(lib);
+    let draft=lib.save_history_checkpoint(&w).unwrap();
+    if std::env::var_os("HOMELIBRARY_FREEZE_BEFORE").is_some(){
+        // Keep the actual owner and SQLite connection alive. No graceful
+        // close, freeze or artificial rollback before the parent kills us.
+        fs::write(root.join("freeze-ready"),b"draft").unwrap();
+        loop{thread::park();}
+    }
+    drop(lib);
     let rt=Runtime::start(&root,RuntimeConfig::default()).unwrap();
     assert_eq!(rt.handle().freeze_history_draft(freeze(draft,2,None)).unwrap().wait().unwrap().id.seq,2);
     fs::write(root.join("freeze-ready"),b"committed").unwrap();
     loop{thread::park();}
 }
 #[test]
+fn durable_draft_survives_process_kill_before_freeze(){
+    use std::os::unix::process::ExitStatusExt;
+    let dir=tempdir().unwrap();let root=dir.path().join("live");
+    let mut child=Command::new(std::env::current_exe().unwrap()).args(["--exact","freeze_crash_child"])
+        .env("HOMELIBRARY_FREEZE_CRASH",&root).env("HOMELIBRARY_FREEZE_BEFORE","1")
+        .stdout(Stdio::null()).spawn().unwrap();
+    let deadline=Instant::now()+Duration::from_secs(15);
+    while !root.join("freeze-ready").exists(){
+        if child.try_wait().unwrap().is_some(){panic!("freeze child exited early");}
+        if Instant::now()>=deadline{let _=child.kill();let _=child.wait();panic!("freeze child timeout");}
+        thread::sleep(Duration::from_millis(10));
+    }
+    child.kill().unwrap();assert_eq!(child.wait().unwrap().signal(),Some(9));
+    assert_eq!(fs::read(root.join("freeze-ready")).unwrap(),b"draft");
+    let mut lib=Library::open(&root).unwrap();let scope=lib.init_history().unwrap();
+    let book=lib.list().unwrap().remove(0);let edition=Uuid::parse_str(&book.edition_id).unwrap();
+    let records=lib.history_records(scope).unwrap();assert_eq!(records.len(),1);
+    let run=*lib.history_replay(scope).unwrap().accepted.keys().next().unwrap();
+    let draft=lib.history_draft(scope,edition).unwrap().unwrap();
+    assert_eq!(draft.run_start,run);assert_eq!(draft.session,u(200));
+    assert_eq!(draft.checkpoint.byte_offset,5);assert_eq!(draft.checkpoint.revision,1);
+    assert_eq!(lib.resume(&book.edition_id).unwrap(),draft.checkpoint);
+    let command=freeze(draft,2,None);
+    let op=lib.freeze_history_draft(&command).unwrap();assert_eq!(op.id.seq,2);
+    assert_eq!(lib.freeze_history_draft(&command).unwrap(),op);
+    assert!(lib.history_draft(scope,edition).unwrap().is_none());
+    let after=lib.history_records(scope).unwrap();assert_eq!(after.len(),2);
+    assert_eq!(after[0],records[0]);
+}
+#[test]
 fn acknowledged_freeze_survives_process_kill(){
     let dir=tempdir().unwrap();let root=dir.path().join("live");
     let mut child=Command::new(std::env::current_exe().unwrap()).args(["--exact","freeze_crash_child"])
-        .env("HOMELIBRARY_FREEZE_CRASH",&root).stdout(Stdio::null()).spawn().unwrap();
+        .env("HOMELIBRARY_FREEZE_CRASH",&root).env_remove("HOMELIBRARY_FREEZE_BEFORE").stdout(Stdio::null()).spawn().unwrap();
     let deadline=Instant::now()+Duration::from_secs(15);
     while !root.join("freeze-ready").exists(){
         if child.try_wait().unwrap().is_some(){panic!("freeze child exited early");}
