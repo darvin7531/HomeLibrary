@@ -1,6 +1,6 @@
 //! Managed listener and optional periodic synchronization worker.
 //! No default listening address or automatic endpoint trust.
-use super::{LanClientTls,LanEndpoint,LanPeer,LanServerTls,LanSyncReport,invalid};
+use super::{LanClientTls,LanEndpoint,LanPeer,LanServerTls,LanSyncReport,ActiveAsset,AssetSyncReport,invalid};
 use crate::{Error,Result};
 use std::{io::ErrorKind,net::{Shutdown,SocketAddr,TcpListener,TcpStream},
     sync::{Arc,Mutex,MutexGuard,atomic::{AtomicBool,Ordering}},
@@ -27,6 +27,8 @@ pub struct LanSyncStatus {
     pub successful_passes: u64,
     pub failed_passes: u64,
     pub last_report: Option<LanExchangeReport>,
+    pub active_asset: Option<ActiveAsset>,
+    pub last_asset_report: Option<AssetSyncReport>,
     pub last_error: Option<String>,
 }
 
@@ -115,7 +117,7 @@ impl Drop for LanListener {fn drop(&mut self){self.request_stop();}}
 struct SyncState {stop:AtomicBool,status:Mutex<LanSyncStatus>}
 struct SyncExit(Arc<SyncState>);
 impl Drop for SyncExit {
-    fn drop(&mut self){let mut s=lock(&self.0.status);s.running=false;s.syncing=false;}
+    fn drop(&mut self){let mut s=lock(&self.0.status);s.running=false;s.syncing=false;s.active_asset=None;}
 }
 
 /// Optional single-peer periodic pull+push worker, first pass immediately.
@@ -127,6 +129,13 @@ pub struct LanSyncTask {
 }
 impl LanSyncTask {
     pub fn start(peer:Arc<LanPeer>,tls:LanClientTls,endpoint:LanEndpoint,interval:Duration)->Result<Self> {
+        Self::start_inner(peer,tls,endpoint,interval,false)
+    }
+    /// Explicit opt-in; metadata sync alone remains the default.
+    pub fn start_with_assets(peer:Arc<LanPeer>,tls:LanClientTls,endpoint:LanEndpoint,interval:Duration)->Result<Self>{
+        Self::start_inner(peer,tls,endpoint,interval,true)
+    }
+    fn start_inner(peer:Arc<LanPeer>,tls:LanClientTls,endpoint:LanEndpoint,interval:Duration,assets:bool)->Result<Self>{
         if interval<Duration::from_secs(5)||interval>Duration::from_secs(86400) {
             return Err(invalid("LAN sync interval must be 5..=86400 seconds"));
         }
@@ -143,9 +152,20 @@ impl LanSyncTask {
             while !stopped() {
                 lock(&shared.status).syncing=true;
                 let result=peer.sync_both_until(&tls,&endpoint,&stopped);
+                let result=result.and_then(|report|{
+                    lock(&shared.status).last_report=Some(report);
+                    if assets{
+                        let files=peer.sync_assets_until(&tls,&endpoint,&stopped,&mut |value|lock(&shared.status).active_asset=value)?;
+                        let failed=files.failed.len();
+                        lock(&shared.status).last_asset_report=Some(files);
+                        if failed>0{return Err(invalid("one or more asset downloads failed; see last_asset_report"));}
+                    }
+                    Ok(report)
+                });
                 {
                     let mut status=lock(&shared.status);
                     status.syncing=false;
+                    status.active_asset=None;
                     if stopped(){break;}
                     match result {
                         Ok(report)=>{
