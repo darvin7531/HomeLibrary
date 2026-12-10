@@ -35,6 +35,7 @@ jobs:
         working-directory: apps/desktop/src-tauri
         run: |
           cargo +stable check --locked --all-targets
+          cargo +stable test --locked
           cargo +stable clippy --locked --all-targets
           cargo +stable build --locked
       - name: Save desktop resolved locks
