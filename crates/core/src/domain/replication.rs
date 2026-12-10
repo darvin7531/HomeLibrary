@@ -160,3 +160,6 @@ pub struct ScopedOperationId{
 
 mod author;
 pub use author::{AuthorProof,AuthorProofError,AuthorKeysetDraft,CheckedAuthorProof,author_signing_message};
+
+mod enrollment;
+pub use enrollment::{EnrollmentAnchor, EnrollmentContext, EnrollmentError, EnrollmentEvidence, EnrollmentSigner, CheckedEnrollment, check_enrollment, enrollment_signing_message};
