@@ -6,6 +6,9 @@ impl RuntimeHandle{
  pub fn import_local_media(&self,path:PathBuf)->Result<Ticket<LocalMedia>>{self.submit(Lane::Bulk,move|lib|lib.import_local_media(&path))}
  pub fn local_media_page(&self,after:Uuid,limit:usize)->Result<Ticket<LocalMediaPage>>{self.submit(Lane::Control,move|lib|lib.local_media_page(after,limit))}
  pub fn local_audio_source(&self,id:Uuid)->Result<Ticket<(LocalMedia,PathBuf)>>{self.submit(Lane::Bulk,move|lib|lib.local_audio_source(id))}
+ pub fn local_pdf_source(&self,id:Uuid)->Result<Ticket<(LocalMedia,PathBuf)>>{self.submit(Lane::Bulk,move|lib|lib.local_pdf_source(id))}
+ pub fn pdf_checkpoint(&self,id:Uuid,pages:u32)->Result<Ticket<crate::local_media::PdfCheckpoint>>{self.submit(Lane::Control,move|lib|lib.pdf_checkpoint(id,pages))}
+ pub fn save_pdf_checkpoint(&self,id:Uuid,p:crate::local_media::PdfCheckpoint)->Result<Ticket<crate::local_media::PdfCheckpoint>>{self.submit(Lane::Control,move|lib|lib.save_pdf_checkpoint(id,p))}
  pub fn local_ebook_source(&self,id:Uuid)->Result<Ticket<(LocalMedia,PathBuf)>>{self.submit(Lane::Bulk,move|lib|lib.local_ebook_source(id))}
  pub fn ebook_checkpoint(&self,id:Uuid,fingerprint:[u8;32],text_len:u64)->Result<Ticket<crate::local_media::EbookCheckpoint>>{self.submit(Lane::Control,move|lib|lib.ebook_checkpoint(id,fingerprint,text_len))}
  pub fn save_ebook_checkpoint(&self,id:Uuid,position:crate::local_media::EbookCheckpoint)->Result<Ticket<crate::local_media::EbookCheckpoint>>{self.submit(Lane::Control,move|lib|lib.save_ebook_checkpoint(id,position))}
