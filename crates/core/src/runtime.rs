@@ -6,6 +6,7 @@ mod commands;
 mod enrollment;
 mod shared_library;
 mod transfer;
+mod media;
 mod io;
 #[cfg(test)]
 mod tests;
