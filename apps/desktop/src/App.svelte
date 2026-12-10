@@ -1,6 +1,7 @@
 <script lang="ts">
   import {onMount} from 'svelte';
   import NetworkPanel from './NetworkPanel.svelte';
+  import PairingPanel from './PairingPanel.svelte';
   import {client,type Book,type Cursor,type Position,type MediaItem,type AudioStatus,type AudioAction,type Chapter,type PdfPage,type Metadata,type LocalIdentity} from './client';
   import {pageStarts,PAGE_CHARS,type PageStart} from './reader';
   import {readRecent,writeRecent,touchRecent,recentKey,type Recent} from './recent';
@@ -224,6 +225,7 @@
           <dl><dt>Библиотека</dt><dd>{identity.library_id}</dd><dt>Профиль</dt><dd>{identity.profile_id}</dd><dt>Локальный автор операций</dt><dd>{identity.origin_id}</dd></dl>
         </section>
       {/if}
+      <PairingPanel onJoined={openDevices}/>
       <NetworkPanel {identity}/>
     {:else}
       <section class="hero">

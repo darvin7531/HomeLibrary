@@ -1,0 +1,147 @@
+//! Native private bundle, public offline codes only through IPC.
+use super::{Desktop,CommandResult,blocking,handle,err};
+use homelibrary_core::{RuntimeHandle,pairing::{self,Offer,Request}};
+use base64::{Engine,engine::general_purpose::URL_SAFE_NO_PAD};
+use serde::Serialize;
+use std::{fs::{self,File},io::{Read,Write},os::unix::fs::PermissionsExt,path::{Path,PathBuf}};
+use tauri::{AppHandle,Manager};
+use uuid::Uuid;
+const BUNDLE:usize=321;
+struct Local{owner:Option<[u8;32]>,seed:[u8;32],request:Request}
+impl Drop for Local{fn drop(&mut self){self.seed.fill(0);if let Some(seed)=&mut self.owner{seed.fill(0);}}}
+#[derive(Serialize)]
+pub(super) struct PairingStatus{role:String,ready:bool,offer:String,offer_fingerprint:String,request:String,request_fingerprint:String}
+fn path(app:&AppHandle)->CommandResult<PathBuf>{Ok(app.path().app_data_dir().map_err(err)?.join("pairing-v1.private"))}
+fn encode(b:&[u8])->String{URL_SAFE_NO_PAD.encode(b)}
+fn decode(s:&str,max:usize)->CommandResult<Vec<u8>>{
+ if s.len()>max*2{return Err("pairing code too large".into());}
+ let b=URL_SAFE_NO_PAD.decode(s.trim()).map_err(err)?;if b.len()>max{return Err("pairing packet too large".into());}Ok(b)
+}
+fn review(bytes:&[u8],expected:&str)->CommandResult<()>{
+ if pairing::fingerprint(bytes)!=expected.trim().to_ascii_lowercase(){return Err("Fingerprint mismatch; compare with the other device".into());}Ok(())
+}
+fn load(p:&Path)->CommandResult<Option<Local>>{
+ let m=match fs::symlink_metadata(p){Ok(m)=>m,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),Err(e)=>return Err(err(e))};
+ if !m.is_file()||m.permissions().mode()&0o077!=0||m.len()!=BUNDLE as u64{return Err("invalid private pairing bundle permissions or size".into());}
+ let mut file=File::open(p).map_err(err)?;let mut raw=[0;BUNDLE];file.read_exact(&mut raw).map_err(err)?;
+ let parsed=(||{
+  let owner=match raw[0]{0=>None,1=>Some(raw[1..33].try_into().map_err(err)?),_=>return Err("invalid pairing bundle role".into())};
+  let seed=raw[33..65].try_into().map_err(err)?;let request=Request::decode(&raw[65..]).map_err(err)?;
+  if !request.owns(&seed){return Err("pairing device key mismatch".into());}
+  if let Some(key)=&owner{request.approve(key).map_err(err)?;}
+  Ok(Local{owner,seed,request})
+ })();raw.fill(0);parsed.map(Some)
+}
+fn save(p:&Path,local:&Local)->CommandResult<()>{
+ let parent=p.parent().ok_or("missing app data path")?;
+ fs::create_dir_all(parent).map_err(err)?;
+ let mut t=tempfile::NamedTempFile::new_in(parent).map_err(err)?;
+ t.as_file().set_permissions(fs::Permissions::from_mode(0o600)).map_err(err)?;
+ t.write_all(&[u8::from(local.owner.is_some())]).map_err(err)?;
+ t.write_all(local.owner.as_ref().unwrap_or(&[0;32])).map_err(err)?;
+ t.write_all(&local.seed).map_err(err)?;t.write_all(&local.request.encode()).map_err(err)?;
+ t.as_file().sync_all().map_err(err)?;
+ t.persist_noclobber(p).map_err(err)?;File::open(parent).map_err(err)?.sync_all().map_err(err)?;Ok(())
+}
+fn status(h:&RuntimeHandle,local:&Local)->CommandResult<PairingStatus>{
+ let r=&local.request;let offer=r.offer.encode();let request=r.encode();
+ let ready=h.enrollment_members(r.offer.anchor().map_err(err)?).map_err(err)?.wait().is_ok_and(|members|members.iter().any(|e|e.context==r.context));
+ Ok(PairingStatus{role:if local.owner.is_some(){"owner"}else{"guest"}.into(),ready,offer:encode(&offer),offer_fingerprint:pairing::fingerprint(&offer),request:encode(&request),request_fingerprint:pairing::fingerprint(&request)})
+}
+fn require_idle(app:&AppHandle)->CommandResult<()>{
+ let state=app.state::<Desktop>();let n=state.network.lock().map_err(|_|"network state unavailable")?;
+ if n.configured(){return Err("Stop network services before changing pairing".into());}Ok(())
+}
+#[tauri::command]
+pub(super) async fn pairing_status(app:AppHandle)->CommandResult<Option<PairingStatus>>{
+ let h=handle(&app);blocking(move||load(&path(&app)?)?.map(|l|status(&h,&l)).transpose()).await
+}
+#[tauri::command]
+pub(super) async fn pairing_owner(app:AppHandle)->CommandResult<PairingStatus>{
+ let h=handle(&app);blocking(move||{
+  let state=app.state::<Desktop>();let _guard=state.pairing.lock().map_err(|_|"pairing unavailable")?;
+  require_idle(&app)?;let p=path(&app)?;
+  let l=if let Some(l)=load(&p)?{if l.owner.is_none(){return Err("guest configuration exists".into());}l}else{
+   let identity=h.identity().map_err(err)?.wait().map_err(err)?;
+   let scope=h.init_history().map_err(err)?.wait().map_err(err)?;
+   if !h.mixed_records(scope).map_err(err)?.wait().map_err(err)?.is_empty(){return Err("Existing journal requires explicit migration before owner setup".into());}
+   let owner=pairing::random_seed().map_err(err)?;let seed=pairing::random_seed().map_err(err)?;
+   let offer=Offer::new(scope,Uuid::parse_str(&identity.profile_id).map_err(err)?,&owner).map_err(err)?;
+   let request=Request::new(offer,Uuid::parse_str(&identity.origin_id).map_err(err)?,&seed).map_err(err)?;
+   let l=Local{owner:Some(owner),seed,request};save(&p,&l)?;l
+  };
+  let anchor=l.request.offer.anchor().map_err(err)?;
+  if h.enrollment_members(anchor.clone()).map_err(err)?.wait().is_err(){h.initialize_enrollment(anchor).map_err(err)?.wait().map_err(err)?;}
+  pairing::commit_request(&h,&l.request,l.owner.as_ref().ok_or("not owner")?).map_err(err)?;
+  status(&h,&l)
+ }).await
+}
+#[tauri::command]
+pub(super) async fn pairing_guest(app:AppHandle,offer:String,fingerprint:String)->CommandResult<PairingStatus>{
+ let h=handle(&app);blocking(move||{
+  let state=app.state::<Desktop>();let _guard=state.pairing.lock().map_err(|_|"pairing unavailable")?;
+  require_idle(&app)?;let p=path(&app)?;
+  let raw=decode(&offer,96)?;review(&raw,&fingerprint)?;let offer=Offer::decode(&raw).map_err(err)?;
+  if let Some(l)=load(&p)?{
+   if l.owner.is_some()||l.request.offer!=offer{return Err("different local pairing configuration already exists".into());}
+   return status(&h,&l);
+  }
+  let i=h.identity().map_err(err)?.wait().map_err(err)?;let seed=pairing::random_seed().map_err(err)?;
+  let request=Request::new(offer,Uuid::parse_str(&i.origin_id).map_err(err)?,&seed).map_err(err)?;
+  let l=Local{owner:None,seed,request};save(&p,&l)?;status(&h,&l)
+ }).await
+}
+#[tauri::command]
+pub(super) async fn pairing_approve(app:AppHandle,request:String,fingerprint:String)->CommandResult<String>{
+ let h=handle(&app);blocking(move||{
+  let state=app.state::<Desktop>();let _guard=state.pairing.lock().map_err(|_|"pairing unavailable")?;
+  require_idle(&app)?;let l=load(&path(&app)?)?.ok_or("create owner first")?;
+  let seed=l.owner.as_ref().ok_or("only owner can approve")?;
+  let raw=decode(&request,256)?;review(&raw,&fingerprint)?;let guest=Request::decode(&raw).map_err(err)?;
+  if guest.offer!=l.request.offer||guest.context.origin==l.request.context.origin||guest.context.device==l.request.context.device{return Err("foreign or self request".into());}
+  let anchor=l.request.offer.anchor().map_err(err)?;
+  let roster=h.enrollment_members(anchor).map_err(err)?.wait().map_err(err)?;
+  let own=roster.iter().find(|e|e.context==l.request.context).ok_or("owner not enrolled")?;
+  // Validate complete grant before committing candidate, including collisions.
+  let candidate=guest.approve(seed).map_err(err)?;
+  let grant=pairing::grant(l.request.offer,own,&candidate,seed).map_err(err)?;
+  pairing::commit_request(&h,&guest,seed).map_err(err)?;Ok(encode(&grant))
+ }).await
+}
+#[tauri::command]
+pub(super) async fn pairing_join(app:AppHandle,grant:String)->CommandResult<PairingStatus>{
+ let h=handle(&app);blocking(move||{
+  let state=app.state::<Desktop>();let _guard=state.pairing.lock().map_err(|_|"pairing unavailable")?;
+  require_idle(&app)?;let l=load(&path(&app)?)?.ok_or("create guest request first")?;
+  if l.owner.is_some(){return Err("owner cannot join as guest".into());}
+  let plan=pairing::read_grant(&decode(&grant,608)?,&l.request).map_err(err)?;
+  h.join_shared_library(l.request.offer.anchor().map_err(err)?,plan).map_err(err)?.wait().map_err(err)?;status(&h,&l)
+ }).await
+}
+#[tauri::command]
+pub(super) async fn pairing_connect(app:AppHandle)->CommandResult<()>{
+ let h=handle(&app);blocking(move||{
+  let state=app.state::<Desktop>();let _guard=state.pairing.lock().map_err(|_|"pairing unavailable")?;
+  let l=load(&path(&app)?)?.ok_or("create pairing credentials first")?;
+  state.network.lock().map_err(|_|"network state unavailable")?.configure(h,l.request.offer.anchor().map_err(err)?,l.request.context.device,&l.seed)?;
+  Ok(())
+ }).await
+}
+
+#[cfg(test)]
+mod tests{
+ use super::*;
+ use homelibrary_core::history::Scope;
+ #[test]fn private_bundle_roundtrip_and_no_overwrite(){
+  let d=tempfile::tempdir().unwrap();let p=d.path().join("pairing.private");
+  let offer=Offer::new(Scope{library:Uuid::new_v4(),epoch:Uuid::new_v4()},Uuid::new_v4(),&[1;32]).unwrap();
+  let req=Request::new(offer,Uuid::new_v4(),&[2;32]).unwrap();
+  let l=Local{owner:Some([1;32]),seed:[2;32],request:req};
+  save(&p,&l).unwrap();assert_eq!(fs::metadata(&p).unwrap().permissions().mode()&0o777,0o600);
+  let reread=load(&p).unwrap().unwrap();assert_eq!(reread.request.encode(),req.encode());
+  assert!(save(&p,&l).is_err());
+  fs::set_permissions(&p,fs::Permissions::from_mode(0o644)).unwrap();assert!(load(&p).is_err());
+  assert!(review(&offer.encode(),&pairing::fingerprint(&offer.encode())).is_ok());
+  assert!(review(&offer.encode(),&"0".repeat(64)).is_err());
+ }
+}
