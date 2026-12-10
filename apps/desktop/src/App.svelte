@@ -1,6 +1,6 @@
 <script lang="ts">
   import {onMount} from 'svelte';
-  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioStatus,type AudioAction,type Chapter,type PdfPage} from './client';
+  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioStatus,type AudioAction,type Chapter,type PdfPage,type Metadata,type LocalIdentity} from './client';
   import {pageStarts,PAGE_CHARS,type PageStart} from './reader';
   import {readRecent,writeRecent,touchRecent,recentKey,type Recent} from './recent';
   type Reader={id:string;title:string;kind:'txt'|'ebook';bytes:number;chapters:Chapter[];text:string;pages:PageStart[];page:number;position:Position};
@@ -17,6 +17,25 @@
   let reader=$state<Reader|null>(null);
   let pdf=$state<{id:string;title:string;data:PdfPage}|null>(null);
   let pdfJump=$state(1);
+  let edit=$state<{id:string;data:Metadata}|null>(null);
+  let identity=$state<LocalIdentity|null>(null);
+  function editMedia(item:MediaItem){void action(async()=>{
+    edit={id:item.id,data:await client.mediaMetadata(item.id)};
+  });}
+  function saveMetadata(){void action(async()=>{
+    if(!edit)return;
+    const id=edit.id;const data=await client.saveMediaMetadata(id,$state.snapshot(edit.data));
+    media=media.map(m=>m.id===id?{...m,title:data.title}:m);
+    recents=recents.map(r=>r.kind==='media'&&r.item.id===id?{kind:'media',item:{...r.item,title:data.title}}:r);
+    writeRecent(recents);edit=null;notice='Метаданные сохранены.';
+  });}
+  function openDevices(){void action(async()=>{
+    if(reader?.kind==='ebook')await client.closeEbook(reader.id);
+    if(pdf)await client.closePdf(pdf.id);
+    reader=null;pdf=null;edit=null;route='devices';
+    identity=await client.localIdentity();
+  });}
+
   let recents=$state<Recent[]>([]);
   function remember(entry:Recent){recents=touchRecent(recents,entry);writeRecent(recents);}
   function resumeRecent(entry:Recent){if(entry.kind==='txt')openBook(entry.book);else openMedia(entry.item);}
@@ -28,7 +47,7 @@
     document.getElementById('pdf-image')?.scrollIntoView({block:'start'});
   });}
 
-  let route=$state<'home'|'library'>('home');
+  let route=$state<'home'|'library'|'devices'>('home');
   let query=$state('');
   let busy=$state(false);
   let ready=$state(false);
@@ -128,7 +147,7 @@
   function closeReader(next?:'home'|'library'){void action(async()=>{
     if(reader?.kind==='ebook')await client.closeEbook(reader.id);
     if(pdf)await client.closePdf(pdf.id);
-    reader=null;pdf=null;if(next)route=next;
+    reader=null;pdf=null;edit=null;if(next)route=next;
   });}
   function navigate(next:'home'|'library'){closeReader(next);}
   function chapterJump(event:Event){
@@ -148,12 +167,12 @@
       <button class:chosen={!!reader||!!pdf||route==='library'} disabled={busy} onclick={()=>navigate('library')}>Книги</button>
       <button disabled title="В разработке">История <span>Скоро</span></button>
       <button disabled title="В разработке">Загрузки <span>Скоро</span></button>
-      <button disabled title="В разработке">Устройства <span>Скоро</span></button>
+      <button class:chosen={route==='devices'&&!reader&&!pdf} disabled={busy} onclick={openDevices}>Устройства</button>
     </nav>
     <div class="sidebar-footer"><span class="dot"></span> Локальная библиотека<br/><small>Предварительная версия · E4</small></div>
   </aside>
   <main>
-    <header class="topbar"><div class="eyebrow">{reader||pdf?'ЧИТАЛКА':route==='home'?'ГЛАВНАЯ':'МОЯ КОЛЛЕКЦИЯ'}</div>
+    <header class="topbar"><div class="eyebrow">{reader||pdf?'ЧИТАЛКА':route==='home'?'ГЛАВНАЯ':route==='devices'?'УСТРОЙСТВА':'МОЯ КОЛЛЕКЦИЯ'}</div>
       <div class="local-tag">Офлайн</div></header>
     {#if error}<div class="message error" role="alert">{error}<button onclick={()=>error=''} aria-label="Закрыть сообщение">×</button></div>{/if}
     {#if notice}<div class="message success" role="status">{notice}</div>{/if}
@@ -196,6 +215,15 @@
           {/if}
         </div>
       </section>
+    {:else if route==='devices'}
+      <section class="hero"><div><p class="eyebrow">ЛОКАЛЬНЫЙ УЗЕЛ</p><h1>Устройства</h1><p>Идентификаторы текущей библиотеки и профиля.</p></div><button class="secondary" disabled={busy} onclick={openDevices}>Обновить</button></section>
+      {#if identity}
+        <section class="details-panel">
+          <h2>Идентичность библиотеки</h2>
+          <dl><dt>Библиотека</dt><dd>{identity.library_id}</dd><dt>Профиль</dt><dd>{identity.profile_id}</dd><dt>Локальный автор операций</dt><dd>{identity.origin_id}</dd></dl>
+        </section>
+      {/if}
+      <section class="details-panel"><h2>Синхронизация</h2><p>Настройка доверенного подключения и управление передачей файлов ещё не подключены к этому интерфейсу. Сейчас приложение работает локально.</p></section>
     {:else}
       <section class="hero">
         <div><p class="eyebrow">{route==='home'?'В СВОЁМ ТЕМПЕ':'ВАШИ КНИГИ'}</p><h1>{route==='home'?'Время для чтения':'Библиотека'}</h1><p>Все ваши истории в одном месте, даже без интернета.</p></div>
@@ -220,6 +248,17 @@
           {/if}
         </section>
       {/if}
+      {#if edit}
+        <section class="details-panel metadata-panel" aria-label="Редактирование метаданных">
+          <h2>Сведения об издании</h2>
+          <form onsubmit={(e)=>{e.preventDefault();saveMetadata();}}>
+            <label>Название <input required maxlength="1024" bind:value={edit.data.title} disabled={busy}/></label>
+            <label>Автор <input maxlength="1024" bind:value={edit.data.author} disabled={busy}/></label>
+            <label>Описание <textarea rows="5" maxlength="16384" bind:value={edit.data.description} disabled={busy}></textarea></label>
+            <div class="import-actions"><button class="primary" type="submit" disabled={busy}>Сохранить</button><button class="secondary" type="button" disabled={busy} onclick={()=>edit=null}>Отмена</button></div>
+          </form>
+        </section>
+      {/if}
       <div class="toolbar">
         <label class="search"><span>⌕</span><input bind:value={query} placeholder="Поиск по загруженным книгам" aria-label="Поиск по загруженным книгам"/></label>
         <button class="secondary" disabled={busy} onclick={()=>void action(()=>load(true))}>Обновить</button>
@@ -238,11 +277,14 @@
             </button>
           {/each}
           {#each visibleMedia as item (item.id)}
+            <div class="media-card">
             <button class="book" disabled={busy||audioBusy} onclick={()=>openMedia(item)}>
               <div class="cover" class:audio-cover={item.audio}><div class="cover-lines">{item.audio?'♫':'▤'}</div><span>{item.format.toUpperCase()}</span></div>
               <div class="book-title">{item.title}</div><div class="book-meta">{item.audio?'Аудио':'Файл'} · {size(item.bytes)}</div>
               {#if item.audio&&item.position_ms>0}<div class="book-meta">Позиция {time(item.position_ms)}</div>{/if}
             </button>
+            <button class="secondary media-edit" disabled={busy} onclick={()=>editMedia(item)} aria-label={'Сведения: '+item.title}>Сведения</button>
+            </div>
           {/each}
         </div>
       {/if}
