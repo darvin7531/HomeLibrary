@@ -27,3 +27,13 @@ pub(crate) fn check_ebook(p:&EbookCheckpoint)->Result<()>{
   return Err(Error::Invalid("invalid ebook checkpoint bounds".into()));
  }Ok(())
 }
+
+/// PDF page coordinate (one-based), bound to immutable imported object.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct PdfCheckpoint{pub page:u32,pub pages:u32,pub revision:u64}
+pub const MAX_PDF_PAGES:u32=10000;
+pub(crate) fn check_pdf(p:&PdfCheckpoint)->Result<()>{
+ if !(1..=MAX_PDF_PAGES).contains(&p.pages)||!(1..=p.pages).contains(&p.page)||p.revision>=i64::MAX as u64{
+  return Err(Error::Invalid("invalid PDF page coordinate".into()));
+ }Ok(())
+}
