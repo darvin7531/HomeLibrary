@@ -145,3 +145,35 @@ mod tests{
   assert!(review(&offer.encode(),&"0".repeat(64)).is_err());
  }
 }
+
+
+#[derive(Serialize)]
+pub(super) struct SharedEntry{edition:String,title:String,author:String,format:Option<String>,bytes:Option<u64>,available:bool,local:bool}
+#[derive(Serialize)]
+pub(super) struct SharedPage{items:Vec<SharedEntry>,next:Option<String>}
+#[tauri::command]
+pub(super) async fn shared_publish(app:AppHandle,id:String)->CommandResult<()>{
+ let h=handle(&app);blocking(move||{
+  let id=Uuid::parse_str(&id).map_err(err)?;
+  let l=load(&path(&app)?)?.ok_or("register this device first")?;
+  h.publish_local_media(l.request.offer.anchor().map_err(err)?,l.request.context.device,l.seed,id).map_err(err)?.wait().map_err(err)?;
+  Ok(())
+ }).await
+}
+#[tauri::command]
+pub(super) async fn shared_catalog(app:AppHandle,after:Option<String>)->CommandResult<SharedPage>{
+ let h=handle(&app);blocking(move||{
+  let l=load(&path(&app)?)?.ok_or("register this device first")?;
+  let after=after.map(|s|Uuid::parse_str(&s).map_err(err)).transpose()?.unwrap_or(Uuid::nil());
+  let p=h.shared_media_page(l.request.offer.anchor().map_err(err)?,after,32).map_err(err)?.wait().map_err(err)?;
+  Ok(SharedPage{items:p.items.into_iter().map(|m|SharedEntry{edition:m.edition.to_string(),title:m.title,author:m.author,format:m.format.map(|f|f.extension().to_owned()),bytes:m.bytes,available:m.available,local:m.local}).collect(),next:p.next.map(|id|id.to_string())})
+ }).await
+}
+#[tauri::command]
+pub(super) async fn shared_attach(app:AppHandle,id:String)->CommandResult<super::MediaDto>{
+ let h=handle(&app);blocking(move||{
+  let id=Uuid::parse_str(&id).map_err(err)?;
+  let l=load(&path(&app)?)?.ok_or("register this device first")?;
+  Ok(h.attach_shared_media(l.request.offer.anchor().map_err(err)?,id).map_err(err)?.wait().map_err(err)?.into())
+ }).await
+}
