@@ -24,7 +24,7 @@ jobs:
         working-directory: apps/desktop
         run: |
           if [ -f package-lock.json ]; then npm ci; else npm install; fi
-          cargo +stable generate-lockfile --manifest-path src-tauri/Cargo.toml
+          if [ ! -f src-tauri/Cargo.lock ]; then cargo +stable generate-lockfile --manifest-path src-tauri/Cargo.toml; fi
       - name: Frontend typecheck and reader tests
         working-directory: apps/desktop
         run: |
