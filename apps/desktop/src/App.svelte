@@ -1,5 +1,6 @@
 <script lang="ts">
   import {onMount} from 'svelte';
+  import NetworkPanel from './NetworkPanel.svelte';
   import {client,type Book,type Cursor,type Position,type MediaItem,type AudioStatus,type AudioAction,type Chapter,type PdfPage,type Metadata,type LocalIdentity} from './client';
   import {pageStarts,PAGE_CHARS,type PageStart} from './reader';
   import {readRecent,writeRecent,touchRecent,recentKey,type Recent} from './recent';
@@ -173,7 +174,7 @@
   </aside>
   <main>
     <header class="topbar"><div class="eyebrow">{reader||pdf?'ЧИТАЛКА':route==='home'?'ГЛАВНАЯ':route==='devices'?'УСТРОЙСТВА':'МОЯ КОЛЛЕКЦИЯ'}</div>
-      <div class="local-tag">Офлайн</div></header>
+      <div class="local-tag">Локальная библиотека</div></header>
     {#if error}<div class="message error" role="alert">{error}<button onclick={()=>error=''} aria-label="Закрыть сообщение">×</button></div>{/if}
     {#if notice}<div class="message success" role="status">{notice}</div>{/if}
     {#if pdf}
@@ -223,7 +224,7 @@
           <dl><dt>Библиотека</dt><dd>{identity.library_id}</dd><dt>Профиль</dt><dd>{identity.profile_id}</dd><dt>Локальный автор операций</dt><dd>{identity.origin_id}</dd></dl>
         </section>
       {/if}
-      <section class="details-panel"><h2>Синхронизация</h2><p>Настройка доверенного подключения и управление передачей файлов ещё не подключены к этому интерфейсу. Сейчас приложение работает локально.</p></section>
+      <NetworkPanel {identity}/>
     {:else}
       <section class="hero">
         <div><p class="eyebrow">{route==='home'?'В СВОЁМ ТЕМПЕ':'ВАШИ КНИГИ'}</p><h1>{route==='home'?'Время для чтения':'Библиотека'}</h1><p>Все ваши истории в одном месте, даже без интернета.</p></div>
