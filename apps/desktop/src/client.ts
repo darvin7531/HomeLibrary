@@ -8,7 +8,12 @@ export interface MediaItem {id:string;title:string;format:string;bytes:number;po
 export interface MediaPage {items:MediaItem[];next:string|null}
 export interface AudioStatus {id:string;title:string;position_ms:number;duration_ms:number|null;playing:boolean;ended:boolean}
 export type AudioAction='play'|'pause'|'seek'|'status';
+export interface Chapter {title:string;byte_offset:number}
+export interface OpenEbook extends OpenBook {chapters:Chapter[]}
 export interface ClientPort {
+  openEbook(id:string):Promise<OpenEbook>;
+  saveEbookPosition(id:string,byteOffset:number,expectedRevision:number):Promise<Position>;
+  closeEbook(id:string):Promise<void>;
   media(after:string|null):Promise<MediaPage>;
   importMedia():Promise<MediaItem|null>;
   audioOpen(id:string):Promise<AudioStatus>;
@@ -19,6 +24,9 @@ export interface ClientPort {
   savePosition(editionId:string,byteOffset:number,expectedRevision:number):Promise<Position>;
 }
 export const client:ClientPort={
+  openEbook:id=>invoke('open_ebook',{id}),
+  saveEbookPosition:(id,byteOffset,expectedRevision)=>invoke('save_ebook_position',{id,byteOffset,expectedRevision}),
+  closeEbook:id=>invoke('close_ebook',{id}),
   media:after=>invoke('media_page',{after}),
   importMedia:()=>invoke('import_media'),
   audioOpen:id=>invoke('audio_open',{id}),
