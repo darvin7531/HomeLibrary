@@ -33,3 +33,5 @@ pub mod transfer;
 
 /// Signed binary asset manifests and transfer progress.
 pub mod media;
+
+pub mod local_media;
