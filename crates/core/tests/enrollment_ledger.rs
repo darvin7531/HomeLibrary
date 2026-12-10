@@ -48,8 +48,12 @@ fn cancellation_expiry_clock_and_identity_conflicts_refuse() {
     l.begin(&c,100,200).unwrap();
     assert!(matches!(l.commit(&c,&e,99),Err(EnrollmentLedgerError::Time)));
     assert!(matches!(l.commit(&c,&e,200),Err(EnrollmentLedgerError::Time)));
-    l.cancel(c.challenge,200).unwrap();
+    assert!(matches!(l.commit(&c,&e,199),Err(EnrollmentLedgerError::Time)));
     assert!(matches!(l.commit(&c,&e,201),Err(EnrollmentLedgerError::State)));
+    let cancelled=EnrollmentContext{challenge:[30;32],..c};
+    l.begin(&cancelled,201,300).unwrap();
+    l.cancel(cancelled.challenge,201).unwrap();
+    assert!(matches!(l.commit(&cancelled,&evidence(&a,cancelled,7),201),Err(EnrollmentLedgerError::State)));
     let next=EnrollmentContext{challenge:[10;32],..c};
     l.begin(&next,201,300).unwrap();
     assert_eq!(l.commit(&next,&evidence(&a,next,7),202).unwrap(),EnrollmentReceipt::Committed);
