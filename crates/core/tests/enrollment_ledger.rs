@@ -95,3 +95,41 @@ fn refuses_nonempty_database_and_implicit_genesis() {
     assert!(matches!(EnrollmentLedger::initialize(conn,a.clone()),Err(EnrollmentLedgerError::Ledger)));
     assert!(matches!(EnrollmentLedger::reopen(Connection::open_in_memory().unwrap(),a),Err(EnrollmentLedgerError::Ledger)));
 }
+
+
+#[test]
+fn member_cap_preserves_exact_retry_and_pending_confirmation() {
+    let c=context();let a=anchor(&c);
+    let mut l=EnrollmentLedger::initialize(Connection::open_in_memory().unwrap(),a.clone()).unwrap();
+    let mut first=None;
+    for n in 40u8..72 {
+        let other=EnrollmentContext{device:DeviceId(u(100+n as u128)),origin:u(200+n as u128),
+            device_key:key(n).verifying_key().to_bytes(),challenge:[n;32],..c};
+        let e=evidence(&a,other,n);
+        l.begin(&other,100,200).unwrap();
+        assert_eq!(l.commit(&other,&e,100).unwrap(),EnrollmentReceipt::Committed);
+        if first.is_none(){first=Some((other,e));}
+    }
+    let other=EnrollmentContext{device:DeviceId(u(500)),origin:u(501),
+        device_key:key(72).verifying_key().to_bytes(),challenge:[72;32],..c};
+    l.begin(&other,100,200).unwrap();
+    assert!(matches!(l.commit(&other,&evidence(&a,other,72),100),Err(EnrollmentLedgerError::Capacity)));
+    let (original,e)=first.unwrap();
+    assert_eq!(l.commit(&original,&e,100).unwrap(),EnrollmentReceipt::ExactRetry);
+    l.cancel(other.challenge,100).unwrap();
+}
+
+#[test]
+fn retained_challenge_capacity_includes_cancelled_entries() {
+    let c=context();let a=anchor(&c);
+    let mut l=EnrollmentLedger::initialize(Connection::open_in_memory().unwrap(),a).unwrap();
+    for n in 1u16..=256 {
+        let mut challenge=[0;32];challenge[..2].copy_from_slice(&n.to_be_bytes());
+        let next=EnrollmentContext{challenge,..c};
+        l.begin(&next,100,200).unwrap();
+        l.cancel(challenge,100).unwrap();
+    }
+    assert!(matches!(l.begin(&c,100,200),Err(EnrollmentLedgerError::Capacity)));
+    let mut challenge=[0;32];challenge[..2].copy_from_slice(&1u16.to_be_bytes());
+    assert!(matches!(l.begin(&EnrollmentContext{challenge,..c},100,200),Err(EnrollmentLedgerError::State)));
+}
