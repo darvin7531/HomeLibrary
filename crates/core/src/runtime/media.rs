@@ -32,3 +32,16 @@ impl RuntimeHandle{
   self.submit(Lane::Bulk,move|lib|lib.asset_range(anchor,edition,offset,len))
  }
 }
+
+impl RuntimeHandle{
+ pub fn publish_local_media(&self,anchor:EnrollmentAnchor,device:DeviceId,seed:[u8;32],id:Uuid)->Result<Ticket<AssetManifest>>{
+  let key=SigningKey::from_bytes(&seed);
+  self.submit(Lane::Bulk,move|lib|lib.publish_local_media(anchor,device,&key,id))
+ }
+ pub fn shared_media_page(&self,anchor:EnrollmentAnchor,after:Uuid,limit:usize)->Result<Ticket<crate::media::SharedMediaPage>>{
+  self.submit(Lane::Bulk,move|lib|lib.shared_media_page(anchor,after,limit))
+ }
+ pub fn attach_shared_media(&self,anchor:EnrollmentAnchor,id:Uuid)->Result<Ticket<crate::local_media::LocalMedia>>{
+  self.submit(Lane::Bulk,move|lib|lib.attach_shared_media(anchor,id))
+ }
+}

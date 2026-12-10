@@ -2,6 +2,7 @@
   import {onMount} from 'svelte';
   import NetworkPanel from './NetworkPanel.svelte';
   import PairingPanel from './PairingPanel.svelte';
+  import SharedCatalogPanel from './SharedCatalogPanel.svelte';
   import {client,type Book,type Cursor,type Position,type MediaItem,type AudioStatus,type AudioAction,type Chapter,type PdfPage,type Metadata,type LocalIdentity} from './client';
   import {pageStarts,PAGE_CHARS,type PageStart} from './reader';
   import {readRecent,writeRecent,touchRecent,recentKey,type Recent} from './recent';
@@ -227,6 +228,7 @@
       {/if}
       <PairingPanel onJoined={openDevices}/>
       <NetworkPanel {identity}/>
+      <SharedCatalogPanel onAttached={(item)=>{if(!media.some(m=>m.id===item.id))media=[...media,item];}}/>
     {:else}
       <section class="hero">
         <div><p class="eyebrow">{route==='home'?'В СВОЁМ ТЕМПЕ':'ВАШИ КНИГИ'}</p><h1>{route==='home'?'Время для чтения':'Библиотека'}</h1><p>Все ваши истории в одном месте, даже без интернета.</p></div>

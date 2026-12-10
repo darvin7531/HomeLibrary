@@ -69,3 +69,123 @@ impl Library{
   let m=self.asset_manifest(anchor,edition)?;self.media_store()?.read(&m,offset,len)
  }
 }
+
+
+use crate::{catalog::{Field,Value,LocalCatalogCommand,ParentContext,MAX_METADATA_TEXT_BYTES},local_media::LocalMedia,storage::local_media::LocalIndex,media::{SharedMediaEntry,SharedMediaPage}};
+use sha2::{Digest,Sha256};
+use std::collections::BTreeMap;
+
+// Stable, domain-separated local publication IDs, so exact retry cannot
+// allocate a second work or a second edition for the same local item.
+fn publication_id(id:Uuid,tag:&[u8])->Uuid{
+ let mut h=Sha256::new();h.update(b"HomeLibrary/local-media-publication/v1\0");h.update(tag);h.update(id.as_bytes());
+ let mut bytes=[0;16];bytes.copy_from_slice(&h.finalize()[..16]);bytes[6]=(bytes[6]&15)|0x80;bytes[8]=(bytes[8]&63)|0x80;Uuid::from_bytes(bytes)
+}
+impl Library{
+ /// Only accepted, signed creation facts are used for this initial
+ /// bibliographic snapshot, never unsigned changes in the projection.
+ fn signed_create(&self,anchor:&EnrollmentAnchor,entity:EntityId)->Result<Option<(OpId,DeviceId,crate::catalog::Fields)>>{
+  let state=self.mixed_replay(anchor.scope())?;
+  let Some(catalog)=state.catalog()else{return Err(Error::Invalid("catalog incomplete".into()));};
+  let Some(view)=catalog.entities.get(&entity)else{return Ok(None);};
+  if view.visible_generation().is_none(){return Err(Error::Invalid("shared identity is hidden or conflicted".into()));}
+  let creation=view.creation;
+  let ledger=self.enrollment_ledger(anchor.clone())?;
+  let page=ledger.signed_page(creation.origin,creation.seq-1,1).map_err(ledger_error)?;
+  let proof=page.first().ok_or_else(||Error::Integrity("missing signed catalog creation".into()))?;
+  let op=decode_mixed(anchor.scope(),&proof.record).map_err(|e|Error::Integrity(e.to_string()))?;
+  if state.accepted().get(&creation)!=Some(&op){return Err(Error::Integrity("catalog creation not accepted".into()));}
+  if let MixedOperation::Catalog(e)=op{
+   if let CatalogEvent::Create{entity:key,fields,..}=e.fact.event{
+    if key==entity{return Ok(Some((creation,proof.author,fields)));}
+   }
+  }
+  Err(Error::Integrity("catalog creation mismatch".into()))
+ }
+ pub fn publish_local_media(&mut self,anchor:EnrollmentAnchor,device:DeviceId,key:&SigningKey,id:Uuid)->Result<AssetManifest>{
+  if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}
+  let index=LocalIndex::open(&self.root)?;let item=index.get(id)?;let metadata=index.metadata(id)?;
+  if item.format==MediaFormat::Txt{return Err(Error::Invalid("use TXT publication flow".into()));}
+  let store=self.media_store()?;store.verified_local(&item.hash,item.bytes)?;
+  let local=Uuid::parse_str(&self.identity()?.origin_id).map_err(|_|Error::Integrity("local origin".into()))?;
+  let ledger=self.enrollment_ledger(anchor.clone())?;
+  if !ledger.members().map_err(ledger_error)?.iter().any(|e|e.context.device==device&&e.context.origin==local&&e.context.device_key==key.verifying_key().to_bytes()){
+   return Err(Error::Invalid("not the enrolled local signer".into()));
+  }
+  if let Some(m)=store.get(id)?{
+   self.verify_asset(&anchor,&m)?;
+   if m.author!=device||m.hash!=item.hash||m.size!=item.bytes||m.format!=item.format{return Err(Error::Integrity("published asset differs from local media".into()));}
+   return Ok(m);
+  }
+  let work=EntityId{kind:EntityKind::Work,id:publication_id(id,b"work")};
+  let edition=EntityId{kind:EntityKind::Edition,id};
+  let generation=if let Some((creation,author,_))=self.signed_create(&anchor,work)?{
+   if author!=device||creation.origin!=local{return Err(Error::Integrity("publication work collision".into()));}creation
+  }else{
+   let mut fields=BTreeMap::new();
+   for (field,value) in [(Field::Title,metadata.title),(Field::Author,metadata.author),(Field::Description,metadata.description)]{
+    if value.len()>MAX_METADATA_TEXT_BYTES{return Err(Error::Invalid("shared metadata exceeds 4096 bytes per field".into()));}
+    if !value.is_empty(){fields.insert(field,Value::Text(value));}
+   }
+   let p=self.append_signed_catalog(anchor.clone(),device,key,publication_id(id,b"work-request"),&LocalCatalogCommand::Create{entity:work,parent:None,fields})?;
+   decode_mixed(anchor.scope(),&p.record).map_err(|e|Error::Integrity(e.to_string()))?.id()
+  };
+  if self.signed_create(&anchor,edition)?.is_none(){
+   self.append_signed_catalog(anchor.clone(),device,key,publication_id(id,b"edition-request"),&LocalCatalogCommand::Create{
+    entity:edition,parent:Some(ParentContext{work,generation}),fields:BTreeMap::new()})?;
+  }
+  let state=self.mixed_replay(anchor.scope())?;
+  let v=state.catalog().and_then(|c|c.entities.get(&edition)).ok_or_else(||Error::Integrity("edition not accepted".into()))?;
+  if v.parent!=Some(work){return Err(Error::Integrity("publication edition parent collision".into()));}
+  let (creation,author,pubkey)=self.asset_creation(&anchor,id)?;
+  if author!=device||creation.origin!=local||pubkey!=key.verifying_key().to_bytes(){return Err(Error::Invalid("publication edition ownership mismatch".into()));}
+  let mut m=AssetManifest{scope:anchor.scope(),authority:anchor.authority(),author,creation,edition:id,size:item.bytes,hash:item.hash,format:item.format,signature:[0;64]};
+  m.signature=key.sign(&m.message()?).to_bytes();self.verify_asset(&anchor,&m)?;store.remember(&m)?;Ok(m)
+ }
+ pub fn shared_media_page(&self,anchor:EnrollmentAnchor,after:Uuid,limit:usize)->Result<SharedMediaPage>{
+  if !(1..=32).contains(&limit){return Err(Error::Invalid("shared media page limit".into()));}
+  self.enrollment_ledger(anchor.clone())?;
+  let state=self.mixed_replay(anchor.scope())?;
+  let catalog=state.catalog().ok_or_else(||Error::Invalid("catalog incomplete".into()))?;
+  let store=self.media_store()?;
+  let index=if self.root.join("local-media.db").try_exists()?{Some(LocalIndex::open(&self.root)?)}else{None};
+  let mut items=Vec::new();
+  for (entity,view) in &catalog.entities{
+   if entity.kind!=EntityKind::Edition||entity.id<=after||view.visible_generation().is_none(){continue;}
+   self.asset_creation(&anchor,entity.id)?;
+   let parent=view.parent.ok_or_else(||Error::Integrity("edition parent missing".into()))?;
+   let (_,_,fields)=self.signed_create(&anchor,parent)?.ok_or_else(||Error::Integrity("work missing".into()))?;
+   let field=|f:Field|match fields.get(&f){Some(Value::Text(t))=>t.clone(),_=>String::new()};
+   let title=field(Field::Title);if title.trim().is_empty(){return Err(Error::Invalid("shared title missing".into()));}
+   let mut item=SharedMediaEntry{edition:entity.id,title,author:field(Field::Author),format:None,bytes:None,available:false,local:false};
+   if let Some(m)=store.get(entity.id)?{
+    self.verify_asset(&anchor,&m)?;
+    item.format=Some(m.format);item.bytes=Some(m.size);item.available=store.available(&m)?;
+    if let Some(index)=&index{
+     item.local=index.by_hash(&m.hash,m.format)?.is_some_and(|x|x.id==m.edition&&x.bytes==m.size);
+    }
+   }
+   items.push(item);if items.len()>limit{break;}
+  }
+  let next=if items.len()>limit{items.pop();items.last().map(|x|x.edition)}else{None};Ok(SharedMediaPage{items,next})
+ }
+ /// Explicit attach to the native reader index after verified download.
+ /// Same ID and bytes are idempotent; hash/ID collisions never overwrite.
+ pub fn attach_shared_media(&self,anchor:EnrollmentAnchor,id:Uuid)->Result<LocalMedia>{
+  let m=self.asset_manifest(anchor.clone(),id)?;
+  if m.format==MediaFormat::Txt{return Err(Error::Invalid("TXT uses a separate reader path".into()));}
+  let store=self.media_store()?;store.verified_local(&m.hash,m.size)?;
+  let state=self.mixed_replay(anchor.scope())?;
+  let work=state.catalog().and_then(|c|c.entities.get(&EntityId{kind:EntityKind::Edition,id})).and_then(|e|e.parent).ok_or_else(||Error::Integrity("edition work missing".into()))?;
+  let (_,_,fields)=self.signed_create(&anchor,work)?.ok_or_else(||Error::Integrity("work missing".into()))?;
+  let Some(Value::Text(title))=fields.get(&Field::Title)else{return Err(Error::Invalid("shared title missing".into()));};
+  let mut index=LocalIndex::open(&self.root)?;
+  if let Some(old)=index.by_hash(&m.hash,m.format)?{
+   if old.id!=id||old.bytes!=m.size{return Err(Error::Invalid("same content already imported with another local ID".into()));}return Ok(old);
+  }
+  let field=|f:Field|match fields.get(&f){Some(Value::Text(t))=>t.clone(),_=>String::new()};
+  let metadata=crate::local_media::MediaMetadata{title:title.clone(),author:field(Field::Author),description:field(Field::Description),revision:0}.checked()?;
+  let item=LocalMedia{id,title:metadata.title.clone(),format:m.format,hash:m.hash,bytes:m.size,position_ms:0,revision:0};
+  index.insert_shared(&item,metadata)?;Ok(item)
+ }
+}
