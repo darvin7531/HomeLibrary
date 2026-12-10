@@ -375,6 +375,8 @@ fn published_local_audio_reaches_second_device_reader_catalog() {
     guest.join_shared_library(anchor.clone(),&plan).unwrap();
     let local=host.import_local_media(&path).unwrap();
     let edition=local.id;
+    let metadata=host.local_media_metadata(edition).unwrap();
+    host.save_local_media_metadata(edition,homelibrary_core::local_media::MediaMetadata{author:"Test author".into(),description:"Test description".into(),..metadata}).unwrap();
     let manifest=host.publish_local_media(anchor.clone(),ea.context.device,&ka,edition).unwrap();
     assert_eq!(manifest.hash,local.hash);
     assert_eq!(host.publish_local_media(anchor.clone(),ea.context.device,&ka,edition).unwrap(),manifest);
@@ -419,6 +421,8 @@ fn published_local_audio_reaches_second_device_reader_catalog() {
     assert_eq!(actual,bytes);
     let item=guest.handle().attach_shared_media(anchor.clone(),edition).unwrap().wait().unwrap();
     assert_eq!(item.id,edition);assert_eq!(item.hash,local.hash);
+    let meta=guest.handle().local_media_metadata(edition).unwrap().wait().unwrap();
+    assert_eq!(meta.author,"Test author");assert_eq!(meta.description,"Test description");
     let (_,source)=guest.handle().local_audio_source(edition).unwrap().wait().unwrap();
     assert_eq!(std::fs::read(source).unwrap(),bytes);
     assert_eq!(guest.handle().attach_shared_media(anchor.clone(),edition).unwrap().wait().unwrap(),item);
