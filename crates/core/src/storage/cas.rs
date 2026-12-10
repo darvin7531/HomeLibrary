@@ -154,6 +154,34 @@ impl Cas {
         Self::verify_text(&self.path(hash)?, hash, bytes)
     }
 
+    /// Publish an already downloaded bounded TXT. No path supplied by peer.
+    pub(crate) fn publish_download(&self,hash:&str,bytes:i64,data:&[u8])->Result<()> {
+        let destination=self.path(hash)?;
+        if bytes<=0 || bytes as u64>MAX_TEXT || data.len() as i64!=bytes ||
+            format!("{:x}",Sha256::digest(data))!=hash || std::str::from_utf8(data).is_err(){
+            return Err(Error::Integrity("downloaded TXT does not match signed coordinate".into()));
+        }
+        match self.read_text(hash,bytes){
+            Ok(_)=>return Ok(()),
+            Err(Error::Io(e)) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Err(e)=>return Err(e),
+        }
+        self.policy.check_limit(bytes as u64)?;
+        self.policy.check_space(&self.staging,bytes as u64)?;
+        let mut stage=NamedTempFile::new_in(&self.staging)?;
+        stage.write_all(data)?;
+        stage.as_file().sync_all()?;
+        match fs::hard_link(stage.path(),&destination){
+            Ok(())=>{},
+            Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},
+            Err(e)=>return Err(e.into()),
+        }
+        self.read_text(hash,bytes)?;
+        File::open(destination)?.sync_all()?;
+        super::sync_dir(&self.objects)?;
+        Ok(())
+    }
+
     fn verify_text(path: &Path, hash: &str, bytes: i64) -> Result<String> {
         if bytes <= 0 || bytes as u64 > MAX_TEXT {
             return Err(Error::Integrity("invalid stored TXT size".into()));

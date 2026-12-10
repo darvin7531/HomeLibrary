@@ -154,3 +154,64 @@ fn managed_listener_and_periodic_sync_exchange_both_directions() {
     drop(client_peer);
     host.shutdown().unwrap();guest.shutdown().unwrap();
 }
+
+
+#[test]
+fn shared_txt_download_preserves_catalog_identity_and_bytes() {
+    use sha2::{Digest,Sha256};
+    let a=tempfile::tempdir().unwrap();let b=tempfile::tempdir().unwrap();let certs=tempfile::tempdir().unwrap();
+    let source=tempfile::tempdir().unwrap();
+    let path=source.path().join("Shared.txt");
+    let text="Книга для синхронизации.\n".repeat(15000);
+    std::fs::write(&path,&text).unwrap();
+    let mut host=Library::open(a.path()).unwrap();let mut guest=Library::open(b.path()).unwrap();
+    let book=host.import_txt(&path).unwrap();
+    let edition=Uuid::parse_str(&book.edition_id).unwrap();
+    let scope=host.init_history().unwrap();
+    let profile=Uuid::parse_str(&host.identity().unwrap().profile_id).unwrap();
+    let oa=Uuid::parse_str(&host.identity().unwrap().origin_id).unwrap();
+    let ob=Uuid::parse_str(&guest.identity().unwrap().origin_id).unwrap();
+    let owner=SigningKey::from_bytes(&[6;32]);let ka=SigningKey::from_bytes(&[7;32]);let kb=SigningKey::from_bytes(&[8;32]);
+    let anchor=EnrollmentAnchor::new(scope,AuthorityId(u(10)),owner.verifying_key().to_bytes()).unwrap();
+    let ea=approve(&anchor,&owner,&ka,oa,11);let eb=approve(&anchor,&owner,&kb,ob,13);
+    host.initialize_enrollment(anchor.clone()).unwrap();
+    for e in [ea,eb] {
+        host.begin_enrollment(anchor.clone(),e.context,300).unwrap();
+        host.commit_enrollment(anchor.clone(),e.context,e).unwrap();
+    }
+    let plan=SharedLibraryJoin{profile,local:eb.context,members:host.enrollment_members(anchor.clone()).unwrap()};
+    guest.join_shared_library(anchor.clone(),&plan).unwrap();
+    let work=EntityId{kind:EntityKind::Work,id:u(20)};
+    host.append_signed_catalog(anchor.clone(),ea.context.device,&ka,u(21),&LocalCatalogCommand::Create{
+        entity:work,parent:None,fields:BTreeMap::from([(Field::Title,Value::Text("Shared".into()))])}).unwrap();
+    host.append_signed_catalog(anchor.clone(),ea.context.device,&ka,u(22),&LocalCatalogCommand::Create{
+        entity:EntityId{kind:EntityKind::Edition,id:edition},
+        parent:Some(ParentContext{work,generation:OpId{origin:oa,seq:1}}),fields:BTreeMap::new()}).unwrap();
+    let hash:[u8;32]=Sha256::digest(text.as_bytes()).into();
+    let run=OpId{origin:oa,seq:3};
+    host.append_signed_history(anchor.clone(),ea.context.device,&ka,u(23),&LocalHistoryCommand::Record(
+        Event::RunStarted{profile,run:u(24),kind:RunKind::Initial,
+            space:TextSpace{edition,resource_hash:hash,byte_len:text.len() as u64}})).unwrap();
+    drop(host);drop(guest);
+    let host=Runtime::start(a.path(),RuntimeConfig::default()).unwrap();
+    let guest=Runtime::start(b.path(),RuntimeConfig::default()).unwrap();
+    let server_peer=LanPeer::new(host.handle(),anchor.clone(),ea.context.device,ka).unwrap();
+    let client_peer=LanPeer::new(guest.handle(),anchor.clone(),eb.context.device,kb).unwrap();
+    let (client_tls,server_tls)=tls(certs.path());
+    let listener=LanListener::start(std::sync::Arc::new(server_peer),server_tls,"127.0.0.1:0".parse().unwrap()).unwrap();
+    let endpoint=LanEndpoint{address:listener.local_addr(),name:ServerName::try_from("localhost").unwrap(),device:ea.context.device};
+    assert!(client_peer.download_shared_txt(&client_tls,&endpoint,run).is_err());
+    assert_eq!(client_peer.sync_from(&client_tls,&endpoint).unwrap().inserted,3);
+    assert!(guest.handle().install_shared_txt(anchor.clone(),run,vec![0;text.len()]).unwrap().wait().is_err());
+    let installed=client_peer.download_shared_txt(&client_tls,&endpoint,run).unwrap();
+    assert_eq!(installed.edition_id,edition.to_string());
+    assert_eq!(installed.hash,book.hash);
+    assert_eq!(guest.handle().read_shared_txt(anchor.clone(),run).unwrap().wait().unwrap(),text);
+    assert_eq!(client_peer.download_shared_txt(&client_tls,&endpoint,run).unwrap(),installed);
+    listener.shutdown().unwrap();
+    drop(client_peer);
+    host.shutdown().unwrap();guest.shutdown().unwrap();
+    let guest=Library::open(b.path()).unwrap();
+    assert_eq!(guest.list().unwrap(),vec![installed]);
+    assert_eq!(guest.read_shared_txt(anchor,run).unwrap(),text);
+}
