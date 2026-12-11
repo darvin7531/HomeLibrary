@@ -228,7 +228,7 @@
       {/if}
       <PairingPanel onJoined={openDevices}/>
       <NetworkPanel {identity}/>
-      <SharedCatalogPanel onAttached={(item)=>{if(!media.some(m=>m.id===item.id))media=[...media,item];}}/>
+      <SharedCatalogPanel onAttached={(item)=>{if(!media.some(m=>m.id===item.id))media=[...media,item];}} onTxtAttached={(book)=>{if(!books.some(b=>b.edition_id===book.edition_id))books=[...books,book];}}/>
     {:else}
       <section class="hero">
         <div><p class="eyebrow">{route==='home'?'В СВОЁМ ТЕМПЕ':'ВАШИ КНИГИ'}</p><h1>{route==='home'?'Время для чтения':'Библиотека'}</h1><p>Все ваши истории в одном месте, даже без интернета.</p></div>
