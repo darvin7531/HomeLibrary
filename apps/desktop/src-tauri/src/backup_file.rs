@@ -119,7 +119,8 @@ pub(super) async fn backup_export(app:AppHandle)->CommandResult<Option<Report>>{
   {
    use tauri_plugin_fs::{FsExt,OpenOptions as SafOptions,FilePath};
    if !matches!(&picked,FilePath::Url(u) if u.scheme()=="content"){return Err("Expected Android document URI".into());}
-   let mut out=app.fs().open(picked,SafOptions::new().write(true).truncate(true)).map_err(err)?;
+   let mut options=SafOptions::new();options.write(true).truncate(true);
+   let mut out=app.fs().open(picked,options).map_err(err)?;
    if backup_bundle::write_snapshot(&snapshot,&mut out,DiskPolicy::default()).map_err(err)?!=report{return Err("Export report changed".into());}
    out.flush().map_err(err)?;out.sync_all().map_err(err)?;
   }
