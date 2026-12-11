@@ -10,6 +10,7 @@ import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import com.google.common.util.concurrent.ListenableFuture
 
@@ -72,7 +73,7 @@ class AudioPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun availability(invoke: Invoke) {
         main.post {
-            val result = app.tauri.plugin.JSObject()
+            val result = JSObject()
             result.put("available", PlaybackService.instance != null)
             invoke.resolve(result)
         }
