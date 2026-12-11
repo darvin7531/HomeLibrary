@@ -113,6 +113,11 @@ impl Library{
  /// path as binary media, without creating an artificial reading run.
  pub fn publish_local_txt(&mut self,anchor:EnrollmentAnchor,device:DeviceId,key:&SigningKey,id:Uuid)->Result<AssetManifest>{
   let book=self.db.get(&id.to_string())?;
+  if !(1..=crate::transfer::MAX_SHARED_TXT_BYTES).contains(&(book.bytes as u64)){return Err(Error::Invalid("TXT transfer size limit".into()));}
+  let local=Uuid::parse_str(&self.identity()?.origin_id).map_err(|_|Error::Integrity("local origin".into()))?;
+  if !self.enrollment_ledger(anchor.clone())?.members().map_err(ledger_error)?.iter().any(|e|e.context.device==device&&e.context.origin==local&&e.context.device_key==key.verifying_key().to_bytes()){
+   return Err(Error::Invalid("not the enrolled local signer".into()));
+  }
   let text=self.cas.read_text(&book.hash,book.bytes)?;
   let hash:[u8;32]=Sha256::digest(text.as_bytes()).into();
   let item=LocalMedia{id,title:book.title.clone(),format:MediaFormat::Txt,hash,bytes:text.len() as u64,position_ms:0,revision:0};
@@ -229,7 +234,7 @@ impl Library{
   let work=state.catalog().and_then(|c|c.entities.get(&EntityId{kind:EntityKind::Edition,id})).and_then(|e|e.parent).ok_or_else(||Error::Integrity("edition work missing".into()))?;
   let (_,_,fields)=self.signed_create(&anchor,work)?.ok_or_else(||Error::Integrity("work missing".into()))?;
   let Some(Value::Text(title))=fields.get(&Field::Title)else{return Err(Error::Invalid("shared title missing".into()));};
-  self.db.manifest_txt_present(id,m.size as i64,&hash)?;
+  self.db.check_manifest_txt(id,m.size as i64,&hash)?;
   self.cas.publish_download(&hash,m.size as i64,&data)?;
   self.db.attach_manifest_txt(id,work.id,title,m.size as i64,&hash)
  }
