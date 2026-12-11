@@ -51,6 +51,9 @@ fn preflight(r:&mut (impl Read+Seek))->CommandResult<usize>{
   if at>directory_end{return Err(invalid("central directory record outside bounds"));}
  }
  if at!=directory_end{return Err(invalid("central directory count mismatch"));}
+ r.seek(SeekFrom::Start(0)).map_err(err)?;
+ let mut magic=[0;4];r.read_exact(&mut magic).map_err(err)?;
+ if magic!=[0x50,0x4b,3,4]&&!(count==0&&magic==[0x50,0x4b,5,6]){return Err(invalid("unsupported prefixed archive"));}
  r.seek(SeekFrom::Start(0)).map_err(err)?;Ok(count)
 }
 fn safe_name(name:&str,directory:bool)->CommandResult<&str>{
