@@ -4,7 +4,7 @@
   import NetworkPanel from './NetworkPanel.svelte';
   import PairingPanel from './PairingPanel.svelte';
   import SharedCatalogPanel from './SharedCatalogPanel.svelte';
-  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioImportBatch,type Audiobook,type AudioStatus,type AudioAction,type Chapter,type PdfPage,type Metadata,type LocalIdentity,type PlatformCapabilities} from './client';
+  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioImportBatch,type Audiobook,type AudioStatus,type EmbeddedChapters,type AudioAction,type Chapter,type PdfPage,type Metadata,type LocalIdentity,type PlatformCapabilities} from './client';
   import {pageStarts,PAGE_CHARS,type PageStart} from './reader';
   import {readRecent,writeRecent,touchRecent,recentKey,type Recent} from './recent';
   import {DEFAULT_READER_SETTINGS,READER_FONTS,READER_WIDTHS,READER_SIZES,READER_SPACINGS,normalizeReaderSettings,readReaderSettings,writeReaderSettings,type ReaderSettings} from './reader-settings';
@@ -67,6 +67,32 @@
   }
   let audio=$state<AudioStatus|null>(null);
   let audioBusy=$state(false);
+  let embedded=$state<{id:string;data:EmbeddedChapters}|null>(null);
+  let embeddedLoading=$state(false);
+  let embeddedError=$state('');
+  let embeddedRequest=0;
+  let embeddedEdition='';
+  function resetEmbedded(id:string){
+    if(embeddedEdition===id)return;
+    embeddedEdition=id;embeddedRequest++;embedded=null;embeddedLoading=false;embeddedError='';
+  }
+  async function loadEmbedded(){
+    if(!audio||embeddedLoading||audioBusy)return;
+    const id=audio.id;const request=++embeddedRequest;
+    embeddedLoading=true;embeddedError='';
+    try{
+      const data=await client.audioChapters(id);
+      if(request===embeddedRequest&&audio?.id===id)embedded={id,data};
+    }catch(e){if(request===embeddedRequest&&audio?.id===id)embeddedError=String(e);}
+    finally{if(request===embeddedRequest)embeddedLoading=false;}
+  }
+  let usableEmbedded=$derived(embedded&&audio&&embedded.id===audio.id&&audio.duration_ms!==null
+    ?embedded.data.chapters.filter(c=>Number.isSafeInteger(c.start_ms)&&c.start_ms>=0&&c.start_ms<audio!.duration_ms!):[]);
+  let currentEmbedded=$derived(audio?usableEmbedded.filter(c=>c.start_ms<=audio!.position_ms).at(-1)?.start_ms:undefined);
+  function seekEmbedded(start:number){
+    if(!audio||embedded?.id!==audio.id||!usableEmbedded.some(c=>c.start_ms===start))return;
+    void audioCommand('seek',start);
+  }
   let audioPreferences=$state<AudioPreferences>({...DEFAULT_AUDIO_PREFERENCES});
   let audioPreferencesWarning=$state('');
   function setSkip(direction:'back'|'forward',seconds:number){
@@ -156,11 +182,12 @@
   async function audioCommand(command:AudioAction,position?:number,value?:number){
     if(audioBusy||!audio)return;
     audioBusy=true;audioError='';
-    try{await updateAudioStatus(await client.audioControl(command,position,value));}
+    try{await updateAudioStatus(await client.audioControl(command,position,value,command==='status'?undefined:audio.id));}
     catch(e){if(!String(e).includes('Audio chapter transition in progress'))audioError=String(e);}
     finally{audioBusy=false;}
   }
   async function updateAudioStatus(result:AudioStatus){
+    resetEmbedded(result.id);
     audio=result;
     const group=result.group;
     if(!group){activeAudiobook=null;return;}
@@ -173,7 +200,7 @@
     audiobooks=audiobooks.map(b=>b.id===book.id?book:b);
   }
   function closeAudio(){if(audioBusy)return;audioBusy=true;audioError='';
-    void client.audioClose().then(()=>{audio=null;activeAudiobook=null;}).catch(e=>{audioError=String(e);}).finally(()=>{audioBusy=false;});}
+    void client.audioClose().then(()=>{audio=null;activeAudiobook=null;resetEmbedded('');}).catch(e=>{audioError=String(e);}).finally(()=>{audioBusy=false;});}
   function openMedia(item:MediaItem){
     if(!platform||(item.audio&&!platform.audio)||(item.format==='pdf'&&!platform.pdf)){notice='Этот формат пока не поддерживается на данной платформе.';return;}
     if(!item.audio){
@@ -198,7 +225,7 @@
     audioBusy=true;audioError='';
     activeAudiobook=null;
     void client.audioOpen(item.id).then(result=>{
-      audio=result;activeAudiobook=null;remember({kind:'media',item});
+      resetEmbedded(result.id);audio=result;activeAudiobook=null;remember({kind:'media',item});
       if(audioTimer===undefined)audioTimer=setInterval(()=>{if(audio&&!audioBusy)void audioCommand('status');},2500);
     }).catch(e=>{audio=null;audioError=String(e);}).finally(()=>{audioBusy=false;});
   }
@@ -494,6 +521,28 @@
             </div>
           </div>
         {/if}
+        <details class="audio-options" ontoggle={(e)=>{if(e.currentTarget.open&&!embedded&&!embeddedLoading&&!embeddedError)void loadEmbedded();}}>
+          <summary>Оглавление файла{#if currentEmbedded!==undefined} · {usableEmbedded.find(c=>c.start_ms===currentEmbedded)?.title??''}{/if}</summary>
+          {#if embeddedLoading}<p role="status">Чтение метаданных…</p>
+          {:else if embeddedError}<p role="alert">{embeddedError}</p><button class="secondary" disabled={audioBusy} onclick={()=>void loadEmbedded()}>Повторить</button>
+          {:else if embedded?.id===audio.id}
+            {#if embedded.data.kind==='nero'&&embedded.data.chapters.length}
+              {#if audio.duration_ms===null}<p>Длительность пока неизвестна. Дождитесь подготовки аудио.</p>
+              {:else if usableEmbedded.length}
+                <label>Перейти к встроенной главе
+                  <select aria-label="Встроенная глава" value={currentEmbedded===undefined?'':String(currentEmbedded)} disabled={audioBusy}
+                    onchange={(e)=>{if(e.currentTarget.value!=='')seekEmbedded(Number(e.currentTarget.value));}}>
+                    <option value="" disabled>Выберите главу…</option>
+                    {#each usableEmbedded as chapter (chapter.start_ms)}
+                      <option value={String(chapter.start_ms)}>{time(chapter.start_ms)} · {chapter.title}</option>
+                    {/each}
+                  </select>
+                </label>
+                {#if usableEmbedded.length!==embedded.data.chapters.length}<p>Некоторые отметки находятся за пределами длительности файла и скрыты.</p>{/if}
+              {:else}<p>Нет глав в пределах длительности файла.</p>{/if}
+            {:else}<p>{embedded.data.kind==='unsupported_format'?'Встроенные главы этого формата пока не поддерживаются.':'Поддерживаемое оглавление Nero не найдено. Главы QuickTime пока не извлекаются.'}</p>{/if}
+          {:else}<button class="secondary" disabled={audioBusy||embeddedLoading} onclick={()=>void loadEmbedded()}>Загрузить оглавление</button>{/if}
+        </details>
         <details class="audio-options">
           <summary>Скорость {audio.speed_percent/100}× · {audio.sleep_remaining_ms===null?'Таймер выключен':'Сон через '+time(audio.sleep_remaining_ms)}</summary>
           <div class="audio-settings-grid">
