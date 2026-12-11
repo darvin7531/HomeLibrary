@@ -42,3 +42,19 @@ pub(crate) fn check_members(members:&[ArchiveMember])->Result<()>{
  for m in members{m.check()?;if !indices.insert(m.index)||!names.insert(&m.name){return Err(Error::Invalid("duplicate archive member identity".into()));}}
  Ok(())
 }
+
+
+/// Native read intent. A request to play audio cannot restore a PDF or TXT.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum ArchiveReadKind{Txt,Audio,Ebook,Pdf}
+impl ArchiveReadKind{
+ pub(crate) fn accepts(self,format:MediaFormat)->bool{match self{
+  Self::Txt=>format==MediaFormat::Txt,Self::Audio=>format.is_audio(),
+  Self::Ebook=>format.is_ebook(),Self::Pdf=>format==MediaFormat::Pdf
+ }}
+}
+/// Trusted native worker only. Paths never cross frontend IPC.
+#[derive(Debug,Clone)]
+pub struct ArchiveRecovery{
+ pub source:ArchiveSource,pub archive_path:std::path::PathBuf,pub staging_dir:std::path::PathBuf
+}
