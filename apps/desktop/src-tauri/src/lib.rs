@@ -140,6 +140,8 @@ async fn import_media(app:AppHandle)->CommandResult<Option<MediaDto>>{
 async fn import_audio_batch(app:AppHandle)->CommandResult<Option<audio_import::Batch>>{
  let h=handle(&app);blocking(move||{
   let Some(picked)=app.dialog().file().add_filter("Аудиофайлы",audio_import::AUDIO_EXTENSIONS).blocking_pick_files()else{return Ok(None);};
+  if picked.is_empty(){return Ok(None);}
+  if picked.len()>audio_import::MAX_BATCH{return Err("select at most 128 audio files per import".into());}
   #[cfg(not(target_os="android"))]
   {
    let selected=picked.into_iter().map(|p|{
