@@ -151,6 +151,52 @@ mod tests{
  }
 
  #[test]
+ fn native_audio_samples_publish_only_accepted_durable_positions(){
+  use homelibrary_core::{Runtime,RuntimeConfig,pairing::{Offer,Request},media_bookmark::MediaCoordinate};
+  use crate::android_audio_checkpoint::Active;
+  let dir=tempfile::tempdir().unwrap();let src=tempfile::tempdir().unwrap();
+  let owner=Runtime::start(dir.path(),RuntimeConfig::default()).unwrap();let h=owner.handle();
+  let i=h.identity().unwrap().wait().unwrap();let scope=h.init_history().unwrap().wait().unwrap();
+  let authority=[1;32];let seed=[2;32];
+  let offer=Offer::new(scope,Uuid::parse_str(&i.profile_id).unwrap(),&authority).unwrap();
+  let anchor=offer.anchor().unwrap();h.initialize_enrollment(anchor.clone()).unwrap().wait().unwrap();
+  let req=Request::new(offer,Uuid::parse_str(&i.origin_id).unwrap(),&seed).unwrap();
+  pairing::commit_request(&h,&req,&authority).unwrap();
+  let file=src.path().join("native.mp3");std::fs::write(&file,b"test audio").unwrap();
+  let item=h.import_local_media(file).unwrap().wait().unwrap();let id=item.id;
+  h.publish_local_media(anchor.clone(),req.context.device,seed,id).unwrap().wait().unwrap();
+  let worker=AutoProgress::with_interval(h.clone(),Duration::from_millis(25)).unwrap();
+  let mut active=Active{token:"current".into(),item,handle:h.clone(),sequence:0,group:None,progress:Some(worker.queue())};
+  active.apply("current",1,100,1000).unwrap();
+  assert!(lock(&worker.state).queue.is_empty());
+  worker.enable(Credentials{anchor:anchor.clone(),device:req.context.device,seed}).unwrap();
+  active.apply("current",2,500,1000).unwrap();
+  active.apply("current",4,250,1000).unwrap(); // intentional rewind
+  active.apply("current",3,900,1000).unwrap(); // stale sample
+  assert!(active.apply("obsolete",5,700,1000).is_err());
+  assert!(active.apply("current",5,1001,1000).is_err());
+  let revision=active.item.revision;
+  active.apply("current",5,250,1000).unwrap();
+  assert_eq!(active.item.revision,revision);
+  let deadline=Instant::now()+Duration::from_secs(10);
+  let bookmarks=loop{
+   let b=h.media_bookmarks(anchor.clone(),id,MediaCoordinate::Audio{position_ms:0}).unwrap().wait().unwrap();
+   if b.iter().any(|b|b.position.coordinate==MediaCoordinate::Audio{position_ms:250}){break b;}
+   let status=lock(&worker.state).status();
+   assert_eq!(status.failed,0,"{:?}",status.last_error);assert!(Instant::now()<deadline);
+   thread::sleep(Duration::from_millis(10));
+  };
+  assert_eq!(bookmarks.len(),1);
+  assert_eq!(h.local_audio_source(id).unwrap().wait().unwrap().0.position_ms,250);
+  worker.disable();worker.shutdown();
+  active.apply("current",6,800,1000).unwrap();
+  assert!(lock(&worker.state).queue.is_empty());
+  assert_eq!(h.local_audio_source(id).unwrap().wait().unwrap().0.position_ms,800);
+  assert_eq!(h.media_bookmarks(anchor,id,MediaCoordinate::Audio{position_ms:0}).unwrap().wait().unwrap(),bookmarks);
+  drop(active);owner.shutdown().unwrap();
+ }
+
+ #[test]
  fn worker_publishes_saved_txt_with_real_runtime(){
   use homelibrary_core::{Runtime,RuntimeConfig,pairing::{Offer,Request}};
   let dir=tempfile::tempdir().unwrap();let src=tempfile::tempdir().unwrap();
