@@ -59,7 +59,9 @@
     if(!archiveResult||busy||audioBusy)return;
     const group=folder===undefined?undefined:archiveResult.audio_folders.find(g=>g.folder===folder);
     if(folder!==undefined&&!group)return;
-    const files=archiveResult.media.filter(m=>m.audio&&(!group||group.ids.includes(m.id)));
+    const audioFiles=archiveResult.media.filter(m=>m.audio);
+    // Folder order must be retained even if a duplicate appeared earlier in another folder.
+    const files=group?group.ids.map(id=>audioFiles.find(m=>m.id===id)).filter((m):m is MediaItem=>m!==undefined):audioFiles;
     const seen=new Set(draftChapters.map(c=>c.id));
     const added=files.filter(c=>{if(seen.has(c.id))return false;seen.add(c.id);return true;});
     if(draftChapters.length+added.length>512){notice='В аудиокниге может быть не более 512 глав. Освободите место в черновике.';return;}
