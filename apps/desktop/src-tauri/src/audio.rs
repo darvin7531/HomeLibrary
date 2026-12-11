@@ -7,12 +7,12 @@ use serde::Serialize;
 use tauri::{AppHandle,Manager};
 use uuid::Uuid;
 use std::{sync::{Arc,atomic::{AtomicBool,Ordering}},thread,time::{Duration,Instant}};
-use crate::audio_controls;
+use crate::{audio_controls,audio_group::{self,GroupCursor}};
 
-pub(super) struct Player {pipeline:gst::Pipeline,item:LocalMedia,playing:bool,ended:bool,speed_percent:u64,sleep_deadline:Option<Instant>}
+pub(super) struct Player {pipeline:gst::Pipeline,item:LocalMedia,playing:bool,ended:bool,speed_percent:u64,sleep_deadline:Option<Instant>,group:Option<GroupCursor>,advance_pending:bool,advance_error:Option<String>}
 impl Drop for Player{fn drop(&mut self){let _=self.pipeline.set_state(gst::State::Null);}}
 #[derive(Serialize)]
-pub(super) struct AudioStatus{id:String,title:String,position_ms:u64,duration_ms:Option<u64>,playing:bool,ended:bool,speed_percent:u64,sleep_remaining_ms:Option<u64>}
+pub(super) struct AudioStatus{id:String,title:String,position_ms:u64,duration_ms:Option<u64>,playing:bool,ended:bool,speed_percent:u64,sleep_remaining_ms:Option<u64>,group:Option<GroupCursor>}
 impl Player{
  pub(super) fn edition(&self)->Uuid{self.item.id}
  fn open(item:LocalMedia,path:&std::path::Path)->CommandResult<Self>{
@@ -26,7 +26,7 @@ impl Player{
    .map_err(err)?.downcast::<gst::Pipeline>().map_err(|_|"audio pipeline not created".to_string())?;
   let source=pipeline.by_name("source").ok_or("missing audio source")?;
   source.set_property("location",path.to_str().ok_or("non-UTF-8 media path")?);
-  let p=Self{pipeline,item,playing:false,ended:false,speed_percent:100,sleep_deadline:None};
+  let p=Self{pipeline,item,playing:false,ended:false,speed_percent:100,sleep_deadline:None,group:None,advance_pending:false,advance_error:None};
   p.pipeline.set_state(gst::State::Paused).map_err(err)?;
   let (result,state,_)=p.pipeline.state(gst::ClockTime::from_seconds(8));
   result.map_err(err)?;
@@ -64,7 +64,7 @@ impl Player{
  fn expire_sleep(&mut self,h:&RuntimeHandle,progress:&crate::auto_progress::AutoProgress)->CommandResult<()>{
   if self.sleep_deadline.is_some_and(|d|Instant::now()>=d){
    self.pipeline.set_state(gst::State::Paused).map_err(err)?;
-   self.playing=false;self.sleep_deadline=None;
+   self.playing=false;self.sleep_deadline=None;self.advance_pending=false;
    self.save_and_queue(h,progress)?;
   }
   Ok(())
@@ -73,8 +73,8 @@ impl Player{
   if let Some(bus)=self.pipeline.bus(){
    while let Some(msg)=bus.pop(){
     match msg.view(){
-     gst::MessageView::Error(e)=>{self.playing=false;let _=self.pipeline.set_state(gst::State::Paused);return Err(e.error().to_string());}
-     gst::MessageView::Eos(..)=>{self.playing=false;self.ended=true;}
+     gst::MessageView::Error(e)=>{self.playing=false;self.advance_pending=false;let _=self.pipeline.set_state(gst::State::Paused);return Err(e.error().to_string());}
+     gst::MessageView::Eos(..)=>{self.advance_pending=self.playing&&self.group.as_ref().is_some_and(GroupCursor::has_next);self.playing=false;self.ended=true;}
      _=>{}
     }
    }
@@ -98,7 +98,7 @@ impl Player{
   Ok(())
  }
  fn status(&self)->AudioStatus{AudioStatus{id:self.item.id.to_string(),title:self.item.title.clone(),
-  position_ms:self.position().unwrap_or(self.item.position_ms),duration_ms:self.duration(),playing:self.playing,ended:self.ended,speed_percent:self.speed_percent,sleep_remaining_ms:self.sleep_remaining()}}
+  position_ms:self.position().unwrap_or(self.item.position_ms),duration_ms:self.duration(),playing:self.playing,ended:self.ended,speed_percent:self.speed_percent,sleep_remaining_ms:self.sleep_remaining(),group:self.group.clone()}}
 }
 fn with_player(app:&AppHandle,f:impl FnOnce(&mut Option<Player>,&RuntimeHandle,&crate::auto_progress::AutoProgress)->CommandResult<AudioStatus>)->CommandResult<AudioStatus>{
  let s=app.state::<Desktop>();let mut p=s.player.lock().map_err(|_|"audio state unavailable")?;f(&mut p,&s.handle,&s.progress)
@@ -108,12 +108,63 @@ pub(super) async fn audio_open(app:AppHandle,id:String)->CommandResult<AudioStat
  let h=handle(&app);blocking(move||{
   let id=Uuid::parse_str(&id).map_err(err)?;
   with_player(&app,|slot,_,progress|{
-   if let Some(old)=slot.as_mut(){old.save_and_queue(&h,progress)?;}
+   if let Some(old)=slot.as_mut(){old.pipeline.set_state(gst::State::Paused).map_err(err)?;old.playing=false;old.advance_pending=false;old.save_and_queue(&h,progress)?;}
    let (item,path)=h.local_audio_source(id).map_err(err)?.wait().map_err(err)?;
    // Stop previous pipeline before acquiring a new output device.
    slot.take();
    let p=Player::open(item,&path)?;let status=p.status();*slot=Some(p);Ok(status)
   })
+ }).await
+}
+// Runs with the player slot locked; no UI timer is involved. Stop on any
+// verification/decoder error rather than skip an inaccessible chapter.
+fn advance(slot:&mut Option<Player>,h:&RuntimeHandle,progress:&crate::auto_progress::AutoProgress)->CommandResult<()>{
+ let Some(p)=slot.as_mut()else{return Ok(());};
+ if !p.advance_pending{return Ok(());}
+ p.advance_pending=false;
+ let result=(||->CommandResult<()>{
+  p.save_and_queue(h,progress)?;
+  let Some(group)=p.group.clone()else{return Ok(());};
+  if p.sleep_deadline.is_some_and(|d|Instant::now()>=d){p.expire_sleep(h,progress)?;return Ok(());}
+  let Some((next,item,path))=group.next(h,p.item.id)?else{return Ok(());};
+  let speed=p.speed_percent;let deadline=p.sleep_deadline;
+  p.pipeline.set_state(gst::State::Null).map_err(err)?;
+  let mut replacement=Player::open(item,&path)?;
+  replacement.group=Some(next);
+  replacement.sleep_deadline=deadline;
+  replacement.set_speed(speed)?;
+  if !deadline.is_some_and(|d|Instant::now()>=d){
+   replacement.pipeline.set_state(gst::State::Playing).map_err(err)?;
+   replacement.playing=true;
+  }else{replacement.sleep_deadline=None;}
+  *p=replacement;Ok(())
+ })();
+ if let Err(e)=result{p.advance_error=Some(e.clone());return Err(e);}
+ Ok(())
+}
+#[tauri::command]
+pub(super) async fn audio_open_group(app:AppHandle,id:String,target:Option<u32>,expected_revision:Option<u64>)->CommandResult<AudioStatus>{
+ let h=handle(&app);blocking(move||{
+  let id=Uuid::parse_str(&id).map_err(err)?;
+  with_player(&app,|slot,_,progress|{
+   if let Some(old)=slot.as_mut(){
+    old.pipeline.set_state(gst::State::Paused).map_err(err)?;
+    old.playing=false;old.advance_pending=false;old.save_and_queue(&h,progress)?;
+   }
+   let (group,item,path)=audio_group::open_group(&h,id,target,expected_revision)?;
+   let inherited=slot.as_ref().filter(|p|p.group.as_ref().is_some_and(|g|g.id==group.id))
+    .map(|p|(p.speed_percent,p.sleep_deadline));
+   slot.take();let mut p=Player::open(item,&path)?;
+   if let Some((speed,deadline))=inherited{p.set_speed(speed)?;p.sleep_deadline=deadline;}
+   p.group=Some(group);let status=p.status();*slot=Some(p);Ok(status)
+  })
+ }).await
+}
+#[tauri::command]
+pub(super) async fn audio_current(app:AppHandle)->CommandResult<Option<AudioStatus>>{
+ blocking(move||{
+  let state=app.state::<Desktop>();let slot=state.player.lock().map_err(|_|"audio state unavailable")?;
+  Ok(slot.as_ref().map(Player::status))
  }).await
 }
 #[tauri::command]
@@ -122,10 +173,11 @@ pub(super) async fn audio_control(app:AppHandle,action:String,position_ms:Option
   let p=slot.as_mut().ok_or("no audio selected")?;
   p.observe()?;
   p.expire_sleep(h,progress)?;
+  if action=="status"{if let Some(e)=p.advance_error.take(){return Err(e);}}
   match action.as_str(){
-   "play"=>{if p.ended{p.seek(0)?;p.ended=false;}p.pipeline.set_state(gst::State::Playing).map_err(err)?;p.playing=true;}
-   "pause"=>{p.pipeline.set_state(gst::State::Paused).map_err(err)?;p.playing=false;p.save_and_queue(h,progress)?;}
-   "seek"=>{p.seek(position_ms.ok_or("missing seek position")?)?;p.ended=false;}
+   "play"=>{p.advance_pending=false;if p.ended{p.seek(0)?;p.ended=false;}p.pipeline.set_state(gst::State::Playing).map_err(err)?;p.playing=true;}
+   "pause"=>{p.pipeline.set_state(gst::State::Paused).map_err(err)?;p.playing=false;p.advance_pending=false;p.save_and_queue(h,progress)?;}
+   "seek"=>{p.seek(position_ms.ok_or("missing seek position")?)?;p.ended=false;p.advance_pending=false;}
    "speed"=>{p.set_speed(audio_controls::speed(value)?)?;}
    "sleep"=>{p.set_sleep(audio_controls::sleep(value)?);}
    "status"=>{p.save_and_queue(h,progress)?;}
@@ -156,6 +208,7 @@ impl AudioWorker{
        })();
        if let Err(e)=result{eprintln!("Audio native checkpoint: {e}");}
       }
+      if let Err(e)=advance(&mut slot,&state.handle,&state.progress){eprintln!("Audiobook advance: {e}");}
      }
     }
     thread::park_timeout(Duration::from_millis(500));

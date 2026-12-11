@@ -24,6 +24,7 @@ import app.tauri.plugin.JSObject
 // No automatic playback or re-creation of a selection after a process restart.
 object AudioCheckpoint {
     external fun save(token: String, sequence: Long, position: Long, duration: Long): Boolean
+    external fun next(token: String, sequence: Long, duration: Long): Array<String>?
 }
 
 class PlaybackService : MediaSessionService() {
@@ -37,6 +38,11 @@ class PlaybackService : MediaSessionService() {
     private lateinit var session: MediaSession
     private val handler = Handler(Looper.getMainLooper())
     private var token: String? = null
+    private var hasNext = false
+    internal var transitioning = false
+        private set
+    private var destroyed = false
+    internal fun hasSelection(): Boolean = token != null && !destroyed
     private var sequence = 0L
     private var lastError: String? = null
     private var sleepDeadline: Long? = null
@@ -48,7 +54,7 @@ class PlaybackService : MediaSessionService() {
     private val tick = object : Runnable {
         override fun run() {
             expireSleep()
-            if (player.isPlaying || dirty) enqueueCheckpoint()
+            if (!transitioning && (player.isPlaying || dirty)) enqueueCheckpoint()
             handler.postDelayed(this, 2500)
         }
     }
@@ -67,7 +73,13 @@ class PlaybackService : MediaSessionService() {
                 dirty = true
                 enqueueCheckpoint()
             }
-            override fun onPlaybackStateChanged(playbackState: Int) { dirty = true; enqueueCheckpoint() }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                dirty = true
+                if (playbackState == Player.STATE_ENDED) {
+                    // Defer until the current Media3 event has completed.
+                    handler.post { advanceIfEnded() }
+                } else enqueueCheckpoint()
+            }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 lastError = error.errorCodeName
                 dirty = true
@@ -91,8 +103,12 @@ class PlaybackService : MediaSessionService() {
     private val sleepAction = Runnable { expireSleep() }
     private fun setSleep(minutes: Long) {
         require(minutes in listOf(0L, 5L, 10L, 15L, 30L, 45L, 60L))
+        setSleepRemaining(if (minutes == 0L) null else minutes * 60_000L)
+    }
+    private fun setSleepRemaining(ms: Long?) {
+        require(ms == null || ms in 0L..3_600_000L)
         handler.removeCallbacks(sleepAction)
-        sleepDeadline = if (minutes == 0L) null else SystemClock.elapsedRealtime() + minutes * 60_000L
+        sleepDeadline = ms?.let { SystemClock.elapsedRealtime() + it }
         sleepDeadline?.let { handler.postDelayed(sleepAction, (it - SystemClock.elapsedRealtime()).coerceAtLeast(0L)) }
     }
     private fun expireSleep() {
@@ -117,6 +133,7 @@ class PlaybackService : MediaSessionService() {
     // One writer in flight and one coalesced latest snapshot. Never block the
     // main looper on the Rust database, including system transport controls.
     private fun enqueueCheckpoint() {
+        if (transitioning || destroyed) return
         val snap = snapshot() ?: return
         pending = snap
         dirty = false
@@ -133,12 +150,61 @@ class PlaybackService : MediaSessionService() {
             handler.post {
                 saving.set(false)
                 if (!ok && token == snap.token) dirty = true
-                drain()
+                if (!destroyed) drain()
             }
         }
     }
 
-    internal fun open(path: String, title: String, key: String, position: Long): JSObject {
+    private fun advanceIfEnded() {
+        if (destroyed || transitioning || lastError != null || player.playbackState != Player.STATE_ENDED) return
+        expireSleep()
+        if (!hasNext || !player.playWhenReady) { enqueueCheckpoint(); return }
+        val snap = snapshot() ?: return
+        transitioning = true
+        pending = null
+        checkpointWorker.execute {
+            val result = try { AudioCheckpoint.next(snap.token, snap.sequence, snap.duration) }
+                         catch (_: Exception) { null } catch (_: LinkageError) { null }
+            handler.post {
+                if (destroyed || token != snap.token) return@post
+                try {
+                    if (result == null || result.size != 5 || result[0] == "error") {
+                        hasNext = false
+                        lastError = result?.getOrNull(1) ?: "Unable to advance audiobook"
+                        player.pause()
+                    } else {
+                        // Retain absolute deadline and actual native playback rate.
+                        // A system pause or expired timer during verification wins.
+                        expireSleep()
+                        val continuePlaying = player.playWhenReady
+                        install(result[0], result[1], result[2], result[3].toLong(), result[4].toBooleanStrict())
+                        if (continuePlaying) player.play()
+                    }
+                } catch (_: Exception) {
+                    hasNext = false
+                    lastError = "Unable to prepare next audiobook chapter"
+                    player.pause()
+                    // Rust may already have committed the intended next cursor.
+                    // Stop the failed service so reopening can restore it.
+                    stopSelf()
+                } finally {
+                    transitioning = false
+                    dirty = true
+                    enqueueCheckpoint()
+                }
+            }
+        }
+    }
+
+    internal fun open(path: String, title: String, key: String, position: Long, next: Boolean, speed: Long, sleep: Long?): JSObject {
+        require(!transitioning)
+        require(speed in listOf(50L, 75L, 100L, 125L, 150L, 175L, 200L, 250L, 300L))
+        setSleepRemaining(sleep)
+        player.playbackParameters = PlaybackParameters(speed.toFloat() / 100f, 1f)
+        install(path, title, key, position, next)
+        return status()
+    }
+    private fun install(path: String, title: String, key: String, position: Long, next: Boolean) {
         val root = File(applicationInfo.dataDir).canonicalFile
         val file = File(path).canonicalFile
         require(file.path.startsWith(root.path + File.separator) && file.isFile)
@@ -150,18 +216,16 @@ class PlaybackService : MediaSessionService() {
         sequence = 0
         pending = null
         lastError = null
-        setSleep(0)
-        player.playbackParameters = PlaybackParameters.DEFAULT
+        hasNext = next
         token = key
         player.setMediaItem(
             MediaItem.Builder().setMediaId(key).setUri(Uri.fromFile(file))
                 .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build()).build(), position
         )
         player.prepare()
-        return status()
     }
     internal fun control(action: String, position: Long): JSObject {
-        require(token != null)
+        require(!transitioning && token != null)
         expireSleep()
         if (action != "status" && action != "pause" && action != "close" && lastError != null)
             throw IllegalStateException(lastError)
@@ -183,6 +247,7 @@ class PlaybackService : MediaSessionService() {
         val result = status()
         if (action == "close") {
             setSleep(0)
+            hasNext = false
             token = null
             pending = null
             player.clearMediaItems()
@@ -210,6 +275,8 @@ class PlaybackService : MediaSessionService() {
         handler.removeCallbacks(sleepAction)
         // Best effort final sample; the periodic commits do not rely on onDestroy.
         enqueueCheckpoint()
+        destroyed = true
+        pending = null
         instance = null
         session.release()
         player.release()
