@@ -177,3 +177,52 @@ pub(super) async fn shared_attach(app:AppHandle,id:String)->CommandResult<super:
   Ok(h.attach_shared_media(l.request.offer.anchor().map_err(err)?,id).map_err(err)?.wait().map_err(err)?.into())
  }).await
 }
+
+// TXT retains its existing physical catalog and checkpoint APIs.
+#[tauri::command]
+pub(super) async fn shared_publish_txt(app:AppHandle,id:String)->CommandResult<()>{
+ let h=handle(&app);blocking(move||{
+  let id=Uuid::parse_str(&id).map_err(err)?;
+  let l=load(&path(&app)?)?.ok_or("register this device first")?;
+  h.publish_local_txt(l.request.offer.anchor().map_err(err)?,l.request.context.device,l.seed,id).map_err(err)?.wait().map_err(err)?;Ok(())
+ }).await
+}
+#[tauri::command]
+pub(super) async fn shared_attach_txt(app:AppHandle,id:String)->CommandResult<super::BookDto>{
+ let h=handle(&app);blocking(move||{
+  let id=Uuid::parse_str(&id).map_err(err)?;
+  let l=load(&path(&app)?)?.ok_or("register this device first")?;
+  Ok(h.attach_manifest_txt(l.request.offer.anchor().map_err(err)?,id).map_err(err)?.wait().map_err(err)?.into())
+ }).await
+}
+#[derive(Serialize,serde::Deserialize)]
+pub(super) struct BookmarkDto{device:String,origin:String,seq:u64,byte_offset:u64}
+impl From<homelibrary_core::TxtBookmark> for BookmarkDto{
+ fn from(b:homelibrary_core::TxtBookmark)->Self{Self{device:b.device.0.to_string(),origin:b.operation.origin.to_string(),seq:b.operation.seq,byte_offset:b.byte_offset}}
+}
+#[tauri::command]
+pub(super) async fn shared_txt_bookmarks(app:AppHandle,id:String)->CommandResult<Vec<BookmarkDto>>{
+ let h=handle(&app);blocking(move||{
+  let id=Uuid::parse_str(&id).map_err(err)?;
+  let l=load(&path(&app)?)?.ok_or("register this device first")?;
+  Ok(h.txt_bookmarks(l.request.offer.anchor().map_err(err)?,id).map_err(err)?.wait().map_err(err)?.into_iter().map(Into::into).collect())
+ }).await
+}
+#[tauri::command]
+pub(super) async fn shared_publish_bookmark(app:AppHandle,id:String)->CommandResult<BookmarkDto>{
+ let h=handle(&app);blocking(move||{
+  let id=Uuid::parse_str(&id).map_err(err)?;
+  let l=load(&path(&app)?)?.ok_or("register this device first")?;
+  Ok(h.publish_txt_bookmark(l.request.offer.anchor().map_err(err)?,l.request.context.device,l.seed,id).map_err(err)?.wait().map_err(err)?.into())
+ }).await
+}
+#[tauri::command]
+pub(super) async fn shared_apply_bookmark(app:AppHandle,id:String,bookmark:BookmarkDto,expected_revision:i64)->CommandResult<super::Position>{
+ let h=handle(&app);blocking(move||{
+  let id=Uuid::parse_str(&id).map_err(err)?;
+  let l=load(&path(&app)?)?.ok_or("register this device first")?;
+  let selected=homelibrary_core::TxtBookmark{device:homelibrary_core::replication::DeviceId(Uuid::parse_str(&bookmark.device).map_err(err)?),
+   operation:homelibrary_core::history::OpId{origin:Uuid::parse_str(&bookmark.origin).map_err(err)?,seq:bookmark.seq},byte_offset:bookmark.byte_offset};
+  Ok(h.apply_txt_bookmark(l.request.offer.anchor().map_err(err)?,id,selected,expected_revision).map_err(err)?.wait().map_err(err)?.into())
+ }).await
+}
