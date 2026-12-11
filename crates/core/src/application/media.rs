@@ -107,6 +107,31 @@ impl Library{
   let index=LocalIndex::open(&self.root)?;let item=index.get(id)?;let metadata=index.metadata(id)?;
   if item.format==MediaFormat::Txt{return Err(Error::Invalid("use TXT publication flow".into()));}
   let store=self.media_store()?;store.verified_local(&item.hash,item.bytes)?;
+  self.publish_verified_media(anchor,device,key,&item,metadata)
+ }
+ /// Publish a legacy physical TXT edition through the same file manifest
+ /// path as binary media, without creating an artificial reading run.
+ pub fn publish_local_txt(&mut self,anchor:EnrollmentAnchor,device:DeviceId,key:&SigningKey,id:Uuid)->Result<AssetManifest>{
+  let book=self.db.get(&id.to_string())?;
+  if !(1..=crate::transfer::MAX_SHARED_TXT_BYTES).contains(&(book.bytes as u64)){return Err(Error::Invalid("TXT transfer size limit".into()));}
+  let local=Uuid::parse_str(&self.identity()?.origin_id).map_err(|_|Error::Integrity("local origin".into()))?;
+  if !self.enrollment_ledger(anchor.clone())?.members().map_err(ledger_error)?.iter().any(|e|e.context.device==device&&e.context.origin==local&&e.context.device_key==key.verifying_key().to_bytes()){
+   return Err(Error::Invalid("not the enrolled local signer".into()));
+  }
+  let text=self.cas.read_text(&book.hash,book.bytes)?;
+  let hash:[u8;32]=Sha256::digest(text.as_bytes()).into();
+  let item=LocalMedia{id,title:book.title.clone(),format:MediaFormat::Txt,hash,bytes:text.len() as u64,position_ms:0,revision:0};
+  let metadata=crate::local_media::MediaMetadata{title:book.title,author:String::new(),description:String::new(),revision:0};
+  // Legacy TXT CAS is separately managed. Bounded verified staging into
+  // generic CAS, never move/remove original bytes or alter its checkpoint.
+  let store=self.media_store()?;
+  let (staged,size,staged_hash)=store.stage(&self.root.join("objects").join(&book.hash))?;
+  if size!=item.bytes||staged_hash!=hash{return Err(Error::Integrity("TXT changed during staging".into()));}
+  store.publish_local(&hash,size,staged)?;
+  self.publish_verified_media(anchor,device,key,&item,metadata)
+ }
+ fn publish_verified_media(&mut self,anchor:EnrollmentAnchor,device:DeviceId,key:&SigningKey,item:&LocalMedia,metadata:crate::local_media::MediaMetadata)->Result<AssetManifest>{
+  let id=item.id;let store=self.media_store()?;
   let local=Uuid::parse_str(&self.identity()?.origin_id).map_err(|_|Error::Integrity("local origin".into()))?;
   let ledger=self.enrollment_ledger(anchor.clone())?;
   if !ledger.members().map_err(ledger_error)?.iter().any(|e|e.context.device==device&&e.context.origin==local&&e.context.device_key==key.verifying_key().to_bytes()){
@@ -161,7 +186,10 @@ impl Library{
    if let Some(m)=store.get(entity.id)?{
     self.verify_asset(&anchor,&m)?;
     item.format=Some(m.format);item.bytes=Some(m.size);item.available=store.available(&m)?;
-    if let Some(index)=&index{
+    if m.format==MediaFormat::Txt{
+     let hash=hash_string(&m.hash);
+     item.local=self.db.manifest_txt_present(m.edition,m.size as i64,&hash)?;
+    }else if let Some(index)=&index{
      item.local=index.by_hash(&m.hash,m.format)?.is_some_and(|x|x.id==m.edition&&x.bytes==m.size);
     }
    }
@@ -187,5 +215,27 @@ impl Library{
   let metadata=crate::local_media::MediaMetadata{title:title.clone(),author:field(Field::Author),description:field(Field::Description),revision:0}.checked()?;
   let item=LocalMedia{id,title:metadata.title.clone(),format:m.format,hash:m.hash,bytes:m.size,position_ms:0,revision:0};
   index.insert_shared(&item,metadata)?;Ok(item)
+ }
+}
+
+fn hash_string(hash:&[u8;32])->String{hash.iter().map(|b|format!("{b:02x}")).collect()}
+impl Library{
+ /// Attach only a verified bounded UTF-8 manifest to the original TXT
+ /// reader/physical catalog. No forged local signed author or run.
+ pub fn attach_manifest_txt(&mut self,anchor:EnrollmentAnchor,id:Uuid)->Result<crate::Book>{
+  let m=self.asset_manifest(anchor.clone(),id)?;
+  if m.format!=MediaFormat::Txt||m.size>crate::transfer::MAX_SHARED_TXT_BYTES{return Err(Error::Invalid("not a supported TXT manifest".into()));}
+  let hash=hash_string(&m.hash);
+  let store=self.media_store()?;let path=store.verified_local(&m.hash,m.size)?;
+  // Use the CAS's own checked publisher to revalidate length/hash/UTF-8.
+  use std::io::Read;
+  let mut data=Vec::new();std::fs::File::open(path)?.take(m.size+1).read_to_end(&mut data)?;
+  let state=self.mixed_replay(anchor.scope())?;
+  let work=state.catalog().and_then(|c|c.entities.get(&EntityId{kind:EntityKind::Edition,id})).and_then(|e|e.parent).ok_or_else(||Error::Integrity("edition work missing".into()))?;
+  let (_,_,fields)=self.signed_create(&anchor,work)?.ok_or_else(||Error::Integrity("work missing".into()))?;
+  let Some(Value::Text(title))=fields.get(&Field::Title)else{return Err(Error::Invalid("shared title missing".into()));};
+  self.db.check_manifest_txt(id,m.size as i64,&hash)?;
+  self.cas.publish_download(&hash,m.size as i64,&data)?;
+  self.db.attach_manifest_txt(id,work.id,title,m.size as i64,&hash)
  }
 }

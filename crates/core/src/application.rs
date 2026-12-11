@@ -13,6 +13,8 @@ mod replication;
 mod shared_library;
 mod transfer;
 mod media;
+mod shared_progress;
+pub use shared_progress::TxtBookmark;
 mod local_media;
 pub(crate) mod catalog_reading;
 pub(crate) mod reading;

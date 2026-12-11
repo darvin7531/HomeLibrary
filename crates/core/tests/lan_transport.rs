@@ -430,3 +430,97 @@ fn published_local_audio_reaches_second_device_reader_catalog() {
     assert!(after.items[0].available&&after.items[0].local);
     drop(client);listener.shutdown().unwrap();host.shutdown().unwrap();guest.shutdown().unwrap();
 }
+
+
+#[test]
+fn published_txt_and_signed_device_bookmarks_reach_second_reader() {
+    let a=tempfile::tempdir().unwrap();let b=tempfile::tempdir().unwrap();let certs=tempfile::tempdir().unwrap();
+    let source=tempfile::tempdir().unwrap();let path=source.path().join("book.txt");
+    let content="Привет 🙂\nA second paragraph.\n".repeat(24000);
+    let bytes=content.as_bytes().to_vec();
+    std::fs::write(&path,&bytes).unwrap();
+    let mut host=Library::open(a.path()).unwrap();let mut guest=Library::open(b.path()).unwrap();
+    let scope=host.init_history().unwrap();
+    let profile=Uuid::parse_str(&host.identity().unwrap().profile_id).unwrap();
+    let oa=Uuid::parse_str(&host.identity().unwrap().origin_id).unwrap();
+    let ob=Uuid::parse_str(&guest.identity().unwrap().origin_id).unwrap();
+    let owner=SigningKey::from_bytes(&[6;32]);let ka=SigningKey::from_bytes(&[7;32]);let kb=SigningKey::from_bytes(&[8;32]);
+    let anchor=EnrollmentAnchor::new(scope,AuthorityId(u(10)),owner.verifying_key().to_bytes()).unwrap();
+    let ea=approve(&anchor,&owner,&ka,oa,11);let eb=approve(&anchor,&owner,&kb,ob,13);
+    host.initialize_enrollment(anchor.clone()).unwrap();
+    for e in [ea,eb] {
+        host.begin_enrollment(anchor.clone(),e.context,300).unwrap();
+        host.commit_enrollment(anchor.clone(),e.context,e).unwrap();
+    }
+    let plan=SharedLibraryJoin{profile,local:eb.context,members:host.enrollment_members(anchor.clone()).unwrap()};
+    guest.join_shared_library(anchor.clone(),&plan).unwrap();
+    let local=host.import_txt(path.clone()).unwrap();
+    let edition=Uuid::parse_str(&local.edition_id).unwrap();
+    let before=host.save_checkpoint(&local.edition_id,12,0).unwrap();
+    let manifest=host.publish_local_txt(anchor.clone(),ea.context.device,&ka,edition).unwrap();
+    assert_eq!(manifest.format,homelibrary_core::media::MediaFormat::Txt);
+    assert_eq!(host.publish_local_txt(anchor.clone(),ea.context.device,&ka,edition).unwrap(),manifest);
+    assert_eq!(host.resume(&local.edition_id).unwrap(),before);
+    let bookmark=host.publish_txt_bookmark(anchor.clone(),ea.context.device,&ka,edition).unwrap();
+    assert_eq!(bookmark.byte_offset,12);
+    assert_eq!(host.publish_txt_bookmark(anchor.clone(),ea.context.device,&ka,edition).unwrap(),bookmark);
+    let list=host.shared_media_page(anchor.clone(),Uuid::nil(),32).unwrap();
+    assert_eq!(list.items.len(),1);assert!(list.items[0].local);
+    drop(host);drop(guest);
+    let host=Runtime::start(a.path(),RuntimeConfig::default()).unwrap();
+    let guest=Runtime::start(b.path(),RuntimeConfig::default()).unwrap();
+    let server_peer=LanPeer::new(host.handle(),anchor.clone(),ea.context.device,ka).unwrap();
+    let client=std::sync::Arc::new(LanPeer::new(guest.handle(),anchor.clone(),eb.context.device,kb).unwrap());
+    let (client_tls,server_tls)=tls(certs.path());
+    let listener=LanListener::start(std::sync::Arc::new(server_peer),server_tls,"127.0.0.1:0".parse().unwrap()).unwrap();
+    let endpoint=LanEndpoint{address:listener.local_addr(),name:ServerName::try_from("localhost").unwrap(),device:ea.context.device};
+    assert_eq!(client.sync_from(&client_tls,&endpoint).unwrap().inserted,4);
+    let before=guest.handle().shared_media_page(anchor.clone(),Uuid::nil(),32).unwrap().wait().unwrap();
+    assert_eq!(before.items.len(),1);assert!(!before.items[0].available);
+    assert!(guest.handle().attach_manifest_txt(anchor.clone(),edition).unwrap().wait().is_err());
+    let task=LanSyncTask::start_with_assets(client.clone(),client_tls.clone(),endpoint.clone(),std::time::Duration::from_secs(60)).unwrap();
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    let report=loop {
+        let status=task.status();
+        if status.successful_passes>0 {break status.last_asset_report.unwrap();}
+        assert_eq!(status.failed_passes,0,"{:?}",status.last_error);
+        assert!(std::time::Instant::now()<deadline,"automatic asset sync timed out");
+        thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(report.downloaded,1);
+    assert_eq!(report.downloaded_bytes,bytes.len() as u64);
+    assert!(report.failed.is_empty());
+    task.shutdown().unwrap();
+    let page=client.fetch_asset_page(&client_tls,&endpoint,Uuid::nil(),1).unwrap();
+    assert_eq!(page.manifests.len(),1);
+    assert_eq!(page.manifests[0].edition,edition);
+    assert!(client.fetch_asset_page(&client_tls,&endpoint,edition,1).unwrap().manifests.is_empty());
+    let again=client.sync_assets(&client_tls,&endpoint).unwrap();
+    assert_eq!(again.downloaded,0);assert_eq!(again.already_present,1);assert!(again.failed.is_empty());
+    let item=guest.handle().attach_manifest_txt(anchor.clone(),edition).unwrap().wait().unwrap();
+    assert_eq!(item,local);
+    let g=guest.handle();
+    assert_eq!(g.read_text(item.edition_id.clone()).unwrap().wait().unwrap(),content);
+    let p=g.resume(item.edition_id.clone()).unwrap().wait().unwrap();
+    assert_eq!(p.byte_offset,0);
+    let list=g.txt_bookmarks(anchor.clone(),edition).unwrap().wait().unwrap();
+    assert_eq!(list,vec![bookmark]);
+    let invalid=homelibrary_core::TxtBookmark{byte_offset:1,..bookmark};
+    assert!(g.apply_txt_bookmark(anchor.clone(),edition,invalid,p.revision).unwrap().wait().is_err());
+    let saved=g.apply_txt_bookmark(anchor.clone(),edition,bookmark,p.revision).unwrap().wait().unwrap();
+    assert_eq!(saved.byte_offset,12);
+    assert!(g.apply_txt_bookmark(anchor.clone(),edition,bookmark,p.revision).unwrap().wait().is_err());
+    let g_position=g.save_checkpoint(item.edition_id.clone(),0,saved.revision).unwrap().wait().unwrap();
+    let g_bookmark=g.publish_txt_bookmark(anchor.clone(),eb.context.device,[8;32],edition).unwrap().wait().unwrap();
+    assert_eq!(g_bookmark.byte_offset,0);
+    assert_eq!(client.sync_to(&client_tls,&endpoint).unwrap().inserted,2);
+    let host_bookmarks=host.handle().txt_bookmarks(anchor.clone(),edition).unwrap().wait().unwrap();
+    assert_eq!(host_bookmarks.len(),2);assert!(host_bookmarks.contains(&g_bookmark));
+    assert!(host_bookmarks.contains(&bookmark));
+    assert_eq!(host.handle().resume(item.edition_id.clone()).unwrap().wait().unwrap().byte_offset,12);
+    assert_eq!(g.attach_manifest_txt(anchor.clone(),edition).unwrap().wait().unwrap(),item);
+    assert_eq!(g.resume(item.edition_id.clone()).unwrap().wait().unwrap(),g_position);
+    let after=g.shared_media_page(anchor.clone(),Uuid::nil(),32).unwrap().wait().unwrap();
+    assert!(after.items[0].available&&after.items[0].local);
+    drop(client);listener.shutdown().unwrap();host.shutdown().unwrap();guest.shutdown().unwrap();
+}

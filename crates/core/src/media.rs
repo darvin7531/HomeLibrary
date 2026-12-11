@@ -21,7 +21,8 @@ impl AssetManifest{
  }
  pub fn message(&self)->Result<Vec<u8>>{
   if [self.scope.library,self.scope.epoch,self.authority.0,self.author.0,self.creation.origin,self.edition].iter().any(Uuid::is_nil)
-    || !(1..=MAX_INTEGER).contains(&self.creation.seq)||!(1..=MAX_MEDIA_BYTES).contains(&self.size){return Err(bad());}
+    || !(1..=MAX_INTEGER).contains(&self.creation.seq)||!(1..=MAX_MEDIA_BYTES).contains(&self.size)
+    ||(self.format==MediaFormat::Txt&&self.size>crate::transfer::MAX_SHARED_TXT_BYTES){return Err(bad());}
   let mut b=b"HomeLibrary/asset-manifest/v1\0".to_vec();b.extend(self.body());Ok(b)
  }
  pub fn encode(&self)->Result<Vec<u8>>{self.message()?;let mut b=self.body();b.extend_from_slice(&self.signature);Ok(b)}
