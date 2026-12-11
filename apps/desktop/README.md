@@ -30,3 +30,8 @@ Advanced already-enrolled nodes only. In Devices, independently verify library/e
 ## E4.5c pairing wizard
 
 On the main device, open Devices and create owner keys. On an empty second library paste the public invitation and compare the full SHA-256 fingerprint independently with the owner. Return the public signed request and compare its fingerprint on both screens. Owner approves and returns the signed grant; guest joins. Load saved keys on both devices, then configure the existing LAN TLS listener/endpoint. Maximum two nodes in this bootstrap. Native private pairing bundle lives in the OS application data directory, owner-only mode 0600, not encrypted. Preserve it securely along with library data; no reset, rotation or recovery wizard yet. TLS certificate files remain separately provisioned. Do not send private files. Existing local imports are not yet published automatically.
+
+
+## E4.6b automatic TLS
+
+Install OpenSSL (`/usr/bin/openssl`, Arch/Debian package `openssl`). After enrollment, load saved device keys, generate/show the public TLS code and start the listener on an explicit local IP:port. On the other device, select the enrolled peer and paste its public TLS code; enter IP:port and start synchronization. The code is signed by the enrolled device, and Rust verifies its scope, member key and expected peer before establishing TLS. The certificate name is derived from the UUID, so changing the LAN IP does not require a certificate change. Private leaf key is stored in a native mode-0600 bundle; CA key is temporary. Leaf validity is 365 days; renewal/rotation is not implemented. Manual DER mode remains available. No discovery, background startup or peer-code persistence yet.

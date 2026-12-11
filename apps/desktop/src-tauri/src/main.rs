@@ -10,6 +10,7 @@ mod ebook;
 mod ebook_format;
 mod pdf;
 mod network;
+mod tls_provision;
 mod pairing;
 
 struct Desktop {
@@ -144,7 +145,7 @@ fn main(){
             app.manage(Desktop{owner:Mutex::new(Some(owner)),handle,player:Mutex::new(None),ebook:Mutex::new(None),pdf:Mutex::new(None),network:Mutex::new(network::Network::default()),pairing:Mutex::new(())});
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![catalog_page,import_txt,open_txt,save_position,media_page,import_media,audio::audio_open,audio::audio_control,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity,network::network_status,network::network_load,network::network_listen,network::network_sync,network::network_stop,pairing::pairing_status,pairing::pairing_owner,pairing::pairing_guest,pairing::pairing_approve,pairing::pairing_join,pairing::pairing_connect,pairing::shared_publish,pairing::shared_catalog,pairing::shared_attach])
+        .invoke_handler(tauri::generate_handler![catalog_page,import_txt,open_txt,save_position,media_page,import_media,audio::audio_open,audio::audio_control,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity,network::network_status,network::network_load,network::network_listen,network::network_sync,network::network_stop,network::network_tls_offer,network::network_listen_auto,network::network_sync_auto,pairing::pairing_status,pairing::pairing_owner,pairing::pairing_guest,pairing::pairing_approve,pairing::pairing_join,pairing::pairing_connect,pairing::shared_publish,pairing::shared_catalog,pairing::shared_attach])
         .build(tauri::generate_context!()).expect("HomeLibrary startup failed");
     app.run(|app,event|{
         if let tauri::RunEvent::Exit=event{

@@ -166,3 +166,48 @@ mod tests{
   assert!(!Network::default().status().configured);
  }
 }
+
+
+#[tauri::command]
+pub(super) async fn network_tls_offer(app:AppHandle)->CommandResult<String>{
+ use base64::{Engine,engine::general_purpose::URL_SAFE_NO_PAD};
+ blocking(move||{
+  let state=app.state::<Desktop>();let n=state.network.lock().map_err(|_|"network state unavailable")?;
+  let peer=n.peer()?;
+  let creds=crate::tls_provision::load_or_create(&app.path().app_data_dir().map_err(err)?,&peer)?;
+  Ok(URL_SAFE_NO_PAD.encode(creds.offer))
+ }).await
+}
+#[tauri::command]
+pub(super) async fn network_listen_auto(app:AppHandle,bind:String)->CommandResult<NetworkStatus>{
+ blocking(move||{
+  let address:SocketAddr=bind.parse().map_err(err)?;
+  if address.ip().is_unspecified()||address.ip().is_multicast(){return Err("Choose a concrete local IP, not a wildcard".into());}
+  let state=app.state::<Desktop>();let mut n=state.network.lock().map_err(|_|"network state unavailable")?;
+  if n.listener.is_some(){return Err("Stop existing listener first".into());}
+  let peer=n.peer()?;
+  let creds=crate::tls_provision::load_or_create(&app.path().app_data_dir().map_err(err)?,&peer)?;
+  n.listener=Some(LanListener::start(peer,creds.server,address).map_err(err)?);Ok(n.status())
+ }).await
+}
+#[derive(Deserialize)]
+pub(super) struct AutoEndpoint{address:String,device:String,interval_seconds:u64,download_assets:bool,offer:String}
+#[tauri::command]
+pub(super) async fn network_sync_auto(app:AppHandle,endpoint:AutoEndpoint)->CommandResult<NetworkStatus>{
+ use base64::{Engine,engine::general_purpose::URL_SAFE_NO_PAD};
+ blocking(move||{
+  if !(5..=86400).contains(&endpoint.interval_seconds){return Err("interval must be 5–86400 seconds".into());}
+  let address:SocketAddr=endpoint.address.parse().map_err(err)?;
+  if address.ip().is_unspecified()||address.ip().is_multicast()||address.port()==0{return Err("invalid endpoint address".into());}
+  if endpoint.offer.len()>2*homelibrary_core::lan::MAX_TLS_OFFER_BYTES{return Err("TLS offer size limit".into());}
+  let offer=URL_SAFE_NO_PAD.decode(endpoint.offer.trim()).map_err(err)?;
+  let device=DeviceId(uuid(&endpoint.device)?);
+  let state=app.state::<Desktop>();let mut n=state.network.lock().map_err(|_|"network state unavailable")?;
+  if n.task.is_some(){return Err("Stop existing sync task first".into());}
+  let peer=n.peer()?;
+  let (tls,ep)=peer.provisioned_endpoint(address,device,&offer).map_err(err)?;
+  let interval=Duration::from_secs(endpoint.interval_seconds);
+  n.task=Some(if endpoint.download_assets{LanSyncTask::start_with_assets(peer,tls,ep,interval)}else{LanSyncTask::start(peer,tls,ep,interval)}.map_err(err)?);
+  Ok(n.status())
+ }).await
+}

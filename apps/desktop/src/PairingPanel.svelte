@@ -75,7 +75,7 @@
    <p>Устройство присоединено к общей библиотеке.</p>
   {/if}
   {#if pairingState?.ready}
-   <div class="pair-section"><button class="secondary" disabled={busy} onclick={connect}>Загрузить сохранённые ключи в LAN-сервис</button><p>Сертификаты TLS пока выбираются отдельно в настройках ниже. Автозапуска нет.</p></div>
+   <div class="pair-section"><button class="secondary" disabled={busy} onclick={connect}>Загрузить сохранённые ключи в LAN-сервис</button><p>TLS-сертификаты можно создать автоматически в настройках ниже. Автозапуска нет.</p></div>
   {/if}
  {/if}
  <button class="secondary" disabled={busy} onclick={refresh}>Обновить состояние привязки</button>
