@@ -19,7 +19,6 @@ mod embedded_chapters;
 mod archive_import;
 mod ebook;
 mod ebook_format;
-#[cfg(any(target_os="android",test))]
 mod mobile_import;
 mod pdf;
 #[cfg(not(target_os="android"))]
@@ -32,6 +31,7 @@ mod pairing;
 mod auto_progress;
 
 struct Desktop {
+    archive:Mutex<Option<archive_import::Session>>,
     owner: Mutex<Option<Runtime>>,
     handle: RuntimeHandle,
     #[cfg(not(target_os="android"))]
@@ -166,22 +166,52 @@ async fn import_audio_batch(app:AppHandle)->CommandResult<Option<audio_import::B
   }
  }).await
 }
+// One private staged archive per process. Serialize picker/commit/cancel on
+// blocking workers; no arbitrary paths or extracted bytes cross frontend IPC.
 #[tauri::command]
-async fn import_zip_archive(app:AppHandle)->CommandResult<Option<archive_import::ArchiveImport>>{
- let h=handle(&app);blocking(move||{
+async fn preview_zip_archive(app:AppHandle)->CommandResult<Option<archive_import::ArchivePreview>>{
+ blocking(move||{
+  let state=app.state::<Desktop>();let mut slot=state.archive.lock().map_err(|_|"archive review unavailable")?;
+  // Release previous staging first, even if the new picker is cancelled.
+  slot.take();
   let Some(picked)=app.dialog().file().add_filter("ZIP / FB2.ZIP",&["zip"]).blocking_pick_file()else{return Ok(None);};
-  let parent=app.path().app_cache_dir().map_err(err)?.join("archive-imports");
   #[cfg(not(target_os="android"))]
-  {
+  let (staged,title)={
    let path=picked.into_path().map_err(err)?;
-   let title=path.file_stem().and_then(|n|n.to_str()).filter(|n|!n.is_empty()&&n.len()<=1024).ok_or("Invalid archive title")?.to_owned();
-   archive_import::import(&h,&path,&parent,title).map(Some)
-  }
+   let title=path.file_stem().and_then(|n|n.to_str()).filter(|n|!n.is_empty()&&n.len()<=1024&&!n.chars().any(char::is_control)).ok_or("Invalid archive title")?.to_owned();
+   if !path.extension().and_then(|e|e.to_str()).is_some_and(|e|e.eq_ignore_ascii_case("zip")){return Err("Expected ZIP archive".into());}
+   let file=std::fs::File::open(path).map_err(err)?;
+   let meta=file.metadata().map_err(err)?;
+   if !meta.is_file()||!(22..=archive_import::MAX_ARCHIVE).contains(&meta.len()){return Err("ZIP file size or type not supported".into());}
+   let parent=app.path().app_cache_dir().map_err(err)?.join("imports");
+   // Snapshot reviewed bytes so changes to the picked path cannot substitute
+   // members between preview and commit. Fixed name, not user path.
+   (mobile_import::stage_bounded(&parent,std::path::Path::new("archive.zip"),archive_import::MAX_ARCHIVE,file)?,title)
+  };
   #[cfg(target_os="android")]
-  {
-   let (staged,title)=mobile_import::stage_archive(&app,picked)?;
-   archive_import::import(&h,&staged.path,&parent,title).map(Some)
-  }
+  let (staged,title)=mobile_import::stage_archive(&app,picked)?;
+  let session=archive_import::Session::open(staged,title)?;
+  let preview=session.preview();*slot=Some(session);Ok(Some(preview))
+ }).await
+}
+#[tauri::command]
+async fn commit_zip_archive(app:AppHandle,token:String,indices:Vec<usize>)->CommandResult<archive_import::ArchiveImport>{
+ let h=handle(&app);blocking(move||{
+  let parent=app.path().app_cache_dir().map_err(err)?.join("archive-imports");
+  std::fs::create_dir_all(&parent).map_err(err)?;
+  let state=app.state::<Desktop>();let mut slot=state.archive.lock().map_err(|_|"archive review unavailable")?;
+  let selected=slot.as_ref().ok_or("No archive selected")?.selection(&token,&indices)?;
+  // Invalid requests leave review intact; a valid commit consumes it.
+  let session=slot.take().ok_or("No archive selected")?;
+  session.commit(&h,&parent,selected)
+ }).await
+}
+#[tauri::command]
+async fn cancel_zip_archive(app:AppHandle,token:String)->CommandResult<()>{
+ blocking(move||{
+  let state=app.state::<Desktop>();let mut slot=state.archive.lock().map_err(|_|"archive review unavailable")?;
+  if slot.as_ref().is_some_and(|s|s.matches(&token)){slot.take();}
+  Ok(())
  }).await
 }
 #[tauri::command]
@@ -291,12 +321,12 @@ pub fn run(){
             let owner=Runtime::start(root,RuntimeConfig::default())?;
             let handle=owner.handle();
             let progress=auto_progress::AutoProgress::start(handle.clone())?;
-            app.manage(Desktop{owner:Mutex::new(Some(owner)),handle,player:Mutex::new(None),audio_worker:Mutex::new(None),ebook:Mutex::new(None),pdf:Mutex::new(None),network:Mutex::new(network::Network::default()),pairing:Mutex::new(()),progress});
+            app.manage(Desktop{archive:Mutex::new(None),owner:Mutex::new(Some(owner)),handle,player:Mutex::new(None),audio_worker:Mutex::new(None),ebook:Mutex::new(None),pdf:Mutex::new(None),network:Mutex::new(network::Network::default()),pairing:Mutex::new(()),progress});
             let worker=audio::AudioWorker::start(app.handle().clone()).map_err(std::io::Error::other)?;
             *app.state::<Desktop>().audio_worker.lock().unwrap_or_else(|e|e.into_inner())=Some(worker);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,import_audio_batch,import_zip_archive,audio_chapters,audiobook_create,audiobook_page,audiobook_get,audiobook_select,audio::audio_open,audio::audio_open_group,audio::audio_control,audio::audio_close,audio::audio_current,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity,network::network_status,network::network_load,network::network_listen,network::network_sync,network::network_stop,network::network_tls_offer,network::network_listen_auto,network::network_sync_auto,pairing::pairing_status,pairing::pairing_owner,pairing::pairing_guest,pairing::pairing_approve,pairing::pairing_join,pairing::pairing_connect,pairing::shared_publish,pairing::shared_catalog,pairing::shared_attach,pairing::shared_publish_txt,pairing::shared_attach_txt,pairing::shared_txt_bookmarks,pairing::shared_publish_bookmark,pairing::shared_apply_bookmark,pairing::shared_media_review,pairing::shared_media_publish_bookmark,pairing::shared_media_apply_bookmark,pairing::shared_metadata_review,pairing::shared_metadata_save,pairing::shared_metadata_apply,auto_progress::auto_progress_status,auto_progress::auto_progress_set])
+        .invoke_handler(tauri::generate_handler![platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,import_audio_batch,preview_zip_archive,commit_zip_archive,cancel_zip_archive,audio_chapters,audiobook_create,audiobook_page,audiobook_get,audiobook_select,audio::audio_open,audio::audio_open_group,audio::audio_control,audio::audio_close,audio::audio_current,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity,network::network_status,network::network_load,network::network_listen,network::network_sync,network::network_stop,network::network_tls_offer,network::network_listen_auto,network::network_sync_auto,pairing::pairing_status,pairing::pairing_owner,pairing::pairing_guest,pairing::pairing_approve,pairing::pairing_join,pairing::pairing_connect,pairing::shared_publish,pairing::shared_catalog,pairing::shared_attach,pairing::shared_publish_txt,pairing::shared_attach_txt,pairing::shared_txt_bookmarks,pairing::shared_publish_bookmark,pairing::shared_apply_bookmark,pairing::shared_media_review,pairing::shared_media_publish_bookmark,pairing::shared_media_apply_bookmark,pairing::shared_metadata_review,pairing::shared_metadata_save,pairing::shared_metadata_apply,auto_progress::auto_progress_status,auto_progress::auto_progress_set])
         .build(tauri::generate_context!()).expect("HomeLibrary startup failed");
     app.run(|app,event|{
         if let tauri::RunEvent::Exit=event{
@@ -328,10 +358,10 @@ pub fn run(){
             let root=app.path().app_data_dir()?.join("library");
             let owner=Runtime::start(root,RuntimeConfig::default())?;
             let handle=owner.handle();
-            app.manage(Desktop{owner:Mutex::new(Some(owner)),handle,ebook:Mutex::new(None),pdf:Mutex::new(None)});
+            app.manage(Desktop{archive:Mutex::new(None),owner:Mutex::new(Some(owner)),handle,ebook:Mutex::new(None),pdf:Mutex::new(None)});
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,import_audio_batch,import_zip_archive,audio_chapters,audiobook_create,audiobook_page,audiobook_get,audiobook_select,audio::audio_open,audio::audio_open_group,audio::audio_control,audio::audio_close,audio::audio_current,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity])
+        .invoke_handler(tauri::generate_handler![platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,import_audio_batch,preview_zip_archive,commit_zip_archive,cancel_zip_archive,audio_chapters,audiobook_create,audiobook_page,audiobook_get,audiobook_select,audio::audio_open,audio::audio_open_group,audio::audio_control,audio::audio_close,audio::audio_current,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity])
         .build(tauri::generate_context!()).expect("HomeLibrary Android startup failed");
     app.run(|app,event|{
         // Activity recreation is not an explicit application Exit. The
