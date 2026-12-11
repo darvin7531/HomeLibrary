@@ -20,7 +20,7 @@ impl Library {
         let path = self.root.join("enrollment.db");
         let marker = self.root.join(".enrollment-initialized");
         if !joined {
-            if self.root.join("local-media.db").try_exists()? || self.root.join("media").try_exists()?{
+            if self.root.join("media-bookmarks.db").try_exists()? || self.root.join("local-media.db").try_exists()? || self.root.join("media").try_exists()?{
                 return Err(Error::Invalid("join root contains generic local media evidence".into()));
             }
             for directory in ["objects","staging"] {
