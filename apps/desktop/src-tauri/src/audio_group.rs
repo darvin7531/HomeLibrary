@@ -62,6 +62,13 @@ mod tests{
   }
   let book=h.create_audiobook("Book".into(),ids.clone()).unwrap().wait().unwrap();
   let (g,a,_)=open_group(&h,book.id,None,None).unwrap();assert_eq!(a.id,ids[0]);
+  // A missing next CAS object must not silently skip or advance.
+  let (_,missing)=h.local_audio_source(ids[1]).unwrap().wait().unwrap();
+  std::fs::remove_file(missing).unwrap();
+  assert!(g.next(&h,a.id).is_err());
+  assert_eq!(h.audiobook(book.id).unwrap().wait().unwrap().current,0);
+  let repaired=h.import_local_media(source.path().join("1.mp3")).unwrap().wait().unwrap();
+  assert_eq!(repaired.id,ids[1]);
   let (g2,b,_)=g.next(&h,a.id).unwrap().unwrap();assert_eq!(b.id,ids[1]);assert_eq!(g2.current,1);
   assert!(g.next(&h,a.id).is_err());assert!(g2.next(&h,a.id).is_err());
   let (g3,c,_)=g2.next(&h,b.id).unwrap().unwrap();assert_eq!(c.id,ids[2]);assert!(!g3.has_next());
