@@ -110,7 +110,7 @@ pub(super) async fn open_pdf(app:AppHandle,id:String)->CommandResult<PdfPage>{
  let h=handle(&app);blocking(move||{
   let id=Uuid::parse_str(&id).map_err(err)?;
   let state=app.state::<Desktop>();let mut slot=state.pdf.lock().map_err(|_|"PDF session unavailable")?;
-  let (_,path)=h.local_pdf_source(id).map_err(err)?.wait().map_err(err)?;
+  let (_,path)=crate::archive_import::pdf_source(&h,id)?;
   let pages=platform_page_count(&app,&path)?;
   let p=h.pdf_checkpoint(id,pages).map_err(err)?.wait().map_err(err)?;
   let image=platform_render(&app,&path,p.page)?;*slot=Some(Session{id,path,pages});Ok(response(p,image))
