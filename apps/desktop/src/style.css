@@ -23,3 +23,6 @@ main{padding:24px clamp(20px,4vw,48px) 48px;min-width:0}.topbar{display:flex;jus
 .mobile .primary,.mobile .secondary,.mobile .filters button{min-height:44px;white-space:normal}.mobile .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .mobile .cover{height:120px}.mobile .reading-text{padding:16px;font-size:18px;line-height:1.75}.mobile .reader-controls{flex-wrap:wrap}
 .mobile .details-panel{padding:14px}.mobile .toolbar{gap:6px}.mobile .chapter-select{flex-wrap:wrap}.mobile .recent-list{grid-template-columns:1fr}
+
+/* Keep player controls above fixed Android navigation. */
+.mobile .mini-player{bottom:calc(72px + env(safe-area-inset-bottom))}
