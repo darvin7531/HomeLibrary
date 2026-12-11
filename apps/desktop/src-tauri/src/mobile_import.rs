@@ -4,7 +4,7 @@ use crate::{CommandResult,err};
 const TXT_MAX:u64=16*1024*1024;
 const EBOOK_MAX:u64=64*1024*1024;
 const PDF_MAX:u64=256*1024*1024;
-const AUDIO_MAX:u64=2*1024*1024*1024;
+use crate::audio_import::AUDIO_MAX;
 pub(super) struct Staged{_directory:tempfile::TempDir,pub path:PathBuf}
 fn checked_name(name:&str,txt:bool)->CommandResult<(&Path,u64)>{
  let path=Path::new(name);
@@ -34,21 +34,30 @@ fn stage_reader(parent:&Path,name:&str,txt:bool,reader:impl Read)->CommandResult
  Ok(Staged{_directory:dir,path})
 }
 #[cfg(target_os="android")]
-pub(super) fn pick(app:&tauri::AppHandle,txt:bool)->CommandResult<Option<Staged>>{
+pub(super) fn display_name(app:&tauri::AppHandle,picked:&tauri_plugin_fs::FilePath)->CommandResult<String>{
  use tauri::Manager;
+ use tauri_plugin_fs::FilePath;
+ // Resolve provider display name, never infer a filename from a URI segment.
+ let uri=match picked{FilePath::Url(url) if url.scheme()=="content"=>url.as_str(),_=>return Err("Expected Android document content URI".into())};
+ app.path().file_name(uri).ok_or("Document provider did not return a filename".into())
+}
+#[cfg(target_os="android")]
+pub(super) fn stage_picked(app:&tauri::AppHandle,picked:tauri_plugin_fs::FilePath,name:&str,txt:bool)->CommandResult<Staged>{
+ use tauri::Manager;
+ use tauri_plugin_fs::{FsExt,OpenOptions};
+ checked_name(name,txt)?;
+ let file=app.fs().open(picked,OpenOptions::new()).map_err(err)?;
+ let parent=app.path().app_cache_dir().map_err(err)?.join("imports");
+ stage_reader(&parent,name,txt,file)
+}
+#[cfg(target_os="android")]
+pub(super) fn pick(app:&tauri::AppHandle,txt:bool)->CommandResult<Option<Staged>>{
  use tauri_plugin_dialog::DialogExt;
- use tauri_plugin_fs::{FsExt,FilePath,OpenOptions};
  let extensions: &[&str]=if txt{&["txt"]}else{&["epub","fb2","pdf","mp3","m4b","m4a","ogg","flac","wav"]};
  let picked=app.dialog().file().add_filter("Books",extensions).blocking_pick_file();
  let Some(picked)=picked else{return Ok(None);};
- // Resolve the display name through Android's path resolver; content
- // URI path segments are not the original filename.
- let uri=match &picked{FilePath::Url(url) if url.scheme()=="content"=>url.as_str(),_=>return Err("Expected Android document content URI".into())};
- let name=app.path().file_name(uri).ok_or("Document provider did not return a filename")?;
- checked_name(&name,txt)?;
- let file=app.fs().open(picked,OpenOptions::new()).map_err(err)?;
- let parent=app.path().app_cache_dir().map_err(err)?.join("imports");
- stage_reader(&parent,&name,txt,file).map(Some)
+ let name=display_name(app,&picked)?;
+ stage_picked(app,picked,&name,txt).map(Some)
 }
 #[cfg(test)]
 mod tests{
