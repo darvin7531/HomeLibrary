@@ -21,7 +21,7 @@ if(!g.includes(dependencyMarker)){
 }
 const manifest=join(app,'src','main','AndroidManifest.xml');
 let xml=readFileSync(manifest,'utf8');
-for(const permission of ['android.permission.FOREGROUND_SERVICE','android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK']){
+for(const permission of ['android.permission.FOREGROUND_SERVICE','android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK','android.permission.WAKE_LOCK']){
  if(!xml.includes('android:name="'+permission+'"')){
   if(!/<application\b/.test(xml))throw new Error('Generated Android manifest application missing');
   xml=xml.replace(/<application\b/,'<uses-permission android:name="'+permission+'" />\n    <application');
