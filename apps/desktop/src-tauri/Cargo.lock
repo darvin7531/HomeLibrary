@@ -1455,6 +1455,7 @@ dependencies = [
  "base64 0.22.1",
  "gstreamer",
  "homelibrary-core",
+ "jni",
  "roxmltree",
  "serde",
  "sha2 0.10.9",
