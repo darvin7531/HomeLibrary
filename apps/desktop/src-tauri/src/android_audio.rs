@@ -107,9 +107,13 @@ fn clear_if_service_gone(app:&AppHandle)->CommandResult<bool>{
 fn close(app:&AppHandle)->CommandResult<()>{
  if ACTIVE.lock().map_err(|_|"audio state unavailable")?.is_none(){return Ok(());}
  if clear_if_service_gone(app)?{return Ok(());}
- // Commit the paused exact decoder sample before discarding the selection.
- ingest(native_control(app,"pause",0)?,false)?;
- ingest(native_control(app,"close",0)?,false)?;
+ // An interrupted install can leave the Kotlin token behind the durable
+ // cursor. Close it without accepting any obsolete position.
+ let paused=native_control(app,"pause",0)?;
+ let same=ACTIVE.lock().map_err(|_|"audio state unavailable")?.as_ref().is_some_and(|a|a.token==paused.token);
+ if same{ingest(paused,false)?;}
+ let closed=native_control(app,"close",0)?;
+ if same{ingest(closed,false)?;}
  ACTIVE.lock().map_err(|_|"audio state unavailable")?.take();
  Ok(())
 }
