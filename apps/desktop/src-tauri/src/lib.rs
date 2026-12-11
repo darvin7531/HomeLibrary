@@ -196,6 +196,7 @@ async fn preview_zip_archive(app:AppHandle)->CommandResult<Option<archive_import
 }
 #[tauri::command]
 async fn commit_zip_archive(app:AppHandle,token:String,indices:Vec<usize>,retain:bool,archive_only:bool)->CommandResult<archive_import::ArchiveImport>{
+ if archive_only&&!retain{return Err("archive-only mode requires source retention".into());}
  let h=handle(&app);blocking(move||{
   let parent=app.path().app_cache_dir().map_err(err)?.join("archive-imports");
   std::fs::create_dir_all(&parent).map_err(err)?;
