@@ -54,8 +54,22 @@ fn ingest(n:Native,report_error:bool)->CommandResult<AudioStatus>{
 fn native_control(app:&AppHandle,action:&str,position:u64)->CommandResult<Native>{
  app.state::<AndroidAudio>().0.run_mobile_plugin("control",Control{action,position}).map_err(err)
 }
+#[derive(Deserialize)]
+struct Availability{available:bool}
+fn available(app:&AppHandle)->CommandResult<bool>{
+ let value:Availability=app.state::<AndroidAudio>().0.run_mobile_plugin("availability",()).map_err(err)?;
+ Ok(value.available)
+}
+fn clear_if_service_gone(app:&AppHandle)->CommandResult<bool>{
+ if available(app)?{return Ok(false);}
+ // Android can terminate the service; retain the last durable checkpoint,
+ // never manufacture a new decoder position or keep a stale Rust selection.
+ ACTIVE.lock().map_err(|_|"audio state unavailable")?.take();
+ Ok(true)
+}
 fn close(app:&AppHandle)->CommandResult<()>{
  if ACTIVE.lock().map_err(|_|"audio state unavailable")?.is_none(){return Ok(());}
+ if clear_if_service_gone(app)?{return Ok(());}
  // Commit the paused exact decoder sample before discarding the selection.
  ingest(native_control(app,"pause",0)?,false)?;
  ingest(native_control(app,"close",0)?,false)?;
@@ -97,6 +111,7 @@ pub(super) async fn audio_current(app:AppHandle)->CommandResult<Option<AudioStat
  blocking(move||{
   let _serial=COMMAND.lock().map_err(|_|"audio command state unavailable")?;
   if ACTIVE.lock().map_err(|_|"audio state unavailable")?.is_none(){return Ok(None);}
+  if clear_if_service_gone(&app)?{return Ok(None);}
   ingest(native_control(&app,"status",0)?,true).map(Some)
  }).await
 }
