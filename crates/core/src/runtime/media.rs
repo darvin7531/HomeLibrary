@@ -108,3 +108,10 @@ impl RuntimeHandle{
   self.submit(Lane::Bulk,move|lib|lib.auto_attach_asset(anchor,id))
  }
 }
+
+impl RuntimeHandle{
+ pub fn auto_publish_progress(&self,anchor:EnrollmentAnchor,device:DeviceId,seed:[u8;32],id:Uuid,intent:crate::ProgressIntent)->Result<Ticket<crate::AutoProgressResult>>{
+  let key=SigningKey::from_bytes(&seed);
+  self.submit(Lane::Bulk,move|lib|lib.auto_publish_progress(anchor,device,&key,id,intent))
+ }
+}

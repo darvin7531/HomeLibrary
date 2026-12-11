@@ -5,6 +5,16 @@
  let {identity}:{identity:LocalIdentity|null}=$props();
  type Asset={edition:string;received:number;total:number};
  type Status={configured:boolean;device:string|null;members:string[];listening:boolean;listen_address:string|null;handled:number;listener_failed:number;listener_error:string|null;running:boolean;syncing:boolean;successful_passes:number;failed_passes:number;sync_error:string|null;received:number;sent:number;bookmark_received:number;bookmark_sent:number;downloaded:number;attached:number;already_present:number;downloaded_bytes:number;asset_failures:{edition:string;error:string}[];active_asset:Asset|null};
+ type ProgressStatus={enabled:boolean;pending:number;in_flight:boolean;published:number;skipped:number;failed:number;dropped:number;last_error:string|null};
+ let progressStatus=$state<ProgressStatus|null>(null);
+ let progressBusy=$state(false);
+ let progressError=$state('');
+ async function setProgress(enabled:boolean){
+  if(progressBusy)return;progressBusy=true;progressError='';
+  try{progressStatus=await invoke<ProgressStatus>('auto_progress_set',{enabled});}
+  catch(e){progressError=String(e);}
+  finally{progressBusy=false;}
+ }
  let status=$state<Status|null>(null);
  let trust=$state({library:'',epoch:'',authority:'',authority_key:'',device:''});
  let bind=$state('127.0.0.1:41230');
@@ -24,7 +34,10 @@
  async function refresh(){
   if(busy||polling)return;
   polling=true;
-  try{status=await invoke<Status>('network_status');}
+  try{
+   status=await invoke<Status>('network_status');
+   if(!progressBusy)progressStatus=await invoke<ProgressStatus>('auto_progress_status');
+  }
   catch(e){error=String(e);}
   finally{polling=false;}
  }
@@ -42,6 +55,18 @@
 </script>
 <section class="details-panel">
  <div class="section-title"><h2>LAN-синхронизация</h2><span>{status?.configured?'Ключ загружен':'Не настроена'}</span></div>
+ <div class="details-panel">
+  <h3>Автоматическая публикация прогресса</h3>
+  <p>После включения изменения сохранённых позиций уже опубликованных книг и аудио будут подписываться примерно раз в минуту. Личные неопубликованные книги не публикуются. Передача происходит при обычной LAN-синхронизации, а для EPUB, FB2, PDF и аудио нужен включённый обмен закладками.</p>
+  {#if progressStatus}
+   <label class="network-check"><input type="checkbox" checked={progressStatus.enabled} disabled={progressBusy||progressStatus.in_flight&&!progressStatus.enabled} onchange={(e)=>void setProgress(e.currentTarget.checked)}/> Автоматически делиться сохранённым прогрессом в этом сеансе</label>
+   <p>Ожидает: {progressStatus.pending} · обработано: {progressStatus.published} · пропущено: {progressStatus.skipped} · ошибок: {progressStatus.failed} · очередь переполнена: {progressStatus.dropped}</p>
+   {#if progressStatus.in_flight}<p role="status">Обрабатывается сохранённая позиция.</p>{/if}
+   {#if progressStatus.last_error}<p role="alert">{progressStatus.last_error}</p>{/if}
+  {/if}
+  {#if progressError}<p role="alert">{progressError}</p>{/if}
+  <p>Настройка выключена после каждого перезапуска. При выключении или выходе необработанная очередь очищается, уже начатая операция может завершиться. Локальные позиции сохраняются в любом случае. Полученные закладки применяются только вручную.</p>
+ </div>
  <p>После привязки загрузите сохранённые ключи. Приложение может самостоятельно создать TLS-сертификаты, а доверие к сертификату другого устройства проверяет по подписанному публичному коду. Данные не отправляются до явного запуска службы.</p>
  {#if error}<div class="message error" role="alert">{error}<button onclick={()=>error=''} aria-label="Закрыть ошибку">×</button></div>{/if}
  {#if !status?.configured}

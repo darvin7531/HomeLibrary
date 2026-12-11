@@ -109,3 +109,5 @@ fn reject_snapshot_root(root: &Path) -> Result<()> {
 
 mod shared_metadata;
 pub use shared_metadata::SharedMetadata;
+
+pub use media::{ProgressIntent,AutoProgressResult};

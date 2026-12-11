@@ -34,7 +34,12 @@ pub(super) async fn save_ebook_position(app:AppHandle,id:String,byte_offset:u64,
   let offset=usize::try_from(byte_offset).map_err(err)?;
   if !s.document.text.is_char_boundary(offset){return Err("invalid ebook UTF-8 boundary".into());}
   let p=EbookCheckpoint{fingerprint:s.document.fingerprint,text_len:s.document.text.len() as u64,byte_offset,revision:expected_revision};
-  Ok(position(h.save_ebook_checkpoint(id,p).map_err(err)?.wait().map_err(err)?))
+  let saved=h.save_ebook_checkpoint(id,p).map_err(err)?.wait().map_err(err)?;
+  if saved.revision!=expected_revision{
+   use homelibrary_core::{ProgressIntent,media_bookmark::{MediaPosition,MediaCoordinate}};
+   state.progress.enqueue(id,ProgressIntent::Media(MediaPosition{coordinate:MediaCoordinate::Ebook{fingerprint:saved.fingerprint,text_len:saved.text_len,byte_offset:saved.byte_offset},revision:saved.revision}));
+  }
+  Ok(position(saved))
  }).await
 }
 #[tauri::command]

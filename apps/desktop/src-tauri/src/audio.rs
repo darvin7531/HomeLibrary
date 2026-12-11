@@ -61,18 +61,26 @@ impl Player{
    }
   }Ok(())
  }
+ fn save_and_queue(&mut self,h:&RuntimeHandle,progress:&crate::auto_progress::AutoProgress)->CommandResult<()>{
+  let before=self.item.revision;self.save(h)?;
+  if self.item.revision!=before&&self.duration().is_some_and(|d|self.item.position_ms<=d){
+   use homelibrary_core::{ProgressIntent,media_bookmark::{MediaPosition,MediaCoordinate}};
+   progress.enqueue(self.item.id,ProgressIntent::Media(MediaPosition{coordinate:MediaCoordinate::Audio{position_ms:self.item.position_ms},revision:self.item.revision}));
+  }
+  Ok(())
+ }
  fn status(&self)->AudioStatus{AudioStatus{id:self.item.id.to_string(),title:self.item.title.clone(),
   position_ms:self.position().unwrap_or(self.item.position_ms),duration_ms:self.duration(),playing:self.playing,ended:self.ended}}
 }
-fn with_player(app:&AppHandle,f:impl FnOnce(&mut Option<Player>,&RuntimeHandle)->CommandResult<AudioStatus>)->CommandResult<AudioStatus>{
- let s=app.state::<Desktop>();let mut p=s.player.lock().map_err(|_|"audio state unavailable")?;f(&mut p,&s.handle)
+fn with_player(app:&AppHandle,f:impl FnOnce(&mut Option<Player>,&RuntimeHandle,&crate::auto_progress::AutoProgress)->CommandResult<AudioStatus>)->CommandResult<AudioStatus>{
+ let s=app.state::<Desktop>();let mut p=s.player.lock().map_err(|_|"audio state unavailable")?;f(&mut p,&s.handle,&s.progress)
 }
 #[tauri::command]
 pub(super) async fn audio_open(app:AppHandle,id:String)->CommandResult<AudioStatus>{
  let h=handle(&app);blocking(move||{
   let id=Uuid::parse_str(&id).map_err(err)?;
-  with_player(&app,|slot,_|{
-   if let Some(old)=slot.as_mut(){old.save(&h)?;}
+  with_player(&app,|slot,_,progress|{
+   if let Some(old)=slot.as_mut(){old.save_and_queue(&h,progress)?;}
    let (item,path)=h.local_audio_source(id).map_err(err)?.wait().map_err(err)?;
    // Stop previous pipeline before acquiring a new output device.
    slot.take();
@@ -82,14 +90,14 @@ pub(super) async fn audio_open(app:AppHandle,id:String)->CommandResult<AudioStat
 }
 #[tauri::command]
 pub(super) async fn audio_control(app:AppHandle,action:String,position_ms:Option<u64>)->CommandResult<AudioStatus>{
- blocking(move||with_player(&app,|slot,h|{
+ blocking(move||with_player(&app,|slot,h,progress|{
   let p=slot.as_mut().ok_or("no audio selected")?;
   p.observe()?;
   match action.as_str(){
    "play"=>{if p.ended{p.seek(0)?;p.ended=false;}p.pipeline.set_state(gst::State::Playing).map_err(err)?;p.playing=true;}
-   "pause"=>{p.pipeline.set_state(gst::State::Paused).map_err(err)?;p.playing=false;p.save(h)?;}
+   "pause"=>{p.pipeline.set_state(gst::State::Paused).map_err(err)?;p.playing=false;p.save_and_queue(h,progress)?;}
    "seek"=>{p.seek(position_ms.ok_or("missing seek position")?)?;p.ended=false;}
-   "status"=>{p.save(h)?;}
+   "status"=>{p.save_and_queue(h,progress)?;}
    _=>return Err("unknown audio action".into())
   }
   Ok(p.status())
@@ -106,7 +114,7 @@ pub(super) fn bookmark_duration(mut item:LocalMedia,path:&std::path::Path)->Comm
 pub(super) async fn audio_close(app:AppHandle)->CommandResult<()>{
  let h=handle(&app);blocking(move||{
   let state=app.state::<Desktop>();let mut slot=state.player.lock().map_err(|_|"audio state unavailable")?;
-  if let Some(p)=slot.as_mut(){p.pipeline.set_state(gst::State::Paused).map_err(err)?;p.playing=false;p.save(&h)?;}
+  if let Some(p)=slot.as_mut(){p.pipeline.set_state(gst::State::Paused).map_err(err)?;p.playing=false;p.save_and_queue(&h,&state.progress)?;}
   slot.take();Ok(())
  }).await
 }

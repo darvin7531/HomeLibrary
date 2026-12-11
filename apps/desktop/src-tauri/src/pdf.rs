@@ -69,6 +69,10 @@ pub(super) async fn pdf_page(app:AppHandle,id:String,page:u32,expected_revision:
   if !(1..=s.pages).contains(&page){return Err("page outside document".into());}
   let image=render(&s.path,page)?;
   let p=h.save_pdf_checkpoint(id,PdfCheckpoint{page,pages:s.pages,revision:expected_revision}).map_err(err)?.wait().map_err(err)?;
+  if p.revision!=expected_revision{
+   use homelibrary_core::{ProgressIntent,media_bookmark::{MediaPosition,MediaCoordinate}};
+   state.progress.enqueue(id,ProgressIntent::Media(MediaPosition{coordinate:MediaCoordinate::Pdf{page:p.page,pages:p.pages},revision:p.revision}));
+  }
   Ok(response(p,image))
  }).await
 }
