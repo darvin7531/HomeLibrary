@@ -48,6 +48,7 @@ jobs:
         working-directory: apps/desktop
         run: |
           npm run tauri -- android init --ci
+          node scripts/install-android-native.mjs
           npm run tauri -- android build --ci --debug --apk --target aarch64
           git diff --exit-code -- src-tauri/Cargo.lock package-lock.json
       - name: Retain debug APK
