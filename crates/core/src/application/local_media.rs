@@ -94,4 +94,44 @@ impl Library{
   if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}
   LocalIndex::open(&self.root)?.select_audiobook_chapter(id,current,expected)
  }
+
+ /// Native adapter attests these members were extracted from the reviewed
+ /// archive. This registry is provenance only, never permission to evict.
+ fn check_archive_identity(&self,index:&LocalIndex,m:&crate::archive::ArchiveMember)->Result<()>{
+  m.check()?;
+  if m.format==MediaFormat::Txt{
+   let b=self.db.get(&m.edition.to_string())?;
+   let hash=m.hash.iter().map(|b|format!("{b:02x}")).collect::<String>();
+   if b.hash!=hash||u64::try_from(b.bytes).ok()!=Some(m.bytes){return Err(Error::Integrity("archive TXT identity mismatch".into()));}
+  }else{
+   let item=index.get(m.edition)?;
+   if item.hash!=m.hash||item.bytes!=m.bytes||item.format!=m.format{return Err(Error::Integrity("archive media identity mismatch".into()));}
+  }
+  Ok(())
+ }
+ pub fn retain_archive(&self,path:&Path,members:Vec<crate::archive::ArchiveMember>)->Result<crate::archive::ArchiveObject>{
+  use crate::archive;
+  archive::check_members(&members)?;
+  let metadata=std::fs::symlink_metadata(path)?;
+  if !metadata.is_file()||!(22..=archive::MAX_ARCHIVE_BYTES).contains(&metadata.len()){return Err(Error::Invalid("archive source bounds".into()));}
+  let mut index=LocalIndex::open(&self.root)?;
+  for m in &members{self.check_archive_identity(&index,m)?;}
+  let store=MediaStore::open(&self.root,self.disk_policy)?;
+  let (staged,bytes,hash)=store.stage(path)?;
+  let object=archive::ArchiveObject{hash,bytes};object.check()?;
+  // Durable bytes first. A failed index transaction may leave an orphan,
+  // but can never publish a reference to an uncommitted object.
+  store.publish_local(&hash,bytes,staged)?;
+  index.retain_archive(object,&members)?;
+  Ok(object)
+ }
+ pub fn verified_archive_source(&self,edition:Uuid,format:MediaFormat)->Result<Option<(crate::archive::ArchiveSource,PathBuf)>>{
+  if !self.root.join("local-media.db").try_exists()?{return Ok(None);}
+  let index=LocalIndex::open(&self.root)?;
+  let Some(source)=index.archive_source(edition,format)?else{return Ok(None);};
+  self.check_archive_identity(&index,&source.member)?;
+  let store=MediaStore::open(&self.root,self.disk_policy)?;
+  let path=store.verified_local(&source.object.hash,source.object.bytes)?;
+  Ok(Some((source,path)))
+ }
 }
