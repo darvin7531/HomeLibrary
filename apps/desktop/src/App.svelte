@@ -6,6 +6,7 @@
   import {client,type Book,type Cursor,type Position,type MediaItem,type AudioStatus,type AudioAction,type Chapter,type PdfPage,type Metadata,type LocalIdentity,type PlatformCapabilities} from './client';
   import {pageStarts,PAGE_CHARS,type PageStart} from './reader';
   import {readRecent,writeRecent,touchRecent,recentKey,type Recent} from './recent';
+  import {DEFAULT_READER_SETTINGS,READER_FONTS,READER_WIDTHS,READER_SIZES,READER_SPACINGS,normalizeReaderSettings,readReaderSettings,writeReaderSettings,type ReaderSettings} from './reader-settings';
   type Reader={id:string;title:string;kind:'txt'|'ebook';bytes:number;chapters:Chapter[];text:string;pages:PageStart[];page:number;position:Position};
   let platform=$state<PlatformCapabilities|null>(null);
   let books=$state<Book[]>([]);
@@ -19,6 +20,14 @@
   let filter=$state<'all'|'text'|'audio'>('all');
   let visibleMedia=$derived(media.filter(m=>(filter==='all'||(filter==='audio'?m.audio:!m.audio))&&m.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
   let reader=$state<Reader|null>(null);
+  let readerSettings=$state<ReaderSettings>({...DEFAULT_READER_SETTINGS});
+  let readerSettingsWarning=$state('');
+  function changeReaderSettings(patch:Partial<ReaderSettings>){
+    const next=normalizeReaderSettings({...$state.snapshot(readerSettings),...patch});
+    readerSettings=next;
+    readerSettingsWarning=writeReaderSettings(next)?'':'Настройки применены только для текущего запуска: не удалось сохранить их на устройстве.';
+  }
+  function resetReaderSettings(){changeReaderSettings({...DEFAULT_READER_SETTINGS});}
   let pdf=$state<{id:string;title:string;data:PdfPage}|null>(null);
   let pdfJump=$state(1);
   let edit=$state<{id:string;data:Metadata}|null>(null);
@@ -74,6 +83,7 @@
   }
   onMount(()=>{
     recents=readRecent();
+    readerSettings=readReaderSettings();
     void action(async()=>{platform=await client.platformCapabilities();await load(true);});
     audioTimer=setInterval(()=>{if(audio&&!audioBusy)void audioCommand('status');},2500);
     return ()=>{if(audioTimer!==undefined)clearInterval(audioTimer);};
@@ -212,7 +222,43 @@
           </label>
         {/if}
         <progress value={reader.position.byte_offset} max={reader.bytes} aria-label="Прогресс чтения"></progress>
-        <article class="reading-text" id="reading-text">{currentText || 'Конец книги'}</article>
+        <details class="reader-settings">
+          <summary>Настройки чтения</summary>
+          <div class="reader-options">
+            <label>Тема
+              <select value={readerSettings.theme} onchange={(e)=>changeReaderSettings({theme:e.currentTarget.value as ReaderSettings['theme']})}>
+                <option value="dark">Тёмная</option><option value="light">Светлая</option><option value="sepia">Сепия</option>
+              </select>
+            </label>
+            <label>Шрифт
+              <select value={readerSettings.font} onchange={(e)=>changeReaderSettings({font:e.currentTarget.value as ReaderSettings['font']})}>
+                <option value="serif">С засечками</option><option value="sans">Без засечек</option><option value="mono">Моноширинный</option>
+              </select>
+            </label>
+            <label>Размер текста
+              <select value={readerSettings.size} onchange={(e)=>changeReaderSettings({size:Number(e.currentTarget.value)})}>
+                {#each READER_SIZES as size}<option value={size}>{size}</option>{/each}
+              </select>
+            </label>
+            <label>Межстрочный интервал
+              <select value={readerSettings.spacing} onchange={(e)=>changeReaderSettings({spacing:Number(e.currentTarget.value)})}>
+                {#each READER_SPACINGS as spacing}<option value={spacing}>{spacing}</option>{/each}
+              </select>
+            </label>
+            <label>Ширина текста
+              <select value={readerSettings.width} onchange={(e)=>changeReaderSettings({width:e.currentTarget.value as ReaderSettings['width']})}>
+                <option value="narrow">Узкая</option><option value="normal">Обычная</option><option value="wide">На всю ширину</option>
+              </select>
+            </label>
+            <button type="button" class="secondary" onclick={resetReaderSettings}>Сбросить</button>
+          </div>
+          {#if readerSettingsWarning}<p role="status">{readerSettingsWarning}</p>{/if}
+        </details>
+        <article class="reading-text" id="reading-text" data-theme={readerSettings.theme}
+          style:font-family={READER_FONTS[readerSettings.font]}
+          style:font-size={readerSettings.size+'px'}
+          style:line-height={String(readerSettings.spacing)}
+          style:max-width={READER_WIDTHS[readerSettings.width]}>{currentText || 'Конец книги'}</article>
         <div class="reader-controls">
           <button class="secondary" disabled={busy||reader.page===0} onclick={()=>move(-1)}>← Назад</button>
           {#if reader.page+1<reader.pages.length}
@@ -319,3 +365,15 @@
     {#if busy}<div class="activity" role="status">Выполняется операция…</div>{/if}
   </main>
 </div>
+
+<style>
+  .reader-settings{margin:12px 0;padding:12px;border:1px solid var(--border);border-radius:8px}
+  .reader-settings summary{cursor:pointer;font-size:14px}
+  .reader-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:10px;margin-top:12px;align-items:end}
+  .reader-options label{display:grid;gap:4px;font-size:13px;color:var(--muted)}
+  .reader-options select{font:inherit;color:inherit;background:var(--surface);border:1px solid var(--border);border-radius:6px;min-height:44px;padding:6px;min-width:0;width:100%}
+  .reader-settings p{font-size:13px;color:var(--muted)}
+  .reading-text{margin-inline:auto;width:100%}
+  .reading-text[data-theme="light"]{background:#f8f8f5;color:#21241f;border-color:#ccd0c8}
+  .reading-text[data-theme="sepia"]{background:#f2e7d0;color:#3e3022;border-color:#cdbb98}
+</style>
