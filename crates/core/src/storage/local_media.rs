@@ -230,9 +230,27 @@ impl LocalIndex{
   self.audiobook(id)
  }
  pub(crate) fn retain_archive(&mut self,object:crate::archive::ArchiveObject,members:&[crate::archive::ArchiveMember])->Result<()>{
-  use crate::archive;
-  object.check()?;archive::check_members(members)?;
   let tx=self.0.transaction()?;
+  Self::record_archive(&tx,object,members)?;
+  tx.commit()?;Ok(())
+ }
+ // Atomic edition creation and archive reference, even if the process exits
+ // before any extracted canonical object has been published.
+ pub(crate) fn insert_archive_media(&mut self,item:&LocalMedia,object:crate::archive::ArchiveObject,member:&crate::archive::ArchiveMember,new:bool)->Result<()>{
+  validate_item(item)?;
+  if item.id!=member.edition||item.format!=member.format||item.hash!=member.hash||item.bytes!=member.bytes{
+   return Err(Error::Integrity("archive media identity mismatch".into()));
+  }
+  let tx=self.0.transaction()?;
+  if new{
+   tx.execute("INSERT INTO local_media(id,title,format,hash,bytes) VALUES(?1,?2,?3,?4,?5)",
+    params![item.id.as_bytes().as_slice(),item.title,item.format.extension(),&item.hash[..],item.bytes as i64])?;
+  }
+  Self::record_archive(&tx,object,std::slice::from_ref(member))?;
+  tx.commit()?;Ok(())
+ }
+ fn record_archive(tx:&rusqlite::Transaction<'_>,object:crate::archive::ArchiveObject,members:&[crate::archive::ArchiveMember])->Result<()>{
+  object.check()?;crate::archive::check_members(members)?;
   tx.execute("INSERT INTO archive_object(hash,bytes) VALUES(?1,?2) ON CONFLICT(hash) DO NOTHING",params![&object.hash[..],object.bytes as i64])?;
   let size:i64=tx.query_row("SELECT bytes FROM archive_object WHERE hash=?1",[&object.hash[..]],|r|r.get(0))?;
   if size!=object.bytes as i64{return Err(Error::Integrity("archive size changed".into()));}
@@ -246,7 +264,7 @@ impl LocalIndex{
      params![&object.hash[..],m.index,m.name,m.edition.as_bytes().as_slice(),m.format.extension(),&m.hash[..],m.bytes as i64])?;
    }
   }
-  tx.commit()?;Ok(())
+  Ok(())
  }
  pub(crate) fn archive_source(&self,edition:Uuid,format:MediaFormat)->Result<Option<crate::archive::ArchiveSource>>{
   use crate::archive::{ArchiveSource,ArchiveObject,ArchiveMember};
