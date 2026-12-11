@@ -92,3 +92,19 @@ impl RuntimeHandle{
   self.submit(Lane::Bulk,move|lib|lib.apply_media_bookmark(anchor,id,selected,observed))
  }
 }
+
+impl RuntimeHandle{
+ pub fn shared_metadata(&self,anchor:EnrollmentAnchor,id:Uuid)->Result<Ticket<crate::SharedMetadata>>{
+  self.submit(Lane::Bulk,move|lib|lib.shared_metadata(anchor,id))
+ }
+ pub fn patch_shared_metadata(&self,anchor:EnrollmentAnchor,device:DeviceId,seed:[u8;32],id:Uuid,expected:[u8;32],desired:crate::local_media::MediaMetadata)->Result<Ticket<crate::SharedMetadata>>{
+  let desired=desired.checked()?;let key=SigningKey::from_bytes(&seed);
+  self.submit(Lane::Bulk,move|lib|lib.patch_shared_metadata(anchor,device,&key,id,expected,desired))
+ }
+ pub fn apply_shared_metadata(&self,anchor:EnrollmentAnchor,id:Uuid,expected:[u8;32],local_revision:u64)->Result<Ticket<crate::local_media::MediaMetadata>>{
+  self.submit(Lane::Bulk,move|lib|lib.apply_shared_metadata(anchor,id,expected,local_revision))
+ }
+ pub fn auto_attach_asset(&self,anchor:EnrollmentAnchor,id:Uuid)->Result<Ticket<bool>>{
+  self.submit(Lane::Bulk,move|lib|lib.auto_attach_asset(anchor,id))
+ }
+}
