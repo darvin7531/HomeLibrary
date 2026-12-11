@@ -75,4 +75,23 @@ impl Library{
   if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}
   LocalIndex::open(&self.root)?.checkpoint(id,position_ms,expected_revision)
  }
+
+ pub fn create_audiobook(&self,title:String,chapters:Vec<Uuid>)->Result<crate::local_media::Audiobook>{
+  crate::local_media::check_audiobook(&title,&chapters)?;
+  if !self.root.join("local-media.db").try_exists()?{return Err(Error::Invalid("import audio before creating an audiobook".into()));}
+  LocalIndex::open(&self.root)?.create_audiobook(title,chapters)
+ }
+ pub fn audiobook(&self,id:Uuid)->Result<crate::local_media::Audiobook>{
+  if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}
+  LocalIndex::open(&self.root)?.audiobook(id)
+ }
+ pub fn audiobook_page(&self,after:Uuid,limit:usize)->Result<crate::local_media::AudiobookPage>{
+  if !(1..=crate::local_media::MAX_AUDIOBOOK_PAGE).contains(&limit){return Err(Error::Invalid("audiobook page limit".into()));}
+  if !self.root.join("local-media.db").try_exists()?{return Ok(crate::local_media::AudiobookPage{items:Vec::new(),next:None});}
+  LocalIndex::open(&self.root)?.audiobook_page(after,limit)
+ }
+ pub fn select_audiobook_chapter(&self,id:Uuid,current:u32,expected:u64)->Result<crate::local_media::Audiobook>{
+  if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}
+  LocalIndex::open(&self.root)?.select_audiobook_chapter(id,current,expected)
+ }
 }

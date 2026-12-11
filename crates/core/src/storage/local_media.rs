@@ -1,5 +1,5 @@
 //! Local media index is deliberately distinct from signed shared manifests.
-use crate::{Error,Result,local_media::{LocalMedia,LocalMediaPage,EbookCheckpoint,check_ebook,PdfCheckpoint,check_pdf,MediaMetadata,validate_item},media::MediaFormat};
+use crate::{Error,Result,local_media::{LocalMedia,LocalMediaPage,EbookCheckpoint,check_ebook,PdfCheckpoint,check_pdf,MediaMetadata,validate_item,Audiobook,AudiobookPage,check_audiobook,MAX_AUDIOBOOK_PAGE},media::MediaFormat};
 use rusqlite::{Connection,OptionalExtension,params};
 use std::path::Path;
 use uuid::Uuid;
@@ -27,7 +27,7 @@ impl LocalIndex{
       position_ms INTEGER NOT NULL DEFAULT 0 CHECK(position_ms>=0),revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
       UNIQUE(hash,format)) STRICT, WITHOUT ROWID;
       PRAGMA user_version=1; COMMIT;")?,
-   1|2|3|4=>{},_=>return Err(Error::Schema("local media index version".into()))
+   1|2|3|4|5=>{},_=>return Err(Error::Schema("local media index version".into()))
   }
   if version<2{
    c.execute_batch("BEGIN IMMEDIATE;
@@ -47,6 +47,17 @@ impl LocalIndex{
       CREATE TABLE media_metadata(id BLOB PRIMARY KEY REFERENCES local_media(id),author TEXT NOT NULL,description TEXT NOT NULL,
       revision INTEGER NOT NULL CHECK(revision>0)) STRICT, WITHOUT ROWID;
       PRAGMA user_version=4; COMMIT;")?;
+  }
+  if version<5{
+   c.execute_batch("BEGIN IMMEDIATE;
+      CREATE TABLE audiobook(id BLOB PRIMARY KEY CHECK(length(id)=16),title TEXT NOT NULL,
+      current INTEGER NOT NULL DEFAULT 0 CHECK(current>=0 AND current<512),
+      revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0)) STRICT, WITHOUT ROWID;
+      CREATE TABLE audiobook_chapter(book_id BLOB NOT NULL REFERENCES audiobook(id) ON DELETE CASCADE,
+      ordinal INTEGER NOT NULL CHECK(ordinal>=0 AND ordinal<512),
+      media_id BLOB NOT NULL REFERENCES local_media(id),
+      PRIMARY KEY(book_id,ordinal),UNIQUE(book_id,media_id)) STRICT, WITHOUT ROWID;
+      PRAGMA user_version=5; COMMIT;")?;
   }
   c.pragma_update(None,"foreign_keys","ON")?;
   crate::storage::sync_dir(root)?;Ok(Self(c))
@@ -154,5 +165,95 @@ impl LocalIndex{
     params![position as i64,id.as_bytes().as_slice(),expected as i64])?;
   if n!=1{return Err(Error::Integrity("checkpoint changed".into()));}
   self.get(id)
+ }
+
+ pub(crate) fn audiobook(&self,id:Uuid)->Result<Audiobook>{
+  let (title,current,revision):(String,u32,u64)=self.0.query_row(
+   "SELECT title,current,revision FROM audiobook WHERE id=?1",[id.as_bytes().as_slice()],
+   |r|Ok((r.get(0)?,r.get(1)?,u64::try_from(r.get::<_,i64>(2)?).map_err(|_|rusqlite::Error::InvalidQuery)?)))
+   .optional()?.ok_or_else(||Error::NotFound(id.to_string()))?;
+  let mut stmt=self.0.prepare("SELECT ordinal,media_id FROM audiobook_chapter WHERE book_id=?1 ORDER BY ordinal")?;
+  let rows=stmt.query_map([id.as_bytes().as_slice()],|r|Ok((r.get::<_,u32>(0)?,r.get::<_,Vec<u8>>(1)?)))?
+   .collect::<rusqlite::Result<Vec<_>>>()?;
+  let mut chapters=Vec::with_capacity(rows.len());let mut ids=Vec::with_capacity(rows.len());
+  for (ordinal,raw) in rows{
+   if ordinal as usize!=chapters.len(){return Err(Error::Integrity("noncontiguous audiobook chapters".into()));}
+   let media_id=Uuid::from_slice(&raw).map_err(|_|Error::Integrity("invalid audiobook chapter ID".into()))?;
+   let media=self.get(media_id)?;
+   if !media.format.is_audio(){return Err(Error::Integrity("non-audio audiobook chapter".into()));}
+   ids.push(media_id);chapters.push(media);
+  }
+  check_audiobook(&title,&ids).map_err(|_|Error::Integrity("invalid stored audiobook manifest".into()))?;
+  if current as usize>=chapters.len()||revision>=i64::MAX as u64{return Err(Error::Integrity("invalid audiobook cursor".into()));}
+  Ok(Audiobook{id,title,chapters,current,revision})
+ }
+ pub(crate) fn create_audiobook(&mut self,title:String,ids:Vec<Uuid>)->Result<Audiobook>{
+  check_audiobook(&title,&ids)?;
+  for id in &ids{if !self.get(*id)?.format.is_audio(){return Err(Error::Invalid("chapter must be local audio".into()));}}
+  let id=Uuid::new_v4();
+  let tx=self.0.transaction()?;
+  tx.execute("INSERT INTO audiobook(id,title) VALUES(?1,?2)",params![id.as_bytes().as_slice(),title])?;
+  for (ordinal,media_id) in ids.iter().enumerate(){
+   tx.execute("INSERT INTO audiobook_chapter(book_id,ordinal,media_id) VALUES(?1,?2,?3)",
+    params![id.as_bytes().as_slice(),ordinal as i64,media_id.as_bytes().as_slice()])?;
+  }
+  tx.commit()?;self.audiobook(id)
+ }
+ pub(crate) fn audiobook_page(&self,after:Uuid,limit:usize)->Result<AudiobookPage>{
+  if !(1..=MAX_AUDIOBOOK_PAGE).contains(&limit){return Err(Error::Invalid("audiobook page limit".into()));}
+  let mut stmt=self.0.prepare("SELECT id FROM audiobook WHERE id>?1 ORDER BY id LIMIT ?2")?;
+  let mut ids=stmt.query_map(params![after.as_bytes().as_slice(),(limit+1) as i64],|r|r.get::<_,Vec<u8>>(0))?
+   .collect::<rusqlite::Result<Vec<_>>>()?;
+  let more=ids.len()>limit;if more{ids.pop();}
+  let mut items=Vec::with_capacity(ids.len());
+  for raw in ids{items.push(self.audiobook(Uuid::from_slice(&raw).map_err(|_|Error::Integrity("invalid audiobook ID".into()))?)?);}
+  let next=if more{items.last().map(|b|b.id)}else{None};Ok(AudiobookPage{items,next})
+ }
+ pub(crate) fn select_audiobook_chapter(&self,id:Uuid,current:u32,expected:u64)->Result<Audiobook>{
+  if expected>=i64::MAX as u64{return Err(Error::Invalid("audiobook revision bounds".into()));}
+  let old=self.audiobook(id)?;
+  if old.revision!=expected{return Err(Error::Conflict{expected:expected as i64,actual:old.revision as i64});}
+  if current as usize>=old.chapters.len(){return Err(Error::Invalid("chapter outside audiobook".into()));}
+  if current==old.current{return Ok(old);}
+  let n=self.0.execute("UPDATE audiobook SET current=?1,revision=revision+1 WHERE id=?2 AND revision=?3",
+    params![current,id.as_bytes().as_slice(),expected as i64])?;
+  if n!=1{return Err(Error::Integrity("audiobook cursor changed".into()));}
+  self.audiobook(id)
+ }
+}
+
+
+#[cfg(test)]
+mod audiobook_tests{
+ use super::*;
+ #[test]fn ordered_manifest_migrates_v4_and_retains_chapter_checkpoints(){
+  let root=tempfile::tempdir().unwrap();
+  // Create a genuine old-format schema from the migration-created base,
+  // then remove only v5 tables to reproduce a v4 library with audio data.
+  let index=LocalIndex::open(root.path()).unwrap();
+  let item=|title:&str,hash:u8,format|LocalMedia{id:Uuid::new_v4(),title:title.into(),format,hash:[hash;32],bytes:10,position_ms:0,revision:0};
+  let a=item("01",1,MediaFormat::Mp3);let b=item("02",2,MediaFormat::M4b);let pdf=item("PDF",3,MediaFormat::Pdf);
+  index.insert(&a).unwrap();index.insert(&b).unwrap();index.insert(&pdf).unwrap();
+  let saved=index.checkpoint(b.id,3456,0).unwrap();
+  index.0.execute_batch("DROP TABLE audiobook_chapter; DROP TABLE audiobook; PRAGMA user_version=4;").unwrap();drop(index);
+  let mut index=LocalIndex::open(root.path()).unwrap();
+  assert_eq!(index.get(b.id).unwrap(),saved);
+  assert!(index.create_audiobook("Book".into(),vec![a.id,a.id]).is_err());
+  assert!(index.create_audiobook("Book".into(),vec![a.id,pdf.id]).is_err());
+  assert!(index.create_audiobook("Book".into(),vec![a.id,Uuid::new_v4()]).is_err());
+  assert!(index.audiobook_page(Uuid::nil(),1).unwrap().items.is_empty());
+  let book=index.create_audiobook("Book".into(),vec![b.id,a.id]).unwrap();
+  assert_eq!(book.chapters.iter().map(|m|m.id).collect::<Vec<_>>(),vec![b.id,a.id]);
+  assert_eq!(book.chapters[0].position_ms,3456);
+  assert_eq!(book.current,0);assert_eq!(book.revision,0);
+  assert!(index.select_audiobook_chapter(book.id,2,0).is_err());
+  let selected=index.select_audiobook_chapter(book.id,1,0).unwrap();
+  assert_eq!(selected.current,1);assert_eq!(selected.revision,1);
+  assert!(index.select_audiobook_chapter(book.id,0,0).is_err());
+  assert_eq!(index.select_audiobook_chapter(book.id,1,1).unwrap(),selected);
+  drop(index);
+  let index=LocalIndex::open(root.path()).unwrap();
+  assert_eq!(index.audiobook(book.id).unwrap(),selected);
+  assert_eq!(index.audiobook_page(Uuid::nil(),1).unwrap().items,vec![selected]);
  }
 }

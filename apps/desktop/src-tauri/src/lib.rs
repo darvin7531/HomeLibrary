@@ -135,6 +135,44 @@ async fn import_media(app:AppHandle)->CommandResult<Option<MediaDto>>{
   Ok(Some(h.import_local_media(path).map_err(err)?.wait().map_err(err)?.into()))
  }).await
 }
+#[derive(Serialize)]
+struct AudiobookDto{id:String,title:String,chapters:Vec<MediaDto>,current:u32,revision:u64}
+impl From<homelibrary_core::local_media::Audiobook> for AudiobookDto{
+ fn from(b:homelibrary_core::local_media::Audiobook)->Self{Self{id:b.id.to_string(),title:b.title,chapters:b.chapters.into_iter().map(Into::into).collect(),current:b.current,revision:b.revision}}
+}
+#[derive(Serialize)]
+struct AudiobookPageDto{items:Vec<AudiobookDto>,next:Option<String>}
+#[tauri::command]
+async fn audiobook_create(app:AppHandle,title:String,chapters:Vec<String>)->CommandResult<AudiobookDto>{
+ if !(2..=homelibrary_core::local_media::MAX_AUDIO_CHAPTERS).contains(&chapters.len()){return Err("invalid chapter count".into());}
+ let h=handle(&app);blocking(move||{
+  let ids=chapters.iter().map(|s|uuid::Uuid::parse_str(s).map_err(err)).collect::<CommandResult<Vec<_>>>()?;
+  Ok(h.create_audiobook(title,ids).map_err(err)?.wait().map_err(err)?.into())
+ }).await
+}
+#[tauri::command]
+async fn audiobook_page(app:AppHandle,after:Option<String>)->CommandResult<AudiobookPageDto>{
+ let h=handle(&app);blocking(move||{
+  let cursor=after.map(|s|uuid::Uuid::parse_str(&s).map_err(err)).transpose()?.unwrap_or(uuid::Uuid::nil());
+  let p=h.audiobook_page(cursor,8).map_err(err)?.wait().map_err(err)?;
+  Ok(AudiobookPageDto{items:p.items.into_iter().map(Into::into).collect(),next:p.next.map(|id|id.to_string())})
+ }).await
+}
+#[tauri::command]
+async fn audiobook_get(app:AppHandle,id:String)->CommandResult<AudiobookDto>{
+ let h=handle(&app);blocking(move||{
+  let id=uuid::Uuid::parse_str(&id).map_err(err)?;
+  Ok(h.audiobook(id).map_err(err)?.wait().map_err(err)?.into())
+ }).await
+}
+#[tauri::command]
+async fn audiobook_select(app:AppHandle,id:String,current:u32,expected_revision:u64)->CommandResult<AudiobookDto>{
+ let h=handle(&app);blocking(move||{
+  let id=uuid::Uuid::parse_str(&id).map_err(err)?;
+  Ok(h.select_audiobook_chapter(id,current,expected_revision).map_err(err)?.wait().map_err(err)?.into())
+ }).await
+}
+
 #[derive(Serialize,Deserialize)]
 struct MetadataDto{title:String,author:String,description:String,revision:u64}
 impl From<homelibrary_core::local_media::MediaMetadata> for MetadataDto{
@@ -202,7 +240,7 @@ pub fn run(){
             *app.state::<Desktop>().audio_worker.lock().unwrap_or_else(|e|e.into_inner())=Some(worker);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,audio::audio_open,audio::audio_control,audio::audio_close,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity,network::network_status,network::network_load,network::network_listen,network::network_sync,network::network_stop,network::network_tls_offer,network::network_listen_auto,network::network_sync_auto,pairing::pairing_status,pairing::pairing_owner,pairing::pairing_guest,pairing::pairing_approve,pairing::pairing_join,pairing::pairing_connect,pairing::shared_publish,pairing::shared_catalog,pairing::shared_attach,pairing::shared_publish_txt,pairing::shared_attach_txt,pairing::shared_txt_bookmarks,pairing::shared_publish_bookmark,pairing::shared_apply_bookmark,pairing::shared_media_review,pairing::shared_media_publish_bookmark,pairing::shared_media_apply_bookmark,pairing::shared_metadata_review,pairing::shared_metadata_save,pairing::shared_metadata_apply,auto_progress::auto_progress_status,auto_progress::auto_progress_set])
+        .invoke_handler(tauri::generate_handler![platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,audiobook_create,audiobook_page,audiobook_get,audiobook_select,audio::audio_open,audio::audio_control,audio::audio_close,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity,network::network_status,network::network_load,network::network_listen,network::network_sync,network::network_stop,network::network_tls_offer,network::network_listen_auto,network::network_sync_auto,pairing::pairing_status,pairing::pairing_owner,pairing::pairing_guest,pairing::pairing_approve,pairing::pairing_join,pairing::pairing_connect,pairing::shared_publish,pairing::shared_catalog,pairing::shared_attach,pairing::shared_publish_txt,pairing::shared_attach_txt,pairing::shared_txt_bookmarks,pairing::shared_publish_bookmark,pairing::shared_apply_bookmark,pairing::shared_media_review,pairing::shared_media_publish_bookmark,pairing::shared_media_apply_bookmark,pairing::shared_metadata_review,pairing::shared_metadata_save,pairing::shared_metadata_apply,auto_progress::auto_progress_status,auto_progress::auto_progress_set])
         .build(tauri::generate_context!()).expect("HomeLibrary startup failed");
     app.run(|app,event|{
         if let tauri::RunEvent::Exit=event{
@@ -237,7 +275,7 @@ pub fn run(){
             app.manage(Desktop{owner:Mutex::new(Some(owner)),handle,ebook:Mutex::new(None),pdf:Mutex::new(None)});
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,audio::audio_open,audio::audio_control,audio::audio_close,audio::audio_current,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity])
+        .invoke_handler(tauri::generate_handler![platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,audiobook_create,audiobook_page,audiobook_get,audiobook_select,audio::audio_open,audio::audio_control,audio::audio_close,audio::audio_current,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity])
         .build(tauri::generate_context!()).expect("HomeLibrary Android startup failed");
     app.run(|app,event|{
         // Activity recreation is not an explicit application Exit. The
