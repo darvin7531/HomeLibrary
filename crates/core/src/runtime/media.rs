@@ -55,3 +55,16 @@ impl RuntimeHandle{
   self.submit(Lane::Bulk,move|lib|lib.attach_manifest_txt(anchor,id))
  }
 }
+
+impl RuntimeHandle{
+ pub fn publish_txt_bookmark(&self,anchor:EnrollmentAnchor,device:DeviceId,seed:[u8;32],id:Uuid)->Result<Ticket<crate::TxtBookmark>>{
+  let key=SigningKey::from_bytes(&seed);
+  self.submit(Lane::Bulk,move|lib|lib.publish_txt_bookmark(anchor,device,&key,id))
+ }
+ pub fn txt_bookmarks(&self,anchor:EnrollmentAnchor,id:Uuid)->Result<Ticket<Vec<crate::TxtBookmark>>>{
+  self.submit(Lane::Bulk,move|lib|lib.txt_bookmarks(anchor,id))
+ }
+ pub fn apply_txt_bookmark(&self,anchor:EnrollmentAnchor,id:Uuid,selected:crate::TxtBookmark,expected_revision:i64)->Result<Ticket<crate::Checkpoint>>{
+  self.submit(Lane::Bulk,move|lib|lib.apply_txt_bookmark(anchor,id,selected,expected_revision))
+ }
+}
