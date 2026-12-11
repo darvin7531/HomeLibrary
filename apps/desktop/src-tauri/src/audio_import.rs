@@ -27,7 +27,7 @@ pub(super) fn check_audio_name(name:&str)->CommandResult<()>{
 
 // Natural comparison of ASCII digit runs without integer parsing or overflow.
 // Leading-zero ties and case ties are deterministic, with input order as final tie.
-fn natural(a:&str,b:&str)->Ordering{
+pub(super) fn natural(a:&str,b:&str)->Ordering{
  let aa=a.as_bytes();let bb=b.as_bytes();let(mut i,mut j)=(0,0);
  while i<aa.len()&&j<bb.len(){
   if aa[i].is_ascii_digit()&&bb[j].is_ascii_digit(){
