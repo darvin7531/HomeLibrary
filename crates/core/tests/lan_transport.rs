@@ -722,3 +722,60 @@ fn shared_metadata_concurrent_edits_resolve_and_auto_attach_preserves_progress()
     assert_eq!(g.local_audio_source(edition).unwrap().wait().unwrap().0,guest_position);
     drop(client);listener.shutdown().unwrap();host.shutdown().unwrap();guest.shutdown().unwrap();
 }
+
+
+#[test]
+fn automatic_progress_signs_only_current_saved_shared_checkpoints(){
+    use homelibrary_core::{ProgressIntent,AutoProgressResult,media_bookmark::{MediaPosition,MediaCoordinate},local_media::{EbookCheckpoint,PdfCheckpoint}};
+    let root=tempfile::tempdir().unwrap();let src=tempfile::tempdir().unwrap();
+    let mut lib=Library::open(root.path()).unwrap();
+    let scope=lib.init_history().unwrap();
+    let origin=Uuid::parse_str(&lib.identity().unwrap().origin_id).unwrap();
+    let owner=SigningKey::from_bytes(&[6;32]);let key=SigningKey::from_bytes(&[7;32]);
+    let anchor=EnrollmentAnchor::new(scope,AuthorityId(u(10)),owner.verifying_key().to_bytes()).unwrap();
+    let e=approve(&anchor,&owner,&key,origin,11);let device=e.context.device;
+    lib.initialize_enrollment(anchor.clone()).unwrap();
+    lib.begin_enrollment(anchor.clone(),e.context,300).unwrap();lib.commit_enrollment(anchor.clone(),e.context,e).unwrap();
+    let path=src.path().join("auto.txt");std::fs::write(&path,"abcde🙂abcdef").unwrap();
+    let txt=lib.import_txt(path).unwrap();let id=Uuid::parse_str(&txt.edition_id).unwrap();
+    let saved=lib.save_checkpoint(&txt.edition_id,5,0).unwrap();
+    let intent=ProgressIntent::Txt{revision:saved.revision};
+    assert_eq!(lib.auto_publish_progress(anchor.clone(),device,&key,id,intent).unwrap(),AutoProgressResult::NotShared);
+    lib.publish_local_txt(anchor.clone(),device,&key,id).unwrap();
+    assert_eq!(lib.auto_publish_progress(anchor.clone(),device,&key,id,ProgressIntent::Txt{revision:0}).unwrap(),AutoProgressResult::Superseded);
+    assert!(lib.txt_bookmarks(anchor.clone(),id).unwrap().is_empty());
+    assert_eq!(lib.auto_publish_progress(anchor.clone(),device,&key,id,intent).unwrap(),AutoProgressResult::Published);
+    let list=lib.txt_bookmarks(anchor.clone(),id).unwrap();assert_eq!(list.len(),1);assert_eq!(list[0].byte_offset,5);
+    assert_eq!(lib.auto_publish_progress(anchor.clone(),device,&key,id,intent).unwrap(),AutoProgressResult::Published);
+    assert_eq!(lib.txt_bookmarks(anchor.clone(),id).unwrap(),list);
+    assert_eq!(lib.resume(&txt.edition_id).unwrap(),saved);
+    for (i,(name,coordinate)) in [
+        ("auto.epub",MediaCoordinate::Ebook{fingerprint:[1;32],text_len:100,byte_offset:40}),
+        ("auto.fb2",MediaCoordinate::Ebook{fingerprint:[2;32],text_len:200,byte_offset:60}),
+        ("auto.pdf",MediaCoordinate::Pdf{page:4,pages:12}),
+        ("auto.mp3",MediaCoordinate::Audio{position_ms:3000}),
+    ].into_iter().enumerate(){
+        let path=src.path().join(name);std::fs::write(&path,vec![i as u8;32]).unwrap();
+        let m=lib.import_local_media(&path).unwrap();
+        let intent=ProgressIntent::Media(MediaPosition{coordinate,revision:1});
+        assert_eq!(lib.auto_publish_progress(anchor.clone(),device,&key,m.id,intent).unwrap(),AutoProgressResult::NotShared);
+        lib.publish_local_media(anchor.clone(),device,&key,m.id).unwrap();
+        match coordinate{
+            MediaCoordinate::Ebook{fingerprint,text_len,byte_offset}=>{lib.save_ebook_checkpoint(m.id,EbookCheckpoint{fingerprint,text_len,byte_offset,revision:0}).unwrap();}
+            MediaCoordinate::Pdf{page,pages}=>{lib.save_pdf_checkpoint(m.id,PdfCheckpoint{page,pages,revision:0}).unwrap();}
+            MediaCoordinate::Audio{position_ms}=>{lib.save_audio_checkpoint(m.id,position_ms,0).unwrap();}
+        }
+        let current=lib.media_position(anchor.clone(),m.id,coordinate).unwrap();
+        assert_eq!(current.coordinate,coordinate);
+        let stale=ProgressIntent::Media(MediaPosition{revision:0,..current});
+        assert_eq!(lib.auto_publish_progress(anchor.clone(),device,&key,m.id,stale).unwrap(),AutoProgressResult::Superseded);
+        assert!(lib.media_bookmarks(anchor.clone(),m.id,coordinate).unwrap().is_empty());
+        let intent=ProgressIntent::Media(current);
+        assert_eq!(lib.auto_publish_progress(anchor.clone(),device,&key,m.id,intent).unwrap(),AutoProgressResult::Published);
+        let heads=lib.media_bookmarks(anchor.clone(),m.id,coordinate).unwrap();
+        assert_eq!(heads.len(),1);assert_eq!(heads[0].position,current);
+        assert_eq!(lib.auto_publish_progress(anchor.clone(),device,&key,m.id,intent).unwrap(),AutoProgressResult::Published);
+        assert_eq!(lib.media_bookmarks(anchor.clone(),m.id,coordinate).unwrap(),heads);
+        assert_eq!(lib.media_position(anchor.clone(),m.id,coordinate).unwrap(),current);
+    }
+}
