@@ -524,3 +524,101 @@ fn published_txt_and_signed_device_bookmarks_reach_second_reader() {
     assert!(after.items[0].available&&after.items[0].local);
     drop(client);listener.shutdown().unwrap();host.shutdown().unwrap();guest.shutdown().unwrap();
 }
+
+
+#[test]
+fn typed_media_bookmarks_exchange_all_formats_without_overwriting_local_positions(){
+    use homelibrary_core::{media_bookmark::{MediaBookmark,MediaCoordinate,BOOKMARK_BYTES},local_media::{EbookCheckpoint,PdfCheckpoint}};
+    let a=tempfile::tempdir().unwrap();let b=tempfile::tempdir().unwrap();let certs=tempfile::tempdir().unwrap();let src=tempfile::tempdir().unwrap();
+    let mut host=Library::open(a.path()).unwrap();let mut guest=Library::open(b.path()).unwrap();
+    let scope=host.init_history().unwrap();
+    let profile=Uuid::parse_str(&host.identity().unwrap().profile_id).unwrap();
+    let oa=Uuid::parse_str(&host.identity().unwrap().origin_id).unwrap();let ob=Uuid::parse_str(&guest.identity().unwrap().origin_id).unwrap();
+    let owner=SigningKey::from_bytes(&[6;32]);let ka=SigningKey::from_bytes(&[7;32]);let kb=SigningKey::from_bytes(&[8;32]);
+    let anchor=EnrollmentAnchor::new(scope,AuthorityId(u(10)),owner.verifying_key().to_bytes()).unwrap();
+    let ea=approve(&anchor,&owner,&ka,oa,11);let eb=approve(&anchor,&owner,&kb,ob,13);
+    host.initialize_enrollment(anchor.clone()).unwrap();
+    for e in [ea,eb]{host.begin_enrollment(anchor.clone(),e.context,300).unwrap();host.commit_enrollment(anchor.clone(),e.context,e).unwrap();}
+    guest.join_shared_library(anchor.clone(),&SharedLibraryJoin{profile,local:eb.context,members:host.enrollment_members(anchor.clone()).unwrap()}).unwrap();
+    // Opaque fixtures test core transport and coordinate identity only.
+    // The native shell verifies actual parser text, page count and duration.
+    let mut items=Vec::new();
+    for (i,(name,coordinate)) in [
+        ("book.epub",MediaCoordinate::Ebook{fingerprint:[1;32],text_len:100,byte_offset:40}),
+        ("book.fb2",MediaCoordinate::Ebook{fingerprint:[2;32],text_len:200,byte_offset:60}),
+        ("book.pdf",MediaCoordinate::Pdf{page:4,pages:12}),
+        ("book.mp3",MediaCoordinate::Audio{position_ms:3000}),
+    ].into_iter().enumerate(){
+        let path=src.path().join(name);std::fs::write(&path,vec![i as u8;32]).unwrap();
+        let m=host.import_local_media(&path).unwrap();
+        host.publish_local_media(anchor.clone(),ea.context.device,&ka,m.id).unwrap();
+        match coordinate{
+            MediaCoordinate::Ebook{fingerprint,text_len,byte_offset}=>{host.save_ebook_checkpoint(m.id,EbookCheckpoint{fingerprint,text_len,byte_offset,revision:0}).unwrap();}
+            MediaCoordinate::Pdf{page,pages}=>{host.save_pdf_checkpoint(m.id,PdfCheckpoint{page,pages,revision:0}).unwrap();}
+            MediaCoordinate::Audio{position_ms}=>{host.save_audio_checkpoint(m.id,position_ms,0).unwrap();}
+        }
+        let observed=host.media_position(anchor.clone(),m.id,coordinate).unwrap();
+        assert_eq!(observed.coordinate,coordinate);
+        let head=host.publish_media_bookmark(anchor.clone(),ea.context.device,&ka,m.id,observed).unwrap();
+        assert_eq!(head.encode().unwrap().len(),BOOKMARK_BYTES);
+        assert_eq!(MediaBookmark::decode(&head.encode().unwrap()).unwrap(),head);
+        assert_eq!(host.publish_media_bookmark(anchor.clone(),ea.context.device,&ka,m.id,observed).unwrap(),head);
+        items.push((m,head));
+    }
+    drop(host);drop(guest);
+    let host=Runtime::start(a.path(),RuntimeConfig::default()).unwrap();let guest=Runtime::start(b.path(),RuntimeConfig::default()).unwrap();
+    let server_peer=LanPeer::new(host.handle(),anchor.clone(),ea.context.device,ka.clone()).unwrap();
+    let client=std::sync::Arc::new(LanPeer::new(guest.handle(),anchor.clone(),eb.context.device,kb.clone()).unwrap());
+    let (client_tls,server_tls)=tls(certs.path());
+    let listener=LanListener::start(std::sync::Arc::new(server_peer),server_tls,"127.0.0.1:0".parse().unwrap()).unwrap();
+    let endpoint=LanEndpoint{address:listener.local_addr(),name:ServerName::try_from("localhost").unwrap(),device:ea.context.device};
+    assert_eq!(client.sync_from(&client_tls,&endpoint).unwrap().inserted,8);
+    // Signed bookmark evidence may precede the asset manifest; no local
+    // checkpoint or reader entry is created by that receipt.
+    let report=client.sync_bookmarks(&client_tls,&endpoint).unwrap();assert_eq!(report.received.updated,4);
+    let g=guest.handle();let h=host.handle();
+    let (m,p)=items.first().unwrap();
+    assert!(g.media_position(anchor.clone(),m.id,p.position.coordinate).unwrap().wait().is_err());
+    assert_eq!(client.sync_assets(&client_tls,&endpoint).unwrap().downloaded,4);
+    for (m,head) in &items{
+        g.attach_shared_media(anchor.clone(),m.id).unwrap().wait().unwrap();
+        let local=g.media_position(anchor.clone(),m.id,head.position.coordinate).unwrap().wait().unwrap();
+        assert_eq!(local.revision,0);assert_ne!(local.coordinate.position(),head.position.coordinate.position());
+        let list=g.media_bookmarks(anchor.clone(),m.id,local.coordinate).unwrap().wait().unwrap();
+        assert_eq!(list,vec![*head]);
+        let mut tampered=*head;tampered.signature[0]^=1;
+        assert!(g.receive_media_bookmarks(anchor.clone(),ea.context.device,vec![tampered]).unwrap().wait().is_err());
+        let selected=g.apply_media_bookmark(anchor.clone(),m.id,*head,local).unwrap().wait().unwrap();
+        assert_eq!(selected.coordinate,head.position.coordinate);assert_eq!(selected.revision,1);
+        assert!(g.apply_media_bookmark(anchor.clone(),m.id,*head,local).unwrap().wait().is_err());
+        // The guest independently publishes a different (earlier) position.
+        match local.coordinate{
+            MediaCoordinate::Ebook{fingerprint,text_len,byte_offset}=>{g.save_ebook_checkpoint(m.id,EbookCheckpoint{fingerprint,text_len,byte_offset,revision:selected.revision}).unwrap().wait().unwrap();}
+            MediaCoordinate::Pdf{page,pages}=>{g.save_pdf_checkpoint(m.id,PdfCheckpoint{page,pages,revision:selected.revision}).unwrap().wait().unwrap();}
+            MediaCoordinate::Audio{position_ms}=>{g.save_audio_checkpoint(m.id,position_ms,selected.revision).unwrap().wait().unwrap();}
+        }
+        let current=g.media_position(anchor.clone(),m.id,local.coordinate).unwrap().wait().unwrap();
+        assert_eq!(current.coordinate,local.coordinate);
+        g.publish_media_bookmark(anchor.clone(),eb.context.device,[8;32],m.id,current).unwrap().wait().unwrap();
+    }
+    let task=LanSyncTask::start_with_bookmarks(client.clone(),client_tls.clone(),endpoint.clone(),std::time::Duration::from_secs(60),false).unwrap();
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    let report=loop{
+        let status=task.status();if status.successful_passes>0{break status.last_bookmark_report.unwrap();}
+        assert_eq!(status.failed_passes,0,"{:?}",status.last_error);
+        assert!(std::time::Instant::now()<deadline);thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(report.received.unchanged,4);assert_eq!(report.sent.updated,4);task.shutdown().unwrap();
+    for (m,head) in &items{
+        let current=h.media_position(anchor.clone(),m.id,head.position.coordinate).unwrap().wait().unwrap();
+        assert_eq!(current,head.position);
+        let list=h.media_bookmarks(anchor.clone(),m.id,current.coordinate).unwrap().wait().unwrap();
+        assert_eq!(list.len(),2);assert!(list.contains(head));
+    }
+    let again=client.sync_bookmarks(&client_tls,&endpoint).unwrap();assert_eq!(again.sent.unchanged,4);
+    drop(client);listener.shutdown().unwrap();host.shutdown().unwrap();guest.shutdown().unwrap();
+    let guest=Library::open(b.path()).unwrap();
+    for (m,head) in &items{
+        let list=guest.media_bookmarks(anchor.clone(),m.id,head.position.coordinate).unwrap();assert_eq!(list.len(),2);
+    }
+}
