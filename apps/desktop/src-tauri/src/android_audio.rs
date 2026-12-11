@@ -1,13 +1,12 @@
 //! Android Media3 service bridge. Native positions reach the same Rust Runtime
 //! without depending on WebView timers or Activity visibility.
 use super::{CommandResult,blocking,handle,err};
-use homelibrary_core::{RuntimeHandle,local_media::LocalMedia};
+use crate::android_audio_checkpoint::Active;
 use serde::{Deserialize,Serialize};
 use std::sync::Mutex;
 use tauri::{AppHandle,Manager};
 use uuid::Uuid;
 
-struct Active{token:String,item:LocalMedia,handle:RuntimeHandle,sequence:u64}
 static ACTIVE:Mutex<Option<Active>>=Mutex::new(None);
 // Serialize command lifecycles, but never hold ACTIVE while calling Kotlin:
 // a native checkpoint callback can arrive concurrently.
@@ -29,16 +28,8 @@ struct Native{token:String,sequence:u64,position_ms:Option<u64>,duration_ms:Opti
 pub(super) struct AudioStatus{id:String,title:String,position_ms:u64,duration_ms:Option<u64>,playing:bool,ended:bool}
 
 fn checkpoint(token:&str,sequence:u64,position:u64,duration:u64)->CommandResult<()>{
- if sequence==0||duration==0||duration>i64::MAX as u64||position>duration{return Err("invalid audio checkpoint".into());}
  let mut slot=ACTIVE.lock().map_err(|_|"audio checkpoint state unavailable")?;
- let a=slot.as_mut().filter(|a|a.token==token).ok_or("obsolete audio selection")?;
- // A delayed sample must not undo a later seek or command response.
- if sequence<=a.sequence{return Ok(());}
- if position!=a.item.position_ms{
-  a.item=a.handle.save_audio_checkpoint(a.item.id,position,a.item.revision).map_err(err)?.wait().map_err(err)?;
- }
- a.sequence=sequence;
- Ok(())
+ slot.as_mut().ok_or("obsolete audio selection")?.apply(token,sequence,position,duration)
 }
 
 #[unsafe(no_mangle)]
