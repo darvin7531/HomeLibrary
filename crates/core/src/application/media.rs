@@ -181,8 +181,11 @@ impl Library{
    let parent=view.parent.ok_or_else(||Error::Integrity("edition parent missing".into()))?;
    let (_,_,fields)=self.signed_create(&anchor,parent)?.ok_or_else(||Error::Integrity("work missing".into()))?;
    let field=|f:Field|match fields.get(&f){Some(Value::Text(t))=>t.clone(),_=>String::new()};
-   let title=field(Field::Title);if title.trim().is_empty(){return Err(Error::Invalid("shared title missing".into()));}
-   let mut item=SharedMediaEntry{edition:entity.id,title,author:field(Field::Author),format:None,bytes:None,available:false,local:false};
+   let initial_title=field(Field::Title);if initial_title.trim().is_empty(){return Err(Error::Invalid("shared title missing".into()));}
+   let shared=self.shared_metadata(anchor.clone(),entity.id)?;
+   let resolved=shared.values(0).ok();
+   let (title,author)=resolved.as_ref().map(|m|(m.title.clone(),m.author.clone())).unwrap_or_else(||(initial_title,field(Field::Author)));
+   let mut item=SharedMediaEntry{edition:entity.id,title,author,format:None,bytes:None,available:false,local:false,metadata_conflict:resolved.is_none()};
    if let Some(m)=store.get(entity.id)?{
     self.verify_asset(&anchor,&m)?;
     item.format=Some(m.format);item.bytes=Some(m.size);item.available=store.available(&m)?;
@@ -212,7 +215,12 @@ impl Library{
    if old.id!=id||old.bytes!=m.size{return Err(Error::Invalid("same content already imported with another local ID".into()));}return Ok(old);
   }
   let field=|f:Field|match fields.get(&f){Some(Value::Text(t))=>t.clone(),_=>String::new()};
-  let metadata=crate::local_media::MediaMetadata{title:title.clone(),author:field(Field::Author),description:field(Field::Description),revision:0}.checked()?;
+  let shared=self.shared_metadata(anchor.clone(),id)?;
+  let metadata=if let Ok(current)=shared.values(0){current}else{
+   // A concurrent edit does not prevent reading a verified file.
+   // Preserve the initial signed snapshot until explicit resolution.
+   crate::local_media::MediaMetadata{title:title.clone(),author:field(Field::Author),description:field(Field::Description),revision:0}.checked()?
+  };
   let item=LocalMedia{id,title:metadata.title.clone(),format:m.format,hash:m.hash,bytes:m.size,position_ms:0,revision:0};
   index.insert_shared(&item,metadata)?;Ok(item)
  }
@@ -237,5 +245,25 @@ impl Library{
   self.db.check_manifest_txt(id,m.size as i64,&hash)?;
   self.cas.publish_download(&hash,m.size as i64,&data)?;
   self.db.attach_manifest_txt(id,work.id,title,m.size as i64,&hash)
+ }
+}
+
+impl Library{
+ /// Attach only after the manifest and complete file are verified. Returns
+ /// whether a new local reader entry was created, never replaces one.
+ pub fn auto_attach_asset(&mut self,anchor:EnrollmentAnchor,id:Uuid)->Result<bool>{
+  let m=self.asset_manifest(anchor.clone(),id)?;
+  if m.format==MediaFormat::Txt{
+   if self.db.manifest_txt_present(id,m.size as i64,&hash_string(&m.hash))?{return Ok(false);}
+   self.attach_manifest_txt(anchor,id)?;return Ok(true);
+  }
+  if self.root.join("local-media.db").try_exists()?{
+   let index=LocalIndex::open(&self.root)?;
+   if let Some(old)=index.by_hash(&m.hash,m.format)?{
+    if old.id!=id||old.bytes!=m.size{return Err(Error::Invalid("same content already imported with another local ID".into()));}
+    return Ok(false);
+   }
+  }
+  self.attach_shared_media(anchor,id)?;Ok(true)
  }
 }
