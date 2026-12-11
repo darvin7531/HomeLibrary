@@ -96,7 +96,7 @@ async fn import_txt(app:AppHandle)->CommandResult<Option<BookDto>>{
 async fn open_txt(app:AppHandle,edition_id:String)->CommandResult<OpenBook>{
     let h=handle(&app);
     blocking(move||{
-        let text=h.read_text(edition_id.clone()).map_err(err)?.wait().map_err(err)?;
+        let text=archive_import::read_text(&h,&edition_id)?;
         let position=h.resume(edition_id).map_err(err)?.wait().map_err(err)?.into();
         Ok(OpenBook{text,position})
     }).await
