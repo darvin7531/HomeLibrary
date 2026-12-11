@@ -185,7 +185,24 @@ fn extract<R:Read+Seek>(zip:&mut ZipArchive<R>,member:&Member,parent:&Path)->Com
 /// The temporary member is owned by a lease until the core publishes it.
 /// A failed recovery never changes the catalog or overwrites corrupt bytes.
 pub(super) fn recover(h:&RuntimeHandle,id:Uuid,kind:homelibrary_core::archive::ArchiveReadKind)->CommandResult<bool>{
- let Some(job)=h.archive_recovery(id,kind).map_err(err)?.wait().map_err(err)?else{return Ok(false);};
+ let mut after=None;
+ let mut last=None;
+ for _ in 0..homelibrary_core::archive::MAX_RECOVERY_SOURCES{
+  let next=h.archive_recovery_after(id,kind,after).map_err(err)?.wait().map_err(err);
+  let job=match next{
+   Ok(Some(job))=>job,
+   Ok(None)=>return match last{Some(e)=>Err(e),None=>Ok(false)},
+   Err(e)=>return Err(match last{Some(previous)=>format!("{previous}; next archive source: {e}"),None=>e}),
+  };
+  after=Some((job.source.object.hash,job.source.member.index));
+  match recover_one(h,job){
+   Ok(())=>return Ok(true),
+   Err(e)=>last=Some(e),
+  }
+ }
+ Err(last.unwrap_or_else(||"Archive recovery source limit reached".into()))
+}
+fn recover_one(h:&RuntimeHandle,job:homelibrary_core::archive::ArchiveRecovery)->CommandResult<()>{
  let mut file=std::fs::File::open(&job.archive_path).map_err(err)?;
  let expected=preflight(&mut file)?;
  let mut zip=ZipArchive::new(file).map_err(err)?;
@@ -197,7 +214,7 @@ pub(super) fn recover(h:&RuntimeHandle,id:Uuid,kind:homelibrary_core::archive::A
  if MediaFormat::from_extension(format).map_err(err)?!=m.format{return Err("retained archive member format mismatch".into());}
  let (_lease,path)=extract(&mut zip,member,&job.staging_dir)?;
  h.restore_archive_member(job.source,path).map_err(err)?.wait().map_err(err)?;
- Ok(true)
+ Ok(())
 }
 fn retry_missing<T>(h:&RuntimeHandle,id:Uuid,kind:homelibrary_core::archive::ArchiveReadKind,mut open:impl FnMut()->CommandResult<T>)->CommandResult<T>{
  match open(){
