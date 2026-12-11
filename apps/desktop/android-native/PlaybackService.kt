@@ -42,6 +42,7 @@ class PlaybackService : MediaSessionService() {
     internal var transitioning = false
         private set
     private var destroyed = false
+    internal fun hasSelection(): Boolean = token != null && !destroyed
     private var sequence = 0L
     private var lastError: String? = null
     private var sleepDeadline: Long? = null
