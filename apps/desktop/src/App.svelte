@@ -55,13 +55,15 @@
     await load(true);
     notice='Из ZIP доступно '+(result.books.length+result.media.length)+' книг и файлов; повторов '+result.duplicates+'; пропущено '+result.ignored+'; ошибок '+result.failures.length+'.';
   });}
-  function reviewArchiveAudio(){
+  function reviewArchiveAudio(folder?:string){
     if(!archiveResult||busy||audioBusy)return;
-    const files=archiveResult.media.filter(m=>m.audio);
+    const group=folder===undefined?undefined:archiveResult.audio_folders.find(g=>g.folder===folder);
+    if(folder!==undefined&&!group)return;
+    const files=archiveResult.media.filter(m=>m.audio&&(!group||group.ids.includes(m.id)));
     const seen=new Set(draftChapters.map(c=>c.id));
     const added=files.filter(c=>{if(seen.has(c.id))return false;seen.add(c.id);return true;});
     if(draftChapters.length+added.length>512){notice='В аудиокниге может быть не более 512 глав. Освободите место в черновике.';return;}
-    if(!draftChapters.length&&!audiobookTitle.trim())audiobookTitle=archiveResult.title;
+    if(!draftChapters.length&&!audiobookTitle.trim())audiobookTitle=folder?.split('/').at(-1)||archiveResult.title;
     draftChapters=[...draftChapters,...added];
     showAudiobookEditor=true;filter='audio';
     notice='Проверьте состав и порядок файлов, затем сохраните аудиокнигу.';
@@ -514,7 +516,10 @@
           <div class="section-title"><h2>Импорт ZIP: {archiveResult.title}</h2><button class="secondary" disabled={busy} onclick={()=>archiveResult=null}>Закрыть</button></div>
           <p>Книг и файлов: {archiveResult.books.length+archiveResult.media.length}; повторов: {archiveResult.duplicates}; пропущено: {archiveResult.ignored}; ошибок: {archiveResult.failures.length}.</p>
           {#if archiveResult.media.filter(m=>m.audio).length>=2}
-            <button class="secondary" disabled={busy||audioBusy} onclick={reviewArchiveAudio}>Собрать аудиокнигу из этих файлов</button>
+            <button class="secondary" disabled={busy||audioBusy} onclick={()=>reviewArchiveAudio()}>Собрать аудиокнигу из всех аудиофайлов</button>
+            {#each archiveResult.audio_folders.filter(g=>g.ids.length>=2) as group (group.folder)}
+              <button class="secondary" disabled={busy||audioBusy} onclick={()=>reviewArchiveAudio(group.folder)}>Собрать из папки: {group.folder||'Корень архива'} ({group.ids.length})</button>
+            {/each}
           {/if}
           {#if archiveResult.failures.length}<details><summary>Ошибки импорта</summary><ul>{#each archiveResult.failures as failure}<li>{failure.filename}: {failure.message}</li>{/each}</ul></details>{/if}
           <p>Файлы уже добавлены в библиотеку. Исходный архив не изменён.</p>
