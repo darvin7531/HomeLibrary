@@ -43,14 +43,15 @@ impl State{
 }
 pub(super) struct AutoProgress{state:Arc<Mutex<State>>,worker:Mutex<Option<JoinHandle<()>>>}
 impl AutoProgress{
- pub(super) fn start(h:RuntimeHandle)->std::io::Result<Self>{
+ pub(super) fn start(h:RuntimeHandle)->std::io::Result<Self>{Self::with_interval(h,INTERVAL)}
+ fn with_interval(h:RuntimeHandle,interval:Duration)->std::io::Result<Self>{
   let state=Arc::new(Mutex::new(State::default()));let shared=state.clone();
   let worker=thread::Builder::new().name("homelibrary-auto-progress".into()).spawn(move||{
    loop{
     let start=Instant::now();
     loop{
      if lock(&shared).stopped{return;}
-     let remaining=INTERVAL.saturating_sub(start.elapsed());if remaining.is_zero(){break;}
+     let remaining=interval.saturating_sub(start.elapsed());if remaining.is_zero(){break;}
      thread::park_timeout(remaining);
     }
     // Snapshot the initial work count so a frequently updated edition
@@ -137,5 +138,40 @@ mod tests{
   s.enqueue(id,ProgressIntent::Txt{revision:6});assert_eq!(s.queue[0].intent.revision(),6);
   s.disable();assert!(s.queue.is_empty());assert!(s.credentials.is_none());
   s.enqueue(id,ProgressIntent::Txt{revision:7});assert!(s.queue.is_empty());
+ }
+
+ #[test]
+ fn worker_publishes_saved_txt_with_real_runtime(){
+  use homelibrary_core::{Runtime,RuntimeConfig,pairing::{Offer,Request}};
+  let dir=tempfile::tempdir().unwrap();let src=tempfile::tempdir().unwrap();
+  let owner=Runtime::start(dir.path(),RuntimeConfig::default()).unwrap();let h=owner.handle();
+  let i=h.identity().unwrap().wait().unwrap();let scope=h.init_history().unwrap().wait().unwrap();
+  let authority=[1;32];let seed=[2;32];
+  let offer=Offer::new(scope,Uuid::parse_str(&i.profile_id).unwrap(),&authority).unwrap();
+  let anchor=offer.anchor().unwrap();h.initialize_enrollment(anchor.clone()).unwrap().wait().unwrap();
+  let req=Request::new(offer,Uuid::parse_str(&i.origin_id).unwrap(),&seed).unwrap();
+  pairing::commit_request(&h,&req,&authority).unwrap();
+  let file=src.path().join("worker.txt");std::fs::write(&file,"abcdef").unwrap();
+  let book=h.import_txt(file).unwrap().wait().unwrap();let id=Uuid::parse_str(&book.edition_id).unwrap();
+  h.publish_local_txt(anchor.clone(),req.context.device,seed,id).unwrap().wait().unwrap();
+  let worker=AutoProgress::with_interval(h.clone(),Duration::from_millis(25)).unwrap();
+  worker.enable(Credentials{anchor:anchor.clone(),device:req.context.device,seed}).unwrap();
+  let saved=h.save_checkpoint(book.edition_id.clone(),3,0).unwrap().wait().unwrap();
+  worker.enqueue(id,ProgressIntent::Txt{revision:saved.revision});
+  let deadline=Instant::now()+Duration::from_secs(10);
+  loop{
+   let s=lock(&worker.state).status();
+   if s.published>0{break;}
+   assert_eq!(s.failed,0,"{:?}",s.last_error);assert!(Instant::now()<deadline);
+   thread::sleep(Duration::from_millis(10));
+  }
+  let bookmarks=h.txt_bookmarks(anchor.clone(),id).unwrap().wait().unwrap();
+  assert_eq!(bookmarks.len(),1);assert_eq!(bookmarks[0].byte_offset,3);
+  worker.disable();let next=h.save_checkpoint(book.edition_id,5,saved.revision).unwrap().wait().unwrap();
+  worker.enqueue(id,ProgressIntent::Txt{revision:next.revision});
+  assert!(lock(&worker.state).queue.is_empty());
+  worker.shutdown();
+  assert_eq!(h.txt_bookmarks(anchor,id).unwrap().wait().unwrap(),bookmarks);
+  owner.shutdown().unwrap();
  }
 }
