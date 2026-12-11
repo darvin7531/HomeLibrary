@@ -134,6 +134,55 @@ impl Library{
   let path=store.verified_local(&source.object.hash,source.object.bytes)?;
   Ok(Some((source,path)))
  }
+ /// Returns a recovery ticket only for an absent object. A present but corrupt
+ /// object is never replaced or removed by this path.
+ pub fn archive_recovery(&self,edition:Uuid,kind:crate::archive::ArchiveReadKind)->Result<Option<crate::archive::ArchiveRecovery>>{
+  use crate::archive::{ArchiveReadKind,ArchiveRecovery};
+  if !self.root.join("local-media.db").try_exists()?{return Ok(None);}
+  let index=LocalIndex::open(&self.root)?;
+  let format=if kind==ArchiveReadKind::Txt{MediaFormat::Txt}else{index.get(edition)?.format};
+  if !kind.accepts(format){return Ok(None);}
+  let Some(source)=index.archive_source(edition,format)?else{return Ok(None);};
+  self.check_archive_identity(&index,&source.member)?;
+  let store=MediaStore::open(&self.root,self.disk_policy)?;
+  let missing=if format==MediaFormat::Txt{
+   let b=self.db.get(&edition.to_string())?;
+   match self.cas.stamp(&b.hash,b.bytes){Ok(_)=>false,Err(Error::Io(e)) if e.kind()==std::io::ErrorKind::NotFound=>true,Err(e)=>return Err(e)}
+  }else{store.local_missing(&source.member.hash)?};
+  if !missing{return Ok(None);}
+  let archive_path=store.verified_local(&source.object.hash,source.object.bytes)?;
+  let staging_dir=self.root.join("media").join("partial");
+  self.disk_policy.check_limit(source.member.bytes)?;
+  self.disk_policy.check_space(&staging_dir,source.member.bytes)?;
+  Ok(Some(ArchiveRecovery{source,archive_path,staging_dir}))
+ }
+ /// Publish exact recovered content only; no import, edition creation or
+ /// progress update. Reject stale or fabricated links, and never overwrite
+ /// an existing corrupt object.
+ pub fn restore_archive_member(&self,source:crate::archive::ArchiveSource,path:&Path)->Result<()>{
+  let index=LocalIndex::open(&self.root)?;
+  let m=&source.member;
+  self.check_archive_identity(&index,m)?;
+  if index.archive_source(m.edition,m.format)?.as_ref()!=Some(&source){
+   return Err(Error::Integrity("archive recovery source changed".into()));
+  }
+  let store=MediaStore::open(&self.root,self.disk_policy)?;
+  let meta=std::fs::symlink_metadata(path)?;
+  if !meta.is_file()||meta.len()!=m.bytes{return Err(Error::Integrity("recovered member size or type mismatch".into()));}
+  if m.format==MediaFormat::Txt{
+   use std::io::Read;
+   let b=self.db.get(&m.edition.to_string())?;
+   let mut data=Vec::new();
+   std::fs::File::open(path)?.take(m.bytes+1).read_to_end(&mut data)?;
+   self.cas.publish_download(&b.hash,b.bytes,&data)?;
+  }else{
+   let (staged,bytes,hash)=store.stage(path)?;
+   if bytes!=m.bytes||hash!=m.hash{return Err(Error::Integrity("recovered member digest mismatch".into()));}
+   store.publish_local(&m.hash,m.bytes,staged)?;
+  }
+  Ok(())
+ }
+
 }
 
 
