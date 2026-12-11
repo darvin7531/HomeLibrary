@@ -349,6 +349,50 @@ mod tests{
   assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(),0);
   rt.shutdown().unwrap();
  }
+ #[test]fn restores_missing_member_without_new_edition_or_progress_loss(){
+  let src=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();let cache=tempfile::tempdir().unwrap();
+  let path=src.path().join("Book.zip");
+  zip(&path,&[("disc/01.mp3",b"chapter one"),("disc/02.mp3",b"chapter two"),("Book.txt",b"hello world"),("Book.fb2",b"<FictionBook/>"),("Book.pdf",b"%PDF-fixture")]);
+  let rt=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=rt.handle();
+  let staged=crate::mobile_import::stage_bounded(cache.path(),Path::new("archive.zip"),MAX_ARCHIVE,std::fs::File::open(&path).unwrap()).unwrap();
+  let session=Session::open(staged,"Book".into()).unwrap();
+  let preview=session.preview();
+  let selected=session.selection(&preview.token,&preview.members.iter().map(|m|m.index).collect::<Vec<_>>()).unwrap();
+  let result=session.commit(&h,cache.path(),selected,true).unwrap();
+  assert!(result.archive_retained);assert!(result.failures.is_empty());
+  let audio:Vec<_>=result.media.iter().filter(|m|m.audio).map(|m|Uuid::parse_str(&m.id).unwrap()).collect();
+  let book=result.books.first().unwrap();
+  let group=h.create_audiobook("Book".into(),audio.clone()).unwrap().wait().unwrap();
+  let saved=h.save_audio_checkpoint(audio[0],1234,0).unwrap().wait().unwrap();
+  let (_,p)=h.local_audio_source(audio[0]).unwrap().wait().unwrap();std::fs::remove_file(&p).unwrap();
+  assert!(h.local_audio_source(audio[0]).unwrap().wait().is_err());
+  let (actual,recovered)=audio_source(&h,audio[0]).unwrap();
+  assert_eq!(actual,saved);assert_eq!(recovered,p);assert_eq!(std::fs::read(&p).unwrap(),b"chapter one");
+  let (_,second)=h.local_audio_source(audio[1]).unwrap().wait().unwrap();std::fs::remove_file(&second).unwrap();
+  let (g,a,_)=crate::audio_group::open_group(&h,group.id,None,None).unwrap();
+  assert_eq!(a.id,audio[0]);let (g2,b,_)=g.next(&h,a.id).unwrap().unwrap();assert_eq!(g2.current,1);assert_eq!(b.id,audio[1]);
+  let txt_saved=h.save_checkpoint(book.edition_id.clone(),5,0).unwrap().wait().unwrap();
+  std::fs::remove_file(root.path().join("objects").join(&book.hash)).unwrap();
+  assert_eq!(read_text(&h,&book.edition_id).unwrap(),"hello world");
+  assert_eq!(h.resume(book.edition_id.clone()).unwrap().wait().unwrap(),txt_saved);
+  for item in result.media.iter().filter(|m|!m.audio){
+   let id=Uuid::parse_str(&item.id).unwrap();
+   let source=if item.format=="pdf"{h.local_pdf_source(id).unwrap().wait().unwrap()}else{h.local_ebook_source(id).unwrap().wait().unwrap()};
+   let bytes=std::fs::read(&source.1).unwrap();std::fs::remove_file(&source.1).unwrap();
+   let restored=if item.format=="pdf"{pdf_source(&h,id).unwrap()}else{ebook_source(&h,id).unwrap()};
+   assert_eq!(restored,source);assert_eq!(std::fs::read(&restored.1).unwrap(),bytes);
+  }
+  std::fs::write(&p,b"corrupt").unwrap();
+  assert!(audio_source(&h,audio[0]).is_err());assert_eq!(std::fs::read(&p).unwrap(),b"corrupt");
+  std::fs::remove_file(&p).unwrap();
+  let (_,retained)=h.verified_archive_source(audio[0],MediaFormat::Mp3).unwrap().wait().unwrap().unwrap();
+  let raw=std::fs::read(&retained).unwrap();let mut broken=raw.clone();broken[0]^=1;std::fs::write(&retained,broken).unwrap();
+  assert!(audio_source(&h,audio[0]).is_err());assert!(!p.exists());
+  std::fs::write(&retained,raw).unwrap();
+  assert_eq!(audio_source(&h,audio[0]).unwrap().0,saved);
+  assert_eq!(std::fs::read_dir(root.path().join("media/partial")).unwrap().count(),0);
+  rt.shutdown().unwrap();
+ }
  #[test]fn rejects_forged_directory_count_and_truncation(){
   let src=tempfile::tempdir().unwrap();let path=src.path().join("Book.zip");
   zip(&path,&[("a.txt",b"a"),("b.txt",b"b")]);let mut data=std::fs::read(path).unwrap();let end=data.len()-22;
