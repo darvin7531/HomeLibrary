@@ -89,7 +89,7 @@ pub(super) fn read_chapters(r:&mut (impl Read+Seek))->CommandResult<EmbeddedChap
 }
 pub(super) fn for_edition(h:&homelibrary_core::RuntimeHandle,id:uuid::Uuid)->CommandResult<EmbeddedChapters>{
  use homelibrary_core::media::MediaFormat;
- let (item,path)=h.local_audio_source(id).map_err(err)?.wait().map_err(err)?;
+ let (item,path)=crate::archive_import::audio_source(h,id)?;
  if !matches!(item.format,MediaFormat::M4b|MediaFormat::M4a){
   return Ok(EmbeddedChapters{kind:"unsupported_format",chapters:Vec::new()});
  }
