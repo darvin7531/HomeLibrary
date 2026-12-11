@@ -1,7 +1,7 @@
 //! Android Media3 service bridge. Native positions reach the same Rust Runtime
 //! without depending on WebView timers or Activity visibility.
 use super::{CommandResult,blocking,handle,err};
-use crate::android_audio_checkpoint::Active;
+use crate::{android_audio_checkpoint::Active,audio_controls};
 use serde::{Deserialize,Serialize};
 use std::sync::Mutex;
 use tauri::{AppHandle,Manager};
@@ -23,9 +23,9 @@ struct Open<'a>{path:&'a str,title:&'a str,token:&'a str,position:u64}
 #[derive(Serialize)]
 struct Control<'a>{action:&'a str,position:u64}
 #[derive(Deserialize)]
-struct Native{token:String,sequence:u64,position_ms:Option<u64>,duration_ms:Option<u64>,playing:bool,ended:bool,error:Option<String>}
+struct Native{token:String,sequence:u64,position_ms:Option<u64>,duration_ms:Option<u64>,playing:bool,ended:bool,error:Option<String>,speed_percent:u64,sleep_remaining_ms:Option<u64>}
 #[derive(Serialize)]
-pub(super) struct AudioStatus{id:String,title:String,position_ms:u64,duration_ms:Option<u64>,playing:bool,ended:bool}
+pub(super) struct AudioStatus{id:String,title:String,position_ms:u64,duration_ms:Option<u64>,playing:bool,ended:bool,speed_percent:u64,sleep_remaining_ms:Option<u64>}
 
 fn checkpoint(token:&str,sequence:u64,position:u64,duration:u64)->CommandResult<()>{
  let mut slot=ACTIVE.lock().map_err(|_|"audio checkpoint state unavailable")?;
@@ -49,7 +49,7 @@ fn ingest(n:Native,report_error:bool)->CommandResult<AudioStatus>{
  let a=slot.as_ref().filter(|a|a.token==n.token).ok_or("obsolete audio session")?;
  if report_error{if let Some(e)=n.error{return Err(format!("Android audio decoder: {e}"));}}
  Ok(AudioStatus{id:a.item.id.to_string(),title:a.item.title.clone(),position_ms:a.item.position_ms,
-  duration_ms:n.duration_ms,playing:n.playing,ended:n.ended})
+  duration_ms:n.duration_ms,playing:n.playing,ended:n.ended,speed_percent:n.speed_percent,sleep_remaining_ms:n.sleep_remaining_ms})
 }
 fn native_control(app:&AppHandle,action:&str,position:u64)->CommandResult<Native>{
  app.state::<AndroidAudio>().0.run_mobile_plugin("control",Control{action,position}).map_err(err)
@@ -98,11 +98,16 @@ pub(super) async fn audio_open(app:AppHandle,id:String)->CommandResult<AudioStat
  }).await
 }
 #[tauri::command]
-pub(super) async fn audio_control(app:AppHandle,action:String,position_ms:Option<u64>)->CommandResult<AudioStatus>{
+pub(super) async fn audio_control(app:AppHandle,action:String,position_ms:Option<u64>,value:Option<u64>)->CommandResult<AudioStatus>{
  blocking(move||{
   let _serial=COMMAND.lock().map_err(|_|"audio command state unavailable")?;
-  if !matches!(action.as_str(),"play"|"pause"|"seek"|"status"){return Err("unknown audio action".into());}
-  let position=if action=="seek"{position_ms.filter(|p|*p<=i64::MAX as u64).ok_or("invalid seek position")?}else{0};
+  let position=match action.as_str(){
+   "seek"=>position_ms.filter(|p|*p<=i64::MAX as u64).ok_or("invalid seek position")?,
+   "speed"=>audio_controls::speed(value)?,
+   "sleep"=>audio_controls::sleep(value)?,
+   "play"|"pause"|"status"=>0,
+   _=>return Err("unknown audio action".into())
+  };
   ingest(native_control(&app,&action,position)?,action!="pause")
  }).await
 }
