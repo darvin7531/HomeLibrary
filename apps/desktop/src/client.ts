@@ -6,6 +6,7 @@ export interface Position {byte_offset:number;revision:number}
 export interface OpenBook {text:string;position:Position}
 export interface MediaItem {id:string;title:string;format:string;bytes:number;position_ms:number;audio:boolean}
 export interface MediaPage {items:MediaItem[];next:string|null}
+export interface AudioImportBatch {items:MediaItem[];failures:{filename:string;message:string}[];duplicates:number;selected:number}
 export interface Audiobook {id:string;title:string;chapters:MediaItem[];current:number;revision:number}
 export interface AudiobookPage {items:Audiobook[];next:string|null}
 export interface AudioGroup {id:string;current:number;revision:number;count:number}
@@ -30,6 +31,7 @@ export interface ClientPort {
   closeEbook(id:string):Promise<void>;
   media(after:string|null):Promise<MediaPage>;
   importMedia():Promise<MediaItem|null>;
+  importAudioBatch():Promise<AudioImportBatch|null>;
   audiobookCreate(title:string,chapters:string[]):Promise<Audiobook>;
   audiobookPage(after:string|null):Promise<AudiobookPage>;
   audiobookGet(id:string):Promise<Audiobook>;
@@ -57,6 +59,7 @@ export const client:ClientPort={
   closeEbook:id=>invoke('close_ebook',{id}),
   media:after=>invoke('media_page',{after}),
   importMedia:()=>invoke('import_media'),
+  importAudioBatch:()=>invoke('import_audio_batch'),
   audiobookCreate:(title,chapters)=>invoke('audiobook_create',{title,chapters}),
   audiobookPage:after=>invoke('audiobook_page',{after}),
   audiobookGet:id=>invoke('audiobook_get',{id}),
