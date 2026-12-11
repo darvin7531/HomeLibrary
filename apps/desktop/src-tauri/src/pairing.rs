@@ -256,17 +256,20 @@ impl CheckedMedia{
   }
  }
 }
-fn checked_media(h:&RuntimeHandle,id:Uuid,format:&str)->CommandResult<CheckedMedia>{
+fn checked_media(app:&AppHandle,h:&RuntimeHandle,id:Uuid,format:&str)->CommandResult<CheckedMedia>{
  let f=MediaFormat::from_extension(format).map_err(err)?;
  if f.is_ebook(){
-  let (m,path)=h.local_ebook_source(id).map_err(err)?.wait().map_err(err)?;
+  let (m,path)=crate::archive_import::ebook_source(h,id)?;
   Ok(CheckedMedia::Ebook(crate::ebook_format::read(&path,m.format,m.hash)?))
  }else if f==MediaFormat::Pdf{
-  let (_,path)=h.local_pdf_source(id).map_err(err)?.wait().map_err(err)?;
-  Ok(CheckedMedia::Pdf(crate::pdf::page_count(&path)?))
+  let (_,path)=crate::archive_import::pdf_source(h,id)?;
+  Ok(CheckedMedia::Pdf(crate::pdf::platform_page_count(app,&path)?))
  }else if f.is_audio(){
-  let (m,path)=h.local_audio_source(id).map_err(err)?.wait().map_err(err)?;
-  Ok(CheckedMedia::Audio(crate::audio::bookmark_duration(m,&path)?))
+  let (m,path)=crate::archive_import::audio_source(h,id)?;
+  #[cfg(not(target_os="android"))]
+  {Ok(CheckedMedia::Audio(crate::audio::bookmark_duration(m,&path)?))}
+  #[cfg(target_os="android")]
+  {let _=m;Ok(CheckedMedia::Audio(crate::audio::bookmark_duration(app,&path)?))}
  }else{Err("TXT uses its own bookmark path".into())}
 }
 #[derive(Serialize)]
@@ -289,9 +292,15 @@ fn review_dto(checked:&CheckedMedia,p:MediaPosition,bookmarks:Vec<MediaBookmark>
 pub(super) async fn shared_media_review(app:AppHandle,id:String,format:String)->CommandResult<MediaReview>{
  let h=handle(&app);blocking(move||{
   let id=Uuid::parse_str(&id).map_err(err)?;let l=load(&path(&app)?)?.ok_or("register this device first")?;
-  let state=app.state::<Desktop>();let mut player=state.player.lock().map_err(|_|"audio state unavailable")?;
+  #[cfg(not(target_os="android"))]
+  let state=app.state::<Desktop>();
+  #[cfg(not(target_os="android"))]
+  let mut player=state.player.lock().map_err(|_|"audio state unavailable")?;
+  #[cfg(not(target_os="android"))]
   if let Some(p)=player.as_mut().filter(|p|p.edition()==id){p.save(&h)?;}
-  let checked=checked_media(&h,id,&format)?;let (p,heads)=media_review(&h,&l,id,&checked)?;
+  #[cfg(target_os="android")]
+  let _serial=crate::audio::bookmark_guard(&app,id)?;
+  let checked=checked_media(&app,&h,id,&format)?;let (p,heads)=media_review(&h,&l,id,&checked)?;
   Ok(review_dto(&checked,p,heads))
  }).await
 }
@@ -299,9 +308,15 @@ pub(super) async fn shared_media_review(app:AppHandle,id:String,format:String)->
 pub(super) async fn shared_media_publish_bookmark(app:AppHandle,id:String,format:String)->CommandResult<MediaReview>{
  let h=handle(&app);blocking(move||{
   let id=Uuid::parse_str(&id).map_err(err)?;let l=load(&path(&app)?)?.ok_or("register this device first")?;
-  let state=app.state::<Desktop>();let mut player=state.player.lock().map_err(|_|"audio state unavailable")?;
+  #[cfg(not(target_os="android"))]
+  let state=app.state::<Desktop>();
+  #[cfg(not(target_os="android"))]
+  let mut player=state.player.lock().map_err(|_|"audio state unavailable")?;
+  #[cfg(not(target_os="android"))]
   if let Some(p)=player.as_mut().filter(|p|p.edition()==id){p.save(&h)?;}
-  let checked=checked_media(&h,id,&format)?;let (p,_)=media_review(&h,&l,id,&checked)?;
+  #[cfg(target_os="android")]
+  let _serial=crate::audio::bookmark_guard(&app,id)?;
+  let checked=checked_media(&app,&h,id,&format)?;let (p,_)=media_review(&h,&l,id,&checked)?;
   h.publish_media_bookmark(l.request.offer.anchor().map_err(err)?,l.request.context.device,l.seed,id,p).map_err(err)?.wait().map_err(err)?;
   let (p,heads)=media_review(&h,&l,id,&checked)?;Ok(review_dto(&checked,p,heads))
  }).await
@@ -312,13 +327,18 @@ pub(super) struct MediaSelection{device:String,revision:String,position:u64,loca
 pub(super) async fn shared_media_apply_bookmark(app:AppHandle,id:String,format:String,selection:MediaSelection)->CommandResult<MediaReview>{
  let h=handle(&app);blocking(move||{
   let id=Uuid::parse_str(&id).map_err(err)?;let l=load(&path(&app)?)?.ok_or("register this device first")?;
-  let state=app.state::<Desktop>();let player=state.player.lock().map_err(|_|"audio state unavailable")?;
+  let state=app.state::<Desktop>();
+  #[cfg(not(target_os="android"))]
+  let player=state.player.lock().map_err(|_|"audio state unavailable")?;
+  #[cfg(not(target_os="android"))]
   if player.as_ref().is_some_and(|p|p.edition()==id){return Err("Close the current audio player before applying a remote position".into());}
+  #[cfg(target_os="android")]
+  let _serial=crate::audio::bookmark_guard(&app,id)?;
   // The actual reader is closed before entering Devices. Native sessions
   // are locked as well to prevent a simultaneous reader open/save.
   let _ebook=state.ebook.lock().map_err(|_|"ebook state unavailable")?;
   let _pdf=state.pdf.lock().map_err(|_|"PDF state unavailable")?;
-  let checked=checked_media(&h,id,&format)?;let (p,heads)=media_review(&h,&l,id,&checked)?;
+  let checked=checked_media(&app,&h,id,&format)?;let (p,heads)=media_review(&h,&l,id,&checked)?;
   let revision=selection.local_revision.parse::<u64>().map_err(err)?;
   if p.revision!=revision||p.coordinate.position()!=selection.local_position{return Err("Local position changed; refresh bookmarks".into());}
   let author=Uuid::parse_str(&selection.device).map_err(err)?;let rev=selection.revision.parse::<u64>().map_err(err)?;
