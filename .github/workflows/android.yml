@@ -25,6 +25,9 @@ jobs:
           java-version: '17'
       - name: Install Android command-line tools
         uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+          log-accepted-android-sdk-licenses: 'false'
       - name: Native build tools and Android NDK
         run: |
           rustup toolchain install stable --profile minimal
