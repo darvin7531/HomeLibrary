@@ -41,14 +41,14 @@ export interface ClientPort {
   openEbook(id:string):Promise<OpenEbook>;
   saveEbookPosition(id:string,byteOffset:number,expectedRevision:number):Promise<Position>;
   closeEbook(id:string):Promise<void>;
-  media(after:string|null):Promise<MediaPage>;
+  media(after:string|null,query?:string):Promise<MediaPage>;
   importMedia():Promise<MediaItem|null>;
   importAudioBatch():Promise<AudioImportBatch|null>;
   previewZipArchive():Promise<ArchivePreview|null>;
   commitZipArchive(token:string,indices:number[],retain:boolean,archiveOnly:boolean):Promise<ArchiveImport>;
   cancelZipArchive(token:string):Promise<void>;
   audiobookCreate(title:string,chapters:string[]):Promise<Audiobook>;
-  audiobookPage(after:string|null):Promise<AudiobookPage>;
+  audiobookPage(after:string|null,query?:string):Promise<AudiobookPage>;
   audiobookGet(id:string):Promise<Audiobook>;
   audiobookSelect(id:string,current:number,expectedRevision:number):Promise<Audiobook>;
   audioOpen(id:string):Promise<AudioStatus>;
@@ -57,7 +57,7 @@ export interface ClientPort {
   audioClose():Promise<void>;
   audioChapters(id:string):Promise<EmbeddedChapters>;
   audioControl(action:AudioAction,positionMs?:number,value?:number,expectedId?:string):Promise<AudioStatus>;
-  catalog(after:Cursor|null):Promise<Page>;
+  catalog(after:Cursor|null,query?:string):Promise<Page>;
   importTxt():Promise<Book|null>;
   openTxt(editionId:string):Promise<OpenBook>;
   savePosition(editionId:string,byteOffset:number,expectedRevision:number):Promise<Position>;
@@ -77,14 +77,14 @@ export const client:ClientPort={
   openEbook:id=>invoke('open_ebook',{id}),
   saveEbookPosition:(id,byteOffset,expectedRevision)=>invoke('save_ebook_position',{id,byteOffset,expectedRevision}),
   closeEbook:id=>invoke('close_ebook',{id}),
-  media:after=>invoke('media_page',{after}),
+  media:(after,query)=>invoke('media_page',{after,query:query??null}),
   importMedia:()=>invoke('import_media'),
   importAudioBatch:()=>invoke('import_audio_batch'),
   previewZipArchive:()=>invoke('preview_zip_archive'),
   commitZipArchive:(token,indices,retain,archiveOnly)=>invoke('commit_zip_archive',{token,indices,retain,archiveOnly}),
   cancelZipArchive:token=>invoke('cancel_zip_archive',{token}),
   audiobookCreate:(title,chapters)=>invoke('audiobook_create',{title,chapters}),
-  audiobookPage:after=>invoke('audiobook_page',{after}),
+  audiobookPage:(after,query)=>invoke('audiobook_page',{after,query:query??null}),
   audiobookGet:id=>invoke('audiobook_get',{id}),
   audiobookSelect:(id,current,expectedRevision)=>invoke('audiobook_select',{id,current,expectedRevision}),
   audioOpen:id=>invoke('audio_open',{id}),
@@ -93,7 +93,7 @@ export const client:ClientPort={
   audioClose:()=>invoke('audio_close'),
   audioChapters:id=>invoke('audio_chapters',{id}),
   audioControl:(action,positionMs,value,expectedId)=>invoke('audio_control',{action,positionMs:positionMs??null,value:value??null,expectedId:expectedId??null}),
-  catalog:after=>invoke('catalog_page',{after}),
+  catalog:(after,query)=>invoke('catalog_page',{after,query:query??null}),
   importTxt:()=>invoke('import_txt'),
   openTxt:editionId=>invoke('open_txt',{editionId}),
   savePosition:(editionId,byteOffset,expectedRevision)=>invoke('save_position',{editionId,byteOffset,expectedRevision}),
