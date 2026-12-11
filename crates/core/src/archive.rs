@@ -58,3 +58,12 @@ impl ArchiveReadKind{
 pub struct ArchiveRecovery{
  pub source:ArchiveSource,pub archive_path:std::path::PathBuf,pub staging_dir:std::path::PathBuf
 }
+
+/// In-process capability issued only after durable publication. Native caller
+/// must use extracted members of the reviewed snapshot; never expose via IPC.
+#[derive(Debug,Clone)]
+pub struct PreparedArchive{
+ pub(crate) object:ArchiveObject,pub(crate) root:std::path::PathBuf,
+ pub(crate) stamp:(u64,u64,u64,i64,i64,i64,i64)
+}
+impl PreparedArchive{pub fn object(&self)->ArchiveObject{self.object}}
