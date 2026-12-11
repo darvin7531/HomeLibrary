@@ -56,6 +56,7 @@ class PlaybackService : MediaSessionService() {
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), true
         )
         player.setHandleAudioBecomingNoisy(true)
+        player.setWakeMode(C.WAKE_MODE_LOCAL)
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { dirty = true; enqueueCheckpoint() }
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
