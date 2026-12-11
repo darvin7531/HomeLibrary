@@ -134,6 +134,56 @@ impl Library{
   let path=store.verified_local(&source.object.hash,source.object.bytes)?;
   Ok(Some((source,path)))
  }
+ /// Store and verify the source once before creating any deferred edition.
+ pub fn prepare_archive(&self,path:&Path)->Result<crate::archive::PreparedArchive>{
+  use crate::archive::{ArchiveObject,PreparedArchive,MAX_ARCHIVE_BYTES};
+  let meta=std::fs::symlink_metadata(path)?;
+  if !meta.is_file()||!(22..=MAX_ARCHIVE_BYTES).contains(&meta.len()){return Err(Error::Invalid("archive source bounds".into()));}
+  let store=MediaStore::open(&self.root,self.disk_policy)?;
+  let (staged,bytes,hash)=store.stage(path)?;
+  let object=ArchiveObject{hash,bytes};object.check()?;
+  store.publish_local(&hash,bytes,staged)?;
+  let stamp=store.local_stamp(&hash,bytes)?;
+  Ok(PreparedArchive{object,root:self.root.clone(),stamp})
+ }
+ fn check_prepared_archive(&self,prepared:&crate::archive::PreparedArchive,store:&MediaStore)->Result<()>{
+  if prepared.root!=self.root||store.local_stamp(&prepared.object.hash,prepared.object.bytes)?!=prepared.stamp{
+   return Err(Error::Integrity("prepared archive changed or belongs to another root".into()));
+  }Ok(())
+ }
+ /// New generic edition and source link commit together. Existing identical
+ /// editions keep their bytes, title and progress. Never unlink an object.
+ pub fn import_archive_media(&self,prepared:&crate::archive::PreparedArchive,ordinal:u32,name:String,path:&Path)->Result<(LocalMedia,bool)>{
+  use crate::archive::ArchiveMember;
+  let basename=Path::new(&name).file_name().and_then(|n|n.to_str()).ok_or_else(||Error::Invalid("archive member filename".into()))?;
+  if path.file_name().and_then(|n|n.to_str())!=Some(basename){return Err(Error::Invalid("archive extraction filename mismatch".into()));}
+  let format=MediaFormat::from_extension(path.extension().and_then(|e|e.to_str()).unwrap_or_default())?;
+  if format==MediaFormat::Txt{return Err(Error::Invalid("TXT requires canonical import".into()));}
+  let title=path.file_stem().and_then(|s|s.to_str()).filter(|s|!s.trim().is_empty()&&s.len()<=1024).ok_or_else(||Error::Invalid("invalid media title".into()))?.to_owned();
+  let store=MediaStore::open(&self.root,self.disk_policy)?;
+  self.check_prepared_archive(prepared,&store)?;
+  let (_stage,bytes,hash)=store.stage(path)?;
+  let mut index=LocalIndex::open(&self.root)?;
+  let old=index.by_hash(&hash,format)?;
+  let new=old.is_none();
+  let item=old.unwrap_or_else(||LocalMedia{id:Uuid::new_v4(),title,format,hash,bytes,position_ms:0,revision:0});
+  if item.bytes!=bytes{return Err(Error::Integrity("archive media size mismatch".into()));}
+  let member=ArchiveMember{index:ordinal,name,edition:item.id,format,hash,bytes};
+  member.check()?;
+  let missing=store.local_missing(&hash)?;
+  if !missing{store.verified_local(&hash,bytes)?;}
+  self.check_prepared_archive(prepared,&store)?;
+  index.insert_archive_media(&item,prepared.object,&member,new)?;
+  Ok((item,new&&missing))
+ }
+ pub fn link_prepared_archive(&self,prepared:&crate::archive::PreparedArchive,members:Vec<crate::archive::ArchiveMember>)->Result<()>{
+  crate::archive::check_members(&members)?;
+  let store=MediaStore::open(&self.root,self.disk_policy)?;
+  self.check_prepared_archive(prepared,&store)?;
+  let mut index=LocalIndex::open(&self.root)?;
+  for m in &members{self.check_archive_identity(&index,m)?;}
+  index.retain_archive(prepared.object,&members)
+ }
  /// Returns a recovery ticket only for an absent object. A present but corrupt
  /// object is never replaced or removed by this path.
  pub fn archive_recovery(&self,edition:Uuid,kind:crate::archive::ArchiveReadKind)->Result<Option<crate::archive::ArchiveRecovery>>{
