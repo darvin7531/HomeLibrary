@@ -221,3 +221,39 @@ impl LocalIndex{
   self.audiobook(id)
  }
 }
+
+
+#[cfg(test)]
+mod audiobook_tests{
+ use super::*;
+ #[test]fn ordered_manifest_migrates_v4_and_retains_chapter_checkpoints(){
+  let root=tempfile::tempdir().unwrap();
+  // Create a genuine old-format schema from the migration-created base,
+  // then remove only v5 tables to reproduce a v4 library with audio data.
+  let index=LocalIndex::open(root.path()).unwrap();
+  let item=|title:&str,hash:u8,format|LocalMedia{id:Uuid::new_v4(),title:title.into(),format,hash:[hash;32],bytes:10,position_ms:0,revision:0};
+  let a=item("01",1,MediaFormat::Mp3);let b=item("02",2,MediaFormat::M4b);let pdf=item("PDF",3,MediaFormat::Pdf);
+  index.insert(&a).unwrap();index.insert(&b).unwrap();index.insert(&pdf).unwrap();
+  let saved=index.checkpoint(b.id,3456,0).unwrap();
+  index.0.execute_batch("DROP TABLE audiobook_chapter; DROP TABLE audiobook; PRAGMA user_version=4;").unwrap();drop(index);
+  let mut index=LocalIndex::open(root.path()).unwrap();
+  assert_eq!(index.get(b.id).unwrap(),saved);
+  assert!(index.create_audiobook("Book".into(),vec![a.id,a.id]).is_err());
+  assert!(index.create_audiobook("Book".into(),vec![a.id,pdf.id]).is_err());
+  assert!(index.create_audiobook("Book".into(),vec![a.id,Uuid::new_v4()]).is_err());
+  assert!(index.audiobook_page(Uuid::nil(),1).unwrap().items.is_empty());
+  let book=index.create_audiobook("Book".into(),vec![b.id,a.id]).unwrap();
+  assert_eq!(book.chapters.iter().map(|m|m.id).collect::<Vec<_>>(),vec![b.id,a.id]);
+  assert_eq!(book.chapters[0].position_ms,3456);
+  assert_eq!(book.current,0);assert_eq!(book.revision,0);
+  assert!(index.select_audiobook_chapter(book.id,2,0).is_err());
+  let selected=index.select_audiobook_chapter(book.id,1,0).unwrap();
+  assert_eq!(selected.current,1);assert_eq!(selected.revision,1);
+  assert!(index.select_audiobook_chapter(book.id,0,0).is_err());
+  assert_eq!(index.select_audiobook_chapter(book.id,1,1).unwrap(),selected);
+  drop(index);
+  let index=LocalIndex::open(root.path()).unwrap();
+  assert_eq!(index.audiobook(book.id).unwrap(),selected);
+  assert_eq!(index.audiobook_page(Uuid::nil(),1).unwrap().items,vec![selected]);
+ }
+}
