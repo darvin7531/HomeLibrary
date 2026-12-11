@@ -30,6 +30,9 @@ sha2 = "0.10"
 
 base64 = "0.22"
 tempfile = "3"
+# Shared native device TLS issuance; use existing AWS-LC provider, no PEM or OpenSSL process.
+rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs"] }
+time = "=0.3.55"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 # Native Linux audio only.
