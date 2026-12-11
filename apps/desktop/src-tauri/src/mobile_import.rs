@@ -1,11 +1,18 @@
 //! Native Android document-picker bridge. The frontend receives only catalog DTOs.
-use std::{io::{self,Read},path::{Path,PathBuf,Component}};
+use std::{io::{self,Read},path::{Path,PathBuf}};
 use crate::{CommandResult,err};
+#[cfg(any(target_os="android",test))]
+use std::path::Component;
+#[cfg(any(target_os="android",test))]
 const TXT_MAX:u64=16*1024*1024;
+#[cfg(any(target_os="android",test))]
 const EBOOK_MAX:u64=64*1024*1024;
+#[cfg(any(target_os="android",test))]
 const PDF_MAX:u64=256*1024*1024;
+#[cfg(any(target_os="android",test))]
 use crate::audio_import::AUDIO_MAX;
 pub(super) struct Staged{_directory:tempfile::TempDir,pub path:PathBuf}
+#[cfg(any(target_os="android",test))]
 fn checked_name(name:&str,txt:bool)->CommandResult<(&Path,u64)>{
  let path=Path::new(name);
  if name.is_empty()||name.len()>240||name.chars().any(|c|c.is_control()||c=='\\'){
@@ -22,11 +29,12 @@ fn checked_name(name:&str,txt:bool)->CommandResult<(&Path,u64)>{
  };
  Ok((path,limit))
 }
+#[cfg(any(target_os="android",test))]
 fn stage_reader(parent:&Path,name:&str,txt:bool,reader:impl Read)->CommandResult<Staged>{
  let (name,limit)=checked_name(name,txt)?;
  stage_bounded(parent,name,limit,reader)
 }
-fn stage_bounded(parent:&Path,name:&Path,limit:u64,reader:impl Read)->CommandResult<Staged>{
+pub(super) fn stage_bounded(parent:&Path,name:&Path,limit:u64,reader:impl Read)->CommandResult<Staged>{
  std::fs::create_dir_all(parent).map_err(err)?;
  let dir=tempfile::Builder::new().prefix("hl-picker-").tempdir_in(parent).map_err(err)?;
  let path=dir.path().join(name);
