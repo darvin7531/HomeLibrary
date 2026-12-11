@@ -17,4 +17,18 @@ impl RuntimeHandle{
  pub fn ebook_checkpoint(&self,id:Uuid,fingerprint:[u8;32],text_len:u64)->Result<Ticket<crate::local_media::EbookCheckpoint>>{self.submit(Lane::Control,move|lib|lib.ebook_checkpoint(id,fingerprint,text_len))}
  pub fn save_ebook_checkpoint(&self,id:Uuid,position:crate::local_media::EbookCheckpoint)->Result<Ticket<crate::local_media::EbookCheckpoint>>{self.submit(Lane::Control,move|lib|lib.save_ebook_checkpoint(id,position))}
  pub fn save_audio_checkpoint(&self,id:Uuid,position_ms:u64,expected_revision:u64)->Result<Ticket<LocalMedia>>{self.submit(Lane::Control,move|lib|lib.save_audio_checkpoint(id,position_ms,expected_revision))}
+
+ pub fn create_audiobook(&self,title:String,chapters:Vec<Uuid>)->Result<Ticket<crate::local_media::Audiobook>>{
+  crate::local_media::check_audiobook(&title,&chapters)?;
+  self.submit(Lane::Control,move|lib|lib.create_audiobook(title,chapters))
+ }
+ pub fn audiobook(&self,id:Uuid)->Result<Ticket<crate::local_media::Audiobook>>{
+  self.submit(Lane::Control,move|lib|lib.audiobook(id))
+ }
+ pub fn audiobook_page(&self,after:Uuid,limit:usize)->Result<Ticket<crate::local_media::AudiobookPage>>{
+  self.submit(Lane::Control,move|lib|lib.audiobook_page(after,limit))
+ }
+ pub fn select_audiobook_chapter(&self,id:Uuid,current:u32,expected:u64)->Result<Ticket<crate::local_media::Audiobook>>{
+  self.submit(Lane::Control,move|lib|lib.select_audiobook_chapter(id,current,expected))
+ }
 }
