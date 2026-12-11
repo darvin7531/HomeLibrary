@@ -3,7 +3,8 @@ use crate::{CommandResult,err,audio_group::GroupCursor};
 use homelibrary_core::{RuntimeHandle,local_media::LocalMedia};
 
 pub(super) struct Active{
- pub token:String,pub item:LocalMedia,pub handle:RuntimeHandle,pub sequence:u64,pub group:Option<GroupCursor>
+ pub token:String,pub item:LocalMedia,pub handle:RuntimeHandle,pub sequence:u64,pub group:Option<GroupCursor>,
+ pub progress:Option<crate::auto_progress::ProgressQueue>
 }
 impl Active{
  pub fn apply(&mut self,token:&str,sequence:u64,position:u64,duration:u64)->CommandResult<()>{
@@ -12,7 +13,14 @@ impl Active{
   // A delayed sample must not undo a later seek or command response.
   if sequence<=self.sequence{return Ok(());}
   if position!=self.item.position_ms{
-   self.item=self.handle.save_audio_checkpoint(self.item.id,position,self.item.revision).map_err(err)?.wait().map_err(err)?;
+   let before=self.item.revision;
+   self.item=self.handle.save_audio_checkpoint(self.item.id,position,before).map_err(err)?.wait().map_err(err)?;
+   if self.item.revision!=before{
+    if let Some(queue)=&self.progress{
+     use homelibrary_core::{ProgressIntent,media_bookmark::{MediaPosition,MediaCoordinate}};
+     queue.enqueue(self.item.id,ProgressIntent::Media(MediaPosition{coordinate:MediaCoordinate::Audio{position_ms:self.item.position_ms},revision:self.item.revision}));
+    }
+   }
   }
   self.sequence=sequence;
   Ok(())
@@ -29,7 +37,7 @@ mod tests{
   let root=tempfile::tempdir().unwrap();
   let runtime=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=runtime.handle();
   let item=h.import_local_media(path).unwrap().wait().unwrap();let id=item.id;
-  let mut a=Active{token:"current".into(),item,handle:h,sequence:0,group:None};
+  let mut a=Active{token:"current".into(),item,handle:h,sequence:0,group:None,progress:None};
   a.apply("current",1,5000,10000).unwrap();
   a.apply("current",3,1000,10000).unwrap(); // intentional rewind
   a.apply("current",2,6000,10000).unwrap(); // late old sample

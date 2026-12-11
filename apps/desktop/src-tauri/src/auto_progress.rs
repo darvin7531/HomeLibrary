@@ -41,6 +41,14 @@ impl State{
    published:self.published,skipped:self.skipped,failed:self.failed,dropped:self.dropped,last_error:self.last_error.clone()}
  }
 }
+/// Non-owning publication capability for native service callbacks. Cloning
+/// it cannot start a second worker, change credentials or keep publication
+/// enabled after shutdown.
+#[derive(Clone)]
+pub(super) struct ProgressQueue(Arc<Mutex<State>>);
+impl ProgressQueue{
+ pub(super) fn enqueue(&self,id:Uuid,intent:ProgressIntent){lock(&self.0).enqueue(id,intent);}
+}
 pub(super) struct AutoProgress{state:Arc<Mutex<State>>,worker:Mutex<Option<JoinHandle<()>>>}
 impl AutoProgress{
  pub(super) fn start(h:RuntimeHandle)->std::io::Result<Self>{Self::with_interval(h,INTERVAL)}
@@ -88,6 +96,8 @@ impl AutoProgress{
   })?;
   Ok(Self{state,worker:Mutex::new(Some(worker))})
  }
+ #[cfg(any(target_os="android",test))]
+ pub(super) fn queue(&self)->ProgressQueue{ProgressQueue(self.state.clone())}
  pub(super) fn enqueue(&self,id:Uuid,intent:ProgressIntent){lock(&self.state).enqueue(id,intent);}
  pub(super) fn disable(&self){lock(&self.state).disable();}
  pub(super) fn active(&self)->bool{let s=lock(&self.state);s.credentials.is_some()||s.in_flight}
@@ -138,6 +148,52 @@ mod tests{
   s.enqueue(id,ProgressIntent::Txt{revision:6});assert_eq!(s.queue[0].intent.revision(),6);
   s.disable();assert!(s.queue.is_empty());assert!(s.credentials.is_none());
   s.enqueue(id,ProgressIntent::Txt{revision:7});assert!(s.queue.is_empty());
+ }
+
+ #[test]
+ fn native_audio_samples_publish_only_accepted_durable_positions(){
+  use homelibrary_core::{Runtime,RuntimeConfig,pairing::{Offer,Request},media_bookmark::MediaCoordinate};
+  use crate::android_audio_checkpoint::Active;
+  let dir=tempfile::tempdir().unwrap();let src=tempfile::tempdir().unwrap();
+  let owner=Runtime::start(dir.path(),RuntimeConfig::default()).unwrap();let h=owner.handle();
+  let i=h.identity().unwrap().wait().unwrap();let scope=h.init_history().unwrap().wait().unwrap();
+  let authority=[1;32];let seed=[2;32];
+  let offer=Offer::new(scope,Uuid::parse_str(&i.profile_id).unwrap(),&authority).unwrap();
+  let anchor=offer.anchor().unwrap();h.initialize_enrollment(anchor.clone()).unwrap().wait().unwrap();
+  let req=Request::new(offer,Uuid::parse_str(&i.origin_id).unwrap(),&seed).unwrap();
+  pairing::commit_request(&h,&req,&authority).unwrap();
+  let file=src.path().join("native.mp3");std::fs::write(&file,b"test audio").unwrap();
+  let item=h.import_local_media(file).unwrap().wait().unwrap();let id=item.id;
+  h.publish_local_media(anchor.clone(),req.context.device,seed,id).unwrap().wait().unwrap();
+  let worker=AutoProgress::with_interval(h.clone(),Duration::from_millis(25)).unwrap();
+  let mut active=Active{token:"current".into(),item,handle:h.clone(),sequence:0,group:None,progress:Some(worker.queue())};
+  active.apply("current",1,100,1000).unwrap();
+  assert!(lock(&worker.state).queue.is_empty());
+  worker.enable(Credentials{anchor:anchor.clone(),device:req.context.device,seed}).unwrap();
+  active.apply("current",2,500,1000).unwrap();
+  active.apply("current",4,250,1000).unwrap(); // intentional rewind
+  active.apply("current",3,900,1000).unwrap(); // stale sample
+  assert!(active.apply("obsolete",5,700,1000).is_err());
+  assert!(active.apply("current",5,1001,1000).is_err());
+  let revision=active.item.revision;
+  active.apply("current",5,250,1000).unwrap();
+  assert_eq!(active.item.revision,revision);
+  let deadline=Instant::now()+Duration::from_secs(10);
+  let bookmarks=loop{
+   let b=h.media_bookmarks(anchor.clone(),id,MediaCoordinate::Audio{position_ms:0}).unwrap().wait().unwrap();
+   if b.iter().any(|b|b.position.coordinate==(MediaCoordinate::Audio{position_ms:250})){break b;}
+   let status=lock(&worker.state).status();
+   assert_eq!(status.failed,0,"{:?}",status.last_error);assert!(Instant::now()<deadline);
+   thread::sleep(Duration::from_millis(10));
+  };
+  assert_eq!(bookmarks.len(),1);
+  assert_eq!(h.local_audio_source(id).unwrap().wait().unwrap().0.position_ms,250);
+  worker.disable();worker.shutdown();
+  active.apply("current",6,800,1000).unwrap();
+  assert!(lock(&worker.state).queue.is_empty());
+  assert_eq!(h.local_audio_source(id).unwrap().wait().unwrap().0.position_ms,800);
+  assert_eq!(h.media_bookmarks(anchor,id,MediaCoordinate::Audio{position_ms:0}).unwrap().wait().unwrap(),bookmarks);
+  drop(active);owner.shutdown().unwrap();
  }
 
  #[test]
