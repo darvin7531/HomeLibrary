@@ -24,6 +24,9 @@ fn checked_name(name:&str,txt:bool)->CommandResult<(&Path,u64)>{
 }
 fn stage_reader(parent:&Path,name:&str,txt:bool,reader:impl Read)->CommandResult<Staged>{
  let (name,limit)=checked_name(name,txt)?;
+ stage_bounded(parent,name,limit,reader)
+}
+fn stage_bounded(parent:&Path,name:&Path,limit:u64,reader:impl Read)->CommandResult<Staged>{
  std::fs::create_dir_all(parent).map_err(err)?;
  let dir=tempfile::Builder::new().prefix("hl-picker-").tempdir_in(parent).map_err(err)?;
  let path=dir.path().join(name);
@@ -49,6 +52,22 @@ pub(super) fn stage_picked(app:&tauri::AppHandle,picked:tauri_plugin_fs::FilePat
  let file=app.fs().open(picked,OpenOptions::new()).map_err(err)?;
  let parent=app.path().app_cache_dir().map_err(err)?.join("imports");
  stage_reader(&parent,name,txt,file)
+}
+#[cfg(target_os="android")]
+pub(super) fn stage_archive(app:&tauri::AppHandle,picked:tauri_plugin_fs::FilePath)->CommandResult<(Staged,String)>{
+ use tauri::Manager;
+ use tauri_plugin_fs::{FsExt,OpenOptions};
+ let name=display_name(app,&picked)?;
+ let path=Path::new(&name);
+ if name.is_empty()||name.len()>240||name.chars().any(|c|c.is_control()||c=='\\'||c==':')
+  ||path.file_name().and_then(|n|n.to_str())!=Some(name.as_str())
+  ||!path.extension().and_then(|e|e.to_str()).is_some_and(|e|e.eq_ignore_ascii_case("zip")){
+  return Err("Invalid ZIP document filename".into());
+ }
+ let title=path.file_stem().and_then(|n|n.to_str()).ok_or("Missing archive title")?.to_owned();
+ let file=app.fs().open(picked,OpenOptions::new()).map_err(err)?;
+ let parent=app.path().app_cache_dir().map_err(err)?.join("imports");
+ Ok((stage_bounded(&parent,path,crate::archive_import::MAX_ARCHIVE,file)?,title))
 }
 #[cfg(target_os="android")]
 pub(super) fn pick(app:&tauri::AppHandle,txt:bool)->CommandResult<Option<Staged>>{
