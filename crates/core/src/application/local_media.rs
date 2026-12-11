@@ -241,6 +241,28 @@ mod archive_tests{
  use super::*;
  use crate::{Library,archive::ArchiveMember};
  #[test]
+ fn deferred_registration_is_atomic_and_rejects_changed_preparation(){
+  let src=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();
+  let archive=src.path().join("Book.zip");std::fs::write(&archive,[42u8;32]).unwrap();
+  let member=src.path().join("01.mp3");std::fs::write(&member,b"chapter one").unwrap();
+  let other=src.path().join("02.mp3");std::fs::write(&other,b"chapter two").unwrap();
+  let lib=Library::open(root.path()).unwrap();
+  let prepared=lib.prepare_archive(&archive).unwrap();
+  let (item,deferred)=lib.import_archive_media(&prepared,0,"disc/01.mp3".into(),&member).unwrap();
+  assert!(deferred);
+  assert!(lib.local_audio_source(item.id).is_err());
+  assert!(lib.import_archive_media(&prepared,0,"disc/02.mp3".into(),&other).is_err());
+  assert_eq!(lib.local_media_page(Uuid::nil(),128).unwrap().items,vec![item.clone()]);
+  let (source,path)=lib.verified_archive_source(item.id,item.format).unwrap().unwrap();
+  assert_eq!(source.member.name,"disc/01.mp3");
+  assert_eq!(source.object,prepared.object());
+  let (same,deferred)=lib.import_archive_media(&prepared,0,"disc/01.mp3".into(),&member).unwrap();
+  assert_eq!(same,item);assert!(!deferred);
+  std::fs::write(&path,[43u8;32]).unwrap();
+  assert!(lib.import_archive_media(&prepared,1,"disc/02.mp3".into(),&other).is_err());
+  assert_eq!(lib.local_media_page(Uuid::nil(),128).unwrap().items,vec![item]);
+ }
+ #[test]
  fn retained_archive_preserves_canonical_identity_and_survives_reopen(){
   let source=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();
   let archive=source.path().join("Book.zip");std::fs::write(&archive,[42u8;32]).unwrap();
