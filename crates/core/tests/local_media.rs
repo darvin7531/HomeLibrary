@@ -17,8 +17,18 @@ fn offline_media_import_deduplicates_and_restores_audio_checkpoint(){
  runtime.shutdown().unwrap();
  let mut lib=Library::open(root.path()).unwrap();
  let page=lib.local_media_page(Uuid::nil(),1).unwrap();
- assert_eq!(page.items,vec![checkpoint]);assert!(page.next.is_none());
- assert!(lib.backup(source.path().join("backup")).is_err());
+ assert_eq!(page.items,vec![checkpoint.clone()]);assert!(page.next.is_none());
+ // Portable media backups are now supported; prove a full round-trip.
+ let backup=source.path().join("backup");let restored=source.path().join("restored");
+ let report=lib.backup(&backup).unwrap();
+ assert_eq!(Library::verify_backup(&backup).unwrap(),report);
+ assert!(Library::open(&backup).is_err());
+ Library::restore_backup(&backup,&restored).unwrap();
+ let copy=Library::open(&restored).unwrap();
+ let (saved,object)=copy.local_audio_source(m.id).unwrap();
+ assert_eq!(saved,checkpoint);
+ assert_eq!(std::fs::read(object).unwrap(),bytes);
+ assert_ne!(copy.identity().unwrap().origin_id,lib.identity().unwrap().origin_id);
  let p=source.path().join("Other.epub");std::fs::write(&p,b"opaque EPUB fixture").unwrap();
  let other=lib.import_local_media(&p).unwrap();
  assert!(!other.format.is_audio());assert!(lib.local_audio_source(other.id).is_err());
