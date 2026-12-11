@@ -27,3 +27,31 @@ test('recent navigation deduplicates and ignores malformed storage',()=>{
  assert.deepEqual(parseRecent(JSON.stringify([b,a,b,{kind:'txt'}])),[b,a]);
  assert.deepEqual(parseRecent('broken'),[]);
 });
+
+import {DEFAULT_READER_SETTINGS,READER_SETTINGS_KEY,parseReaderSettings,readReaderSettings,writeReaderSettings,normalizeReaderSettings} from '../src/reader-settings.ts';
+test('reader preferences validate known values and reject malformed or hostile storage',()=>{
+ assert.deepEqual(parseReaderSettings(null),DEFAULT_READER_SETTINGS);
+ assert.deepEqual(parseReaderSettings('broken'),DEFAULT_READER_SETTINGS);
+ assert.deepEqual(parseReaderSettings(' '.repeat(2049)),DEFAULT_READER_SETTINGS);
+ assert.deepEqual(parseReaderSettings(JSON.stringify({theme:'<script>',size:999,spacing:'2',font:'url(x)',width:'999999px'})),DEFAULT_READER_SETTINGS);
+ assert.deepEqual(normalizeReaderSettings({theme:'sepia',size:24}),{...DEFAULT_READER_SETTINGS,theme:'sepia',size:24});
+});
+test('reader preferences roundtrip and explicitly report unavailable storage',()=>{
+ const values=new Map<string,string>();
+ const store={getItem:(key:string)=>values.get(key)??null,setItem:(key:string,value:string)=>{values.set(key,value);}};
+ const p=normalizeReaderSettings({theme:'light',font:'sans',size:26,spacing:2,width:'wide'});
+ assert.equal(writeReaderSettings(p,store),true);
+ assert.equal(values.has(READER_SETTINGS_KEY),true);
+ assert.deepEqual(readReaderSettings(store),p);
+ assert.equal(writeReaderSettings({...DEFAULT_READER_SETTINGS},store),true);
+ assert.deepEqual(readReaderSettings(store),DEFAULT_READER_SETTINGS);
+ const denied={getItem:()=>{throw new Error('denied');},setItem:()=>{throw new Error('denied');}};
+ assert.deepEqual(readReaderSettings(denied),DEFAULT_READER_SETTINGS);
+ assert.equal(writeReaderSettings(p,denied),false);
+});
+test('reading typography does not change exact UTF-8 resume or chapter coordinates',()=>{
+ const text='Глава🙂\nПродолжение'; const pos=14;
+ const before=pageStarts(text,pos,2400,[0,15]);
+ normalizeReaderSettings({theme:'sepia',font:'mono',size:32,spacing:2.2,width:'narrow'});
+ assert.deepEqual(pageStarts(text,pos,2400,[0,15]),before);
+});
