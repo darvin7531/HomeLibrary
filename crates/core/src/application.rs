@@ -52,6 +52,7 @@ impl Library {
                 || root.join("library.db-wal").try_exists()?
                 || root.join("library.db-shm").try_exists()?
                 || root.join("local-media.db").try_exists()?
+                || root.join("media-bookmarks.db").try_exists()?
                 || root.join("enrollment.db").try_exists()?
                 || root.join(".enrollment-initialized").try_exists()?;
             for directory in ["objects", "staging", "media"] {
