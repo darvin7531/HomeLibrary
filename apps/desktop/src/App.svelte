@@ -44,14 +44,10 @@
     if(audioBusy||busy||!platform?.audio)return;
     audioBusy=true;audioError='';
     void (async()=>{
-      const current=await client.audiobookGet(book.id);
-      if(target!==undefined&&current.revision!==book.revision)throw new Error('Позиция аудиокниги изменилась. Откройте её заново.');
-      const selected=target===undefined?current:await client.audiobookSelect(current.id,target,current.revision);
-      activeAudiobook=selected;
-      audiobooks=audiobooks.map(b=>b.id===selected.id?selected:b);
-      const item=selected.chapters[selected.current];
-      audio=await client.audioOpen(item.id);
-      remember({kind:'media',item});
+      const result=await client.audioOpenGroup(book.id,target,target===undefined?undefined:book.revision);
+      await updateAudioStatus(result);
+      const item=activeAudiobook?.chapters[activeAudiobook.current];
+      if(item)remember({kind:'media',item});
       if(audioTimer===undefined)audioTimer=setInterval(()=>{if(audio&&!audioBusy)void audioCommand('status');},2500);
     })().catch(e=>{audio=null;activeAudiobook=null;audioError=String(e);}).finally(()=>{audioBusy=false;});
   }
@@ -139,16 +135,28 @@
     recents=readRecent();
     readerSettings=readReaderSettings();
     audioPreferences=readAudioPreferences();
-    void action(async()=>{platform=await client.platformCapabilities();await load(true);if(platform.android&&platform.audio){audio=await client.audioCurrent();}});
+    void action(async()=>{platform=await client.platformCapabilities();await load(true);if(platform.audio){const current=await client.audioCurrent();if(current)await updateAudioStatus(current);}});
     audioTimer=setInterval(()=>{if(audio&&!audioBusy)void audioCommand('status');},2500);
     return ()=>{if(audioTimer!==undefined)clearInterval(audioTimer);};
   });
   async function audioCommand(command:AudioAction,position?:number,value?:number){
     if(audioBusy||!audio)return;
     audioBusy=true;audioError='';
-    try{audio=await client.audioControl(command,position,value);}
-    catch(e){audioError=String(e);if(command==='status'&&audioTimer!==undefined){clearInterval(audioTimer);audioTimer=undefined;}}
+    try{await updateAudioStatus(await client.audioControl(command,position,value));}
+    catch(e){if(!String(e).includes('Audio chapter transition in progress'))audioError=String(e);}
     finally{audioBusy=false;}
+  }
+  async function updateAudioStatus(result:AudioStatus){
+    audio=result;
+    const group=result.group;
+    if(!group){activeAudiobook=null;return;}
+    if(activeAudiobook?.id===group.id&&activeAudiobook.revision===group.revision)return;
+    const book=await client.audiobookGet(group.id);
+    // The native player may have advanced again while the UI was loading.
+    if(audio?.group?.id!==group.id||audio.group.revision!==group.revision)return;
+    if(book.revision!==group.revision)return;
+    activeAudiobook=book;
+    audiobooks=audiobooks.map(b=>b.id===book.id?book:b);
   }
   function closeAudio(){if(audioBusy)return;audioBusy=true;audioError='';
     void client.audioClose().then(()=>{audio=null;activeAudiobook=null;}).catch(e=>{audioError=String(e);}).finally(()=>{audioBusy=false;});}
@@ -176,7 +184,7 @@
     audioBusy=true;audioError='';
     activeAudiobook=null;
     void client.audioOpen(item.id).then(result=>{
-      audio=result;remember({kind:'media',item});
+      audio=result;activeAudiobook=null;remember({kind:'media',item});
       if(audioTimer===undefined)audioTimer=setInterval(()=>{if(audio&&!audioBusy)void audioCommand('status');},2500);
     }).catch(e=>{audio=null;audioError=String(e);}).finally(()=>{audioBusy=false;});
   }
