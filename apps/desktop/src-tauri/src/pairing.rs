@@ -321,3 +321,19 @@ pub(super) async fn shared_media_apply_bookmark(app:AppHandle,id:String,format:S
   Ok(review_dto(&checked,result,heads))
  }).await
 }
+
+#[cfg(test)]
+mod media_bookmark_tests{
+ use super::*;
+ #[test]fn native_coordinate_validation_rejects_split_character_wrong_extraction_and_duration(){
+  let ebook=CheckedMedia::Ebook(crate::ebook_format::Ebook{text:"a🙂b".into(),chapters:Vec::new(),fingerprint:[9;32]});
+  assert!(ebook.validate(MediaCoordinate::Ebook{fingerprint:[9;32],text_len:6,byte_offset:5}));
+  assert!(!ebook.validate(MediaCoordinate::Ebook{fingerprint:[9;32],text_len:6,byte_offset:2}));
+  assert!(!ebook.validate(MediaCoordinate::Ebook{fingerprint:[8;32],text_len:6,byte_offset:5}));
+  assert!(CheckedMedia::Pdf(12).validate(MediaCoordinate::Pdf{page:4,pages:12}));
+  assert!(!CheckedMedia::Pdf(12).validate(MediaCoordinate::Pdf{page:4,pages:13}));
+  assert!(!CheckedMedia::Pdf(12).validate(MediaCoordinate::Pdf{page:13,pages:12}));
+  assert!(CheckedMedia::Audio(2000).validate(MediaCoordinate::Audio{position_ms:2000}));
+  assert!(!CheckedMedia::Audio(2000).validate(MediaCoordinate::Audio{position_ms:2001}));
+ }
+}
