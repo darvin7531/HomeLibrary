@@ -9,6 +9,8 @@ export interface MediaPage {items:MediaItem[];next:string|null}
 export interface AudioImportBatch {items:MediaItem[];failures:{filename:string;message:string}[];duplicates:number;selected:number}
 export interface Audiobook {id:string;title:string;chapters:MediaItem[];current:number;revision:number}
 export interface AudiobookPage {items:Audiobook[];next:string|null}
+export interface EmbeddedChapter {title:string;start_ms:number}
+export interface EmbeddedChapters {kind:'nero'|'no_supported_chapters'|'unsupported_format';chapters:EmbeddedChapter[]}
 export interface AudioGroup {id:string;current:number;revision:number;count:number}
 export interface AudioStatus {id:string;title:string;position_ms:number;duration_ms:number|null;playing:boolean;ended:boolean;speed_percent:number;sleep_remaining_ms:number|null;group:AudioGroup|null}
 export type AudioAction='play'|'pause'|'seek'|'status'|'speed'|'sleep';
@@ -40,7 +42,8 @@ export interface ClientPort {
   audioOpenGroup(id:string,target?:number,expectedRevision?:number):Promise<AudioStatus>;
   audioCurrent():Promise<AudioStatus|null>;
   audioClose():Promise<void>;
-  audioControl(action:AudioAction,positionMs?:number,value?:number):Promise<AudioStatus>;
+  audioChapters(id:string):Promise<EmbeddedChapters>;
+  audioControl(action:AudioAction,positionMs?:number,value?:number,expectedId?:string):Promise<AudioStatus>;
   catalog(after:Cursor|null):Promise<Page>;
   importTxt():Promise<Book|null>;
   openTxt(editionId:string):Promise<OpenBook>;
@@ -68,7 +71,8 @@ export const client:ClientPort={
   audioOpenGroup:(id,target,expectedRevision)=>invoke('audio_open_group',{id,target:target??null,expectedRevision:expectedRevision??null}),
   audioCurrent:()=>invoke('audio_current'),
   audioClose:()=>invoke('audio_close'),
-  audioControl:(action,positionMs,value)=>invoke('audio_control',{action,positionMs:positionMs??null,value:value??null}),
+  audioChapters:id=>invoke('audio_chapters',{id}),
+  audioControl:(action,positionMs,value,expectedId)=>invoke('audio_control',{action,positionMs:positionMs??null,value:value??null,expectedId:expectedId??null}),
   catalog:after=>invoke('catalog_page',{after}),
   importTxt:()=>invoke('import_txt'),
   openTxt:editionId=>invoke('open_txt',{editionId}),
