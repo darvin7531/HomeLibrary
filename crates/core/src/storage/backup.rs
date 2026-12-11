@@ -490,6 +490,20 @@ mod portable_media_tests{
    assert_eq!(fs::read(path).unwrap(),expected);
   }
   assert_eq!(copy.local_audio_source(second.id).unwrap().0,saved);
+  // A v2 marker cannot be used to bypass v3's archive validation.
+  fs::write(snapshot.join(BACKUP_MARKER),MEDIA_HEADER).unwrap();
+  let entries=inventory(&snapshot,Format::Media).unwrap();
+  fs::write(snapshot.join(MANIFEST),manifest(&entries,Format::Media)).unwrap();
+  assert!(Library::verify_backup(&snapshot).is_err());
+  fs::write(snapshot.join(BACKUP_MARKER),ARCHIVE_HEADER).unwrap();
+  fs::write(snapshot.join(MANIFEST),manifest(&entries,Format::Archive)).unwrap();
+  // Even with a regenerated manifest, a missing retained object is fatal.
+  let retained=snapshot.join("media/objects").join(object_name(&prepared.object().hash));
+  let raw=fs::read(&retained).unwrap();fs::remove_file(&retained).unwrap();
+  let entries=inventory(&snapshot,Format::Archive).unwrap();
+  fs::write(snapshot.join(MANIFEST),manifest(&entries,Format::Archive)).unwrap();
+  assert!(Library::verify_backup(&snapshot).is_err());
+  fs::write(&retained,raw).unwrap();
   // A recomputed manifest cannot hide a forged provenance link.
   let db=snapshot.join(backup_media::DB);
   let c=rusqlite::Connection::open(&db).unwrap();
