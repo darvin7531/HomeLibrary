@@ -106,3 +106,6 @@ fn reject_snapshot_root(root: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+mod shared_metadata;
+pub use shared_metadata::SharedMetadata;
