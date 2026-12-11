@@ -172,8 +172,8 @@
     <nav aria-label="Разделы">
       <button class:chosen={!reader&&!pdf&&route==='home'} disabled={busy} onclick={()=>navigate('home')}>Главная</button>
       <button class:chosen={!!reader||!!pdf||route==='library'} disabled={busy} onclick={()=>navigate('library')}>Книги</button>
-      <button disabled title="В разработке">История <span>Скоро</span></button>
-      <button disabled title="В разработке">Загрузки <span>Скоро</span></button>
+      <button class="planned" disabled title="В разработке">История <span>Скоро</span></button>
+      <button class="planned" disabled title="В разработке">Загрузки <span>Скоро</span></button>
       <button class:chosen={route==='devices'&&!reader&&!pdf} disabled={busy} onclick={openDevices}>Устройства</button>
     </nav>
     <div class="sidebar-footer"><span class="dot"></span> Локальная библиотека<br/><small>Предварительная версия · {platform?.android?'E5':'E4'}</small></div>
