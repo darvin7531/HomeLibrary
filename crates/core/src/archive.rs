@@ -4,6 +4,8 @@ use uuid::Uuid;
 pub const MAX_ARCHIVE_BYTES:u64=4*1024*1024*1024-1;
 pub const MAX_ARCHIVE_MEMBERS:usize=512;
 pub const MAX_ARCHIVE_INDEX:u32=4095;
+/// Bound recovery work even when many copies of one edition were imported.
+pub const MAX_RECOVERY_SOURCES:usize=16;
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub struct ArchiveObject{pub hash:[u8;32],pub bytes:u64}
