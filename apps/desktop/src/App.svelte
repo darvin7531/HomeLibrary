@@ -4,7 +4,7 @@
   import NetworkPanel from './NetworkPanel.svelte';
   import PairingPanel from './PairingPanel.svelte';
   import SharedCatalogPanel from './SharedCatalogPanel.svelte';
-  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioImportBatch,type ArchiveImport,type ArchivePreview,type Audiobook,type AudioStatus,type EmbeddedChapters,type AudioAction,type Chapter,type PdfPage,type Metadata,type LocalIdentity,type PlatformCapabilities} from './client';
+  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioImportBatch,type ArchiveImport,type ArchivePreview,type Audiobook,type AudioStatus,type EmbeddedChapters,type AudioAction,type Chapter,type PdfPage,type Metadata,type LocalIdentity,type PlatformCapabilities,type BackupLibraries,type BackupReport} from './client';
   import {pageStarts,PAGE_CHARS,type PageStart} from './reader';
   import {readRecent,writeRecent,touchRecent,recentKey,type Recent} from './recent';
   import {DEFAULT_READER_SETTINGS,READER_FONTS,READER_WIDTHS,READER_SIZES,READER_SPACINGS,normalizeReaderSettings,readReaderSettings,writeReaderSettings,type ReaderSettings} from './reader-settings';
@@ -198,11 +198,39 @@
     recents=recents.map(r=>r.kind==='media'&&r.item.id===id?{kind:'media',item:{...r.item,title:data.title}}:r);
     writeRecent(recents);edit=null;notice='Метаданные сохранены.';
   });}
+  let backupLibraries=$state<BackupLibraries|null>(null);
+  let backupReport=$state<BackupReport|null>(null);
+  let backupSelection=$state('');
+  let restoreConfirmed=$state(false);
+  async function refreshBackupLibraries(){
+    backupLibraries=await client.backupLibraries();
+    backupSelection=backupLibraries.next;
+  }
+  function exportBackup(){void action(async()=>{
+    const report=await client.backupExport();
+    if(report){backupReport=report;notice='Резервная копия сохранена.';}
+  });}
+  function restoreBackup(){void action(async()=>{
+    if(!restoreConfirmed)return;
+    restoreConfirmed=false;
+    const result=await client.backupRestore();
+    if(!result)return;
+    backupReport=result.report;
+    await refreshBackupLibraries();
+    notice='Копия восстановлена в отдельную библиотеку. Полностью закройте и снова запустите приложение, чтобы открыть её. Предыдущая библиотека сохранена.';
+  });}
+  function selectBackupLibrary(){void action(async()=>{
+    if(!backupLibraries?.available.includes(backupSelection))return;
+    await client.backupSelectLibrary(backupSelection);
+    await refreshBackupLibraries();
+    notice='Выбранная библиотека откроется после полного перезапуска приложения.';
+  });}
   function openDevices(){void action(async()=>{
     if(reader?.kind==='ebook')await client.closeEbook(reader.id);
     if(pdf)await client.closePdf(pdf.id);
     reader=null;pdf=null;edit=null;route='devices';
     identity=await client.localIdentity();
+    await refreshBackupLibraries();
   });}
 
   let recents=$state<Recent[]>([]);
@@ -447,6 +475,25 @@
           <dl><dt>Библиотека</dt><dd>{identity.library_id}</dd><dt>Профиль</dt><dd>{identity.profile_id}</dd><dt>Локальный автор операций</dt><dd>{identity.origin_id}</dd></dl>
         </section>
       {/if}
+      <section class="details-panel">
+        <h2>Резервное копирование</h2>
+        <p>Один файл .hlbackup содержит книги, сохранённые архивы и прогресс. Для переноса используйте файл на другом устройстве. Сетевые учётные данные не переносятся; неподдерживаемые сетевые библиотеки отклоняются.</p>
+        <button class="primary" disabled={busy||!platform} onclick={exportBackup}>Создать резервную копию</button>
+        <p>Восстановление создаёт отдельную библиотеку, не заменяет старую и требует полного перезапуска приложения.</p>
+        <label><input type="checkbox" bind:checked={restoreConfirmed} disabled={busy}/> Открыть восстановленную библиотеку после перезапуска</label>
+        <button class="secondary" disabled={busy||!platform||!restoreConfirmed} onclick={restoreBackup}>Восстановить из файла</button>
+        {#if backupReport}<p role="status">Проверено файлов: {backupReport.files}, размер: {size(backupReport.bytes)}. Незавершённых импортов: {backupReport.unfinished_imports}.</p>{/if}
+        {#if backupLibraries}
+          <p>Текущая библиотека: {backupLibraries.current==='library'?'Исходная':backupLibraries.current}</p>
+          {#if backupLibraries.current!==backupLibraries.next}<p role="status">После полного перезапуска откроется другая библиотека. Текущие изменения остаются в текущей библиотеке.</p>{/if}
+          <label>Библиотека при следующем запуске
+            <select bind:value={backupSelection} disabled={busy}>
+              {#each backupLibraries.available as name}<option value={name}>{name==='library'?'Исходная библиотека':name}</option>{/each}
+            </select>
+          </label>
+          <button class="secondary" disabled={busy||backupSelection===backupLibraries.next} onclick={selectBackupLibrary}>Выбрать для следующего запуска</button>
+        {/if}
+      </section>
       {#if platform?.sharing}
       <PairingPanel onJoined={openDevices}/>
       <NetworkPanel {identity}/>
