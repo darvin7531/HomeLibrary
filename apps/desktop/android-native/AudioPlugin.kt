@@ -21,6 +21,9 @@ class AudioArgs {
     var token: String = ""
     var position: Long = 0
     var action: String = "status"
+    var hasNext: Boolean = false
+    var speedPercent: Long = 100
+    var sleepRemainingMs: Long? = null
 }
 
 @TauriPlugin
@@ -63,7 +66,7 @@ class AudioPlugin(private val activity: Activity) : Plugin(activity) {
                 val args = invoke.parseArgs(AudioArgs::class.java)
                 connect({
                     try {
-                        invoke.resolve(checkNotNull(PlaybackService.instance).open(args.path, args.title, args.token, args.position))
+                        invoke.resolve(checkNotNull(PlaybackService.instance).open(args.path, args.title, args.token, args.position, args.hasNext, args.speedPercent, args.sleepRemainingMs))
                     } catch (_: Exception) { invoke.reject("Unable to prepare verified audio") }
                 }, { invoke.reject("Unable to connect Android media service") })
             } catch (_: Exception) { invoke.reject("Unable to open Android audio") }
@@ -85,6 +88,10 @@ class AudioPlugin(private val activity: Activity) : Plugin(activity) {
             try {
                 val args = invoke.parseArgs(AudioArgs::class.java)
                 val service = checkNotNull(PlaybackService.instance)
+                if (service.transitioning) {
+                    invoke.reject("Audio chapter transition in progress")
+                    return@post
+                }
                 val result = service.control(args.action, args.position)
                 if (args.action == "close") {
                     controller?.let { MediaController.releaseFuture(it) }
