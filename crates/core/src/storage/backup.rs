@@ -433,6 +433,75 @@ mod portable_media_tests{
   assert!(Library::verify_backup(&snapshot).is_err());
  }
  #[test]
+ fn v3_round_trip_preserves_deferred_media_and_verified_archive_links(){
+  use crate::{archive::{ArchiveMember,ArchiveReadKind},archive_zip::VerifiedZip,media::MediaFormat};
+  let dir=tempfile::tempdir().unwrap();
+  let root=dir.path().join("live");let snapshot=dir.path().join("snapshot");let restored=dir.path().join("restored");
+  let mut lib=Library::open(&root).unwrap();let identity=lib.identity().unwrap();
+  let archive=dir.path().join("Book.zip");
+  let mut writer=zip::ZipWriter::new(File::create(&archive).unwrap());
+  for (name,bytes) in [("disc/01.mp3",b"chapter one".as_slice()),("disc/02.mp3",b"chapter two"),("Book.txt",b"hello world"),("Book.fb2",b"<FictionBook/>")]{
+   writer.start_file(name,zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();
+   writer.write_all(bytes).unwrap();
+  }
+  writer.finish().unwrap().sync_all().unwrap();
+  let prepared=lib.prepare_archive(&archive).unwrap();
+  let src=dir.path().join("01.mp3");fs::write(&src,b"chapter one").unwrap();
+  let first=lib.import_local_media(&src).unwrap();
+  let src2=dir.path().join("02.mp3");fs::write(&src2,b"chapter two").unwrap();
+  let (second,deferred)=lib.import_archive_media(&prepared,1,"disc/02.mp3".into(),&src2).unwrap();assert!(deferred);
+  let src3=dir.path().join("Book.fb2");fs::write(&src3,b"<FictionBook/>").unwrap();
+  let (ebook,deferred)=lib.import_archive_media(&prepared,3,"Book.fb2".into(),&src3).unwrap();assert!(deferred);
+  let txt=dir.path().join("Book.txt");fs::write(&txt,b"hello world").unwrap();let txt=lib.import_txt(&txt).unwrap();
+  let links=vec![
+   ArchiveMember{index:0,name:"disc/01.mp3".into(),edition:first.id,format:first.format,hash:first.hash,bytes:first.bytes},
+   ArchiveMember{index:2,name:"Book.txt".into(),edition:uuid::Uuid::parse_str(&txt.edition_id).unwrap(),format:MediaFormat::Txt,hash:Sha256::digest(b"hello world").into(),bytes:11}
+  ];
+  lib.link_prepared_archive(&prepared,links).unwrap();
+  let saved=lib.save_audio_checkpoint(second.id,1234,0).unwrap();
+  let bookmark=lib.save_ebook_checkpoint(ebook.id,EbookCheckpoint{fingerprint:[42;32],text_len:100,byte_offset:20,revision:0}).unwrap();
+  let group=lib.create_audiobook("Book".into(),vec![first.id,second.id]).unwrap();
+  let group=lib.select_audiobook_chapter(group.id,1,0).unwrap();
+  let txt_checkpoint=lib.save_checkpoint(&txt.edition_id,5,0).unwrap();
+  let object_name=|h:&[u8;32]|h.iter().map(|b|format!("{b:02x}")).collect::<String>();
+  let absent=root.join("media/objects").join(object_name(&second.hash));
+  assert!(!absent.exists());
+  let report=lib.backup(&snapshot).unwrap();
+  assert!(Format::read(&snapshot).unwrap()==Format::Archive);
+  assert_eq!(Library::verify_backup(&snapshot).unwrap(),report);
+  assert!(!absent.exists()); // verification did not materialize live content
+  assert!(!snapshot.join("media/objects").join(object_name(&second.hash)).exists());
+  assert!(snapshot.join("media/objects").join(object_name(&prepared.object().hash)).is_file());
+  fs::remove_file(archive).unwrap();fs::remove_file(src2).unwrap();fs::remove_file(src3).unwrap();
+  Library::restore_backup(&snapshot,&restored).unwrap();
+  let copy=Library::open(&restored).unwrap();
+  assert_ne!(copy.identity().unwrap().origin_id,identity.origin_id);
+  assert_eq!(copy.audiobook(group.id).unwrap(),group);
+  assert_eq!(copy.resume(&txt.edition_id).unwrap(),txt_checkpoint);
+  assert_eq!(copy.ebook_checkpoint(ebook.id,[42;32],100).unwrap(),bookmark);
+  assert!(copy.local_audio_source(second.id).is_err());
+  for (id,kind,expected) in [(second.id,ArchiveReadKind::Audio,b"chapter two".as_slice()),(ebook.id,ArchiveReadKind::Ebook,b"<FictionBook/>")]{
+   let job=copy.archive_recovery(id,kind).unwrap().unwrap();
+   let mut z=VerifiedZip::open(File::open(&job.archive_path).unwrap()).unwrap();
+   let mut out=tempfile::NamedTempFile::new_in(&job.staging_dir).unwrap();
+   assert_eq!(z.copy_member(job.source.member.index as usize,out.as_file_mut()).unwrap(),job.source.member.hash);
+   copy.restore_archive_member(job.source,out.path()).unwrap();
+   let path=if kind==ArchiveReadKind::Audio{copy.local_audio_source(id).unwrap().1}else{copy.local_ebook_source(id).unwrap().1};
+   assert_eq!(fs::read(path).unwrap(),expected);
+  }
+  assert_eq!(copy.local_audio_source(second.id).unwrap().0,saved);
+  // A recomputed manifest cannot hide a forged provenance link.
+  let db=snapshot.join(backup_media::DB);
+  let c=rusqlite::Connection::open(&db).unwrap();
+  c.execute("UPDATE archive_member SET name='wrong/02.mp3' WHERE ordinal=1",[]).unwrap();drop(c);
+  let entries=inventory(&snapshot,Format::Archive).unwrap();
+  fs::write(snapshot.join(MANIFEST),manifest(&entries,Format::Archive)).unwrap();
+  assert!(Library::verify_backup(&snapshot).is_err());
+  let invalid=dir.path().join("invalid-restore");
+  assert!(Library::restore_backup(&snapshot,&invalid).is_err());
+  assert!(!invalid.exists());
+ }
+ #[test]
  fn v3_refuses_invalid_retained_zip_without_claiming_success(){
   let dir=tempfile::tempdir().unwrap();let root=dir.path().join("live");
   let mut lib=Library::open(&root).unwrap();
