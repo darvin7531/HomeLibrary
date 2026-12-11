@@ -1,0 +1,173 @@
+//! Shared native ZIP import adapter. No archive member becomes a filesystem
+//! path. The current slice imports canonical content into the existing core.
+use crate::{CommandResult,BookDto,MediaDto,err};
+use homelibrary_core::RuntimeHandle;
+use serde::Serialize;
+use std::{io::{self,Read,Seek,SeekFrom},path::{Path,PathBuf},collections::HashSet};
+use zip::{ZipArchive,CompressionMethod};
+
+pub(super) const MAX_ARCHIVE:u64=4*1024*1024*1024-1;
+const MAX_ENTRIES:usize=4096;
+const MAX_SELECTED:usize=512;
+const MAX_DIRECTORY:u64=16*1024*1024;
+const MAX_TOTAL:u64=8*1024*1024*1024;
+const MAX_RATIO:u64=1000;
+const MIB:u64=1024*1024;
+
+#[derive(Serialize)]
+pub(super) struct Failure{filename:String,message:String}
+#[derive(Serialize)]
+pub(super) struct ArchiveImport{
+ title:String,books:Vec<BookDto>,media:Vec<MediaDto>,failures:Vec<Failure>,duplicates:usize,ignored:usize
+}
+struct Member{index:usize,name:String,basename:String,size:u64,txt:bool}
+fn invalid(reason:&str)->String{format!("ZIP: {reason}")}
+
+// Preflight the classic EOCD before ZipArchive constructs the metadata index.
+// ZIP64 and split archives are intentionally rejected in this first slice.
+// No self-extracting/prefixed archives or trailing data.
+fn preflight(r:&mut (impl Read+Seek))->CommandResult<usize>{
+ let end=r.seek(SeekFrom::End(0)).map_err(err)?;
+ if !(22..=MAX_ARCHIVE).contains(&end){return Err(invalid("archive size limit"));}
+ let tail_len=end.min(65_557) as usize;let mut tail=vec![0;tail_len];
+ r.seek(SeekFrom::Start(end-tail_len as u64)).map_err(err)?;r.read_exact(&mut tail).map_err(err)?;
+ let u16at=|i:usize|u16::from_le_bytes(tail[i..i+2].try_into().unwrap());
+ let u32at=|i:usize|u32::from_le_bytes(tail[i..i+4].try_into().unwrap());
+ let pos=(0..=tail_len-22).rev().find(|&i|tail[i..i+4]==[0x50,0x4b,5,6]&&i+22+u16at(i+20) as usize==tail_len).ok_or_else(||invalid("missing end directory"))?;
+ let count=u16at(pos+10) as usize;let size=u32at(pos+12) as u64;let offset=u32at(pos+16) as u64;
+ let directory_end=end-tail_len as u64+pos as u64;
+ if u16at(pos+4)!=0||u16at(pos+6)!=0||u16at(pos+8) as usize!=count||count>MAX_ENTRIES
+  ||size>MAX_DIRECTORY||offset.checked_add(size)!=Some(directory_end){
+  return Err(invalid("unsupported ZIP64/split archive or directory limit"));
+ }
+ // Independently bound the number of central records, even with a false EOCD count.
+ let mut at=offset;
+ for _ in 0..count{
+  if directory_end.saturating_sub(at)<46{return Err(invalid("truncated central directory"));}
+  r.seek(SeekFrom::Start(at)).map_err(err)?;let mut header=[0;46];r.read_exact(&mut header).map_err(err)?;
+  if header[..4]!=[0x50,0x4b,1,2]{return Err(invalid("invalid central directory record"));}
+  let n=|i:usize|u16::from_le_bytes(header[i..i+2].try_into().unwrap()) as u64;
+  at=at.checked_add(46+n(28)+n(30)+n(32)).ok_or_else(||invalid("directory overflow"))?;
+  if at>directory_end{return Err(invalid("central directory record outside bounds"));}
+ }
+ if at!=directory_end{return Err(invalid("central directory count mismatch"));}
+ r.seek(SeekFrom::Start(0)).map_err(err)?;Ok(count)
+}
+fn safe_name(name:&str,directory:bool)->CommandResult<&str>{
+ let name=if directory{name.trim_end_matches('/')}else{name};
+ if name.is_empty()||name.len()>1024||name.chars().any(|c|c.is_control()||c=='\\'||c==':')
+  ||name.split('/').any(|p|p.is_empty()||p=="."||p==".."||p.len()>240){
+  return Err(invalid("unsafe member name"));
+ }
+ Ok(name.rsplit('/').next().unwrap())
+}
+fn limit(name:&str)->Option<(u64,bool)>{
+ let ext=Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
+ Some(match ext.as_str(){
+  "txt"=>(16*MIB,true),"epub"|"fb2"=>(64*MIB,false),"pdf"=>(256*MIB,false),
+  "mp3"|"m4b"|"m4a"|"ogg"|"flac"|"wav"=>(2*1024*MIB,false),_=>return None
+ })
+}
+fn inspect<R:Read+Seek>(zip:&mut ZipArchive<R>,expected:usize)->CommandResult<(Vec<Member>,usize)>{
+ if zip.len()!=expected{return Err(invalid("entry count mismatch"));}
+ let mut names=HashSet::new();let mut members=Vec::new();let mut total=0u64;let mut ignored=0;
+ for index in 0..zip.len(){
+  let f=zip.by_index_raw(index).map_err(err)?;
+  let name=f.name();let basename=safe_name(name,f.is_dir())?;
+  if f.enclosed_name().is_none()||f.is_symlink()||f.unix_mode().is_some_and(|m|!matches!(m&0o170000,0|0o100000|0o040000)){
+   return Err(invalid("unsafe member type"));
+  }
+  if !names.insert(name.to_owned()){return Err(invalid("duplicate member path"));}
+  if f.is_dir(){continue;}
+  let Some((cap,txt))=limit(basename)else{ignored+=1;continue;};
+  if f.encrypted(){return Err(invalid("password-protected entries are not supported"));}
+  if !matches!(f.compression(),CompressionMethod::Stored|CompressionMethod::Deflated){return Err(invalid("unsupported compression method"));}
+  let size=f.size();
+  if size==0||size>cap||size>f.compressed_size().saturating_mul(MAX_RATIO){return Err(invalid("member size or expansion ratio limit"));}
+  total=total.checked_add(size).filter(|n|*n<=MAX_TOTAL).ok_or_else(||invalid("total expanded size limit"))?;
+  if members.len()>=MAX_SELECTED{return Err(invalid("too many supported members"));}
+  members.push(Member{index,name:name.to_owned(),basename:basename.to_owned(),size,txt});
+ }
+ members.sort_by(|a,b|crate::audio_import::natural(&a.name,&b.name));
+ Ok((members,ignored))
+}
+fn extract<R:Read+Seek>(zip:&mut ZipArchive<R>,member:&Member,parent:&Path)->CommandResult<(tempfile::TempDir,PathBuf)>{
+ let mut entry=zip.by_index(member.index).map_err(err)?;
+ // Flat, private temp directory; paths from archive are never joined.
+ let dir=tempfile::Builder::new().prefix("hl-zip-").tempdir_in(parent).map_err(err)?;
+ let path=dir.path().join(&member.basename);
+ let mut out=std::fs::OpenOptions::new().create_new(true).write(true).open(&path).map_err(err)?;
+ let count=io::copy(&mut (&mut entry).take(member.size+1),&mut out).map_err(err)?;
+ if count!=member.size{return Err(invalid("expanded length mismatch"));}
+ // Read to EOF to ensure CRC verification, even for an exactly sized member.
+ let mut extra=[0];if entry.read(&mut extra).map_err(err)?!=0{return Err(invalid("expanded length mismatch"));}
+ out.sync_all().map_err(err)?;drop(out);Ok((dir,path))
+}
+pub(super) fn import(h:&RuntimeHandle,path:&Path,parent:&Path,title:String)->CommandResult<ArchiveImport>{
+ let mut file=std::fs::File::open(path).map_err(err)?;
+ if !file.metadata().map_err(err)?.is_file(){return Err(invalid("expected regular file"));}
+ let expected=preflight(&mut file)?;
+ let mut zip=ZipArchive::new(file).map_err(err)?;
+ let (members,ignored)=inspect(&mut zip,expected)?;
+ std::fs::create_dir_all(parent).map_err(err)?;
+ let mut result=ArchiveImport{title,books:Vec::new(),media:Vec::new(),failures:Vec::new(),duplicates:0,ignored};
+ let mut seen_books=HashSet::new();let mut seen_media=HashSet::new();
+ for member in members{
+  let status=(||->CommandResult<()>{
+   let (_guard,extracted)=extract(&mut zip,&member,parent)?;
+   if member.txt{
+    let b=h.import_txt(extracted).map_err(err)?.wait().map_err(err)?;
+    if seen_books.insert(b.edition_id.clone()){result.books.push(b.into());}else{result.duplicates+=1;}
+   }else{
+    let m=h.import_local_media(extracted).map_err(err)?.wait().map_err(err)?;
+    if seen_media.insert(m.id){result.media.push(m.into());}else{result.duplicates+=1;}
+   }
+   Ok(())
+  })();
+  if let Err(message)=status{result.failures.push(Failure{filename:member.name,message:message.chars().take(512).collect()});}
+ }
+ Ok(result)
+}
+#[cfg(test)]
+mod tests{
+ use super::*;
+ use std::io::Write;
+ use homelibrary_core::{Runtime,RuntimeConfig};
+ fn zip(path:&Path,entries:&[(&str,&[u8])]){
+  let mut w=zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+  for (name,data) in entries{
+   w.start_file(*name,zip::write::SimpleFileOptions::default().compression_method(CompressionMethod::Stored)).unwrap();
+   w.write_all(data).unwrap();
+  }
+  w.finish().unwrap();
+ }
+ #[test]fn imports_text_and_ordered_audio_and_dedups(){
+  let src=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();let cache=tempfile::tempdir().unwrap();
+  let path=src.path().join("Book.zip");
+  zip(&path,&[("disc/10.mp3",b"ten"),("disc/2.mp3",b"two"),("disc/3.mp3",b"two"),("Book.fb2",b"<FictionBook/>"),("Read.txt",b"hello"),("cover.jpg",b"image")]);
+  let rt=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=rt.handle();
+  let result=import(&h,&path,cache.path(),"Book".into()).unwrap();
+  assert_eq!(result.books.len(),1);assert_eq!(result.media.len(),3);assert_eq!(result.duplicates,1);assert_eq!(result.ignored,1);assert!(result.failures.is_empty());
+  assert_eq!(result.media.iter().filter(|m|m.audio).map(|m|m.title.as_str()).collect::<Vec<_>>(),vec!["2","10"]);
+  assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(),0);
+  rt.shutdown().unwrap();let rt=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=rt.handle();
+  assert_eq!(h.read_text(result.books[0].edition_id.clone()).unwrap().wait().unwrap(),"hello");
+  rt.shutdown().unwrap();
+ }
+ #[test]fn rejects_traversal_and_duplicate_paths_before_import(){
+  let src=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();let cache=tempfile::tempdir().unwrap();
+  let path=src.path().join("Unsafe.zip");let rt=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=rt.handle();
+  for name in ["../bad.txt","/bad.txt","dir/../bad.txt","C:/bad.txt","dir\\bad.txt"]{assert!(safe_name(name,false).is_err());}
+  zip(&path,&[("valid.txt",b"ok"),("../bad.txt",b"bad")]);
+  assert!(import(&h,&path,cache.path(),"Unsafe".into()).is_err());
+  assert!(h.list_page(None,64).unwrap().wait().unwrap().books.is_empty());
+  rt.shutdown().unwrap();
+ }
+ #[test]fn rejects_forged_directory_count_and_truncation(){
+  let src=tempfile::tempdir().unwrap();let path=src.path().join("Book.zip");
+  zip(&path,&[("a.txt",b"a"),("b.txt",b"b")]);let mut data=std::fs::read(path).unwrap();let end=data.len()-22;
+  data[end+8..end+12].copy_from_slice(&[1,0,1,0]);
+  assert!(preflight(&mut std::io::Cursor::new(data)).is_err());
+  assert!(preflight(&mut std::io::Cursor::new(vec![0;21])).is_err());
+ }
+}
