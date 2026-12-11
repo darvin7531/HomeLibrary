@@ -135,3 +135,41 @@ impl Library{
   Ok(Some((source,path)))
  }
 }
+
+
+#[cfg(test)]
+mod archive_tests{
+ use super::*;
+ use crate::{Library,archive::ArchiveMember};
+ #[test]
+ fn retained_archive_preserves_canonical_identity_and_survives_reopen(){
+  let source=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();
+  let archive=source.path().join("Book.zip");std::fs::write(&archive,[42u8;32]).unwrap();
+  let audio=source.path().join("01.mp3");std::fs::write(&audio,b"audio fixture").unwrap();
+  let text=source.path().join("Book.txt");std::fs::write(&text,b"hello").unwrap();
+  let mut lib=Library::open(root.path()).unwrap();
+  let item=lib.import_local_media(&audio).unwrap();
+  let book=lib.import_txt(&text).unwrap();
+  let mut hash=[0;32];for (i,b) in hash.iter_mut().enumerate(){*b=u8::from_str_radix(&book.hash[2*i..2*i+2],16).unwrap();}
+  let a=ArchiveMember{index:0,name:"disc/01.mp3".into(),edition:item.id,format:item.format,hash:item.hash,bytes:item.bytes};
+  let t=ArchiveMember{index:1,name:"Book.txt".into(),edition:Uuid::parse_str(&book.edition_id).unwrap(),format:MediaFormat::Txt,hash,bytes:book.bytes as u64};
+  let mut bad=a.clone();bad.hash[0]^=1;
+  assert!(lib.retain_archive(&archive,vec![bad]).is_err());
+  assert!(lib.verified_archive_source(item.id,item.format).unwrap().is_none());
+  let obj=lib.retain_archive(&archive,vec![a.clone(),t.clone()]).unwrap();
+  assert_eq!(lib.retain_archive(&archive,vec![a.clone()]).unwrap(),obj);
+  let mut conflict=a.clone();conflict.name="other/01.mp3".into();
+  assert!(lib.retain_archive(&archive,vec![conflict]).is_err());
+  let saved=lib.save_audio_checkpoint(item.id,1000,0).unwrap();
+  drop(lib);std::fs::remove_file(&archive).unwrap();
+  let lib=Library::open(root.path()).unwrap();
+  let (s,p)=lib.verified_archive_source(item.id,item.format).unwrap().unwrap();
+  assert_eq!(s.object,obj);assert_eq!(s.member,a);
+  assert_eq!(std::fs::read(&p).unwrap(),vec![42u8;32]);
+  assert_eq!(lib.verified_archive_source(t.edition,MediaFormat::Txt).unwrap().unwrap().0.member,t);
+  assert_eq!(lib.local_audio_source(item.id).unwrap().0,saved);
+  std::fs::write(&p,[43u8;32]).unwrap();
+  assert!(lib.verified_archive_source(item.id,item.format).is_err());
+  assert_eq!(lib.local_audio_source(item.id).unwrap().0,saved);
+ }
+}
