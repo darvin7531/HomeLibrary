@@ -78,7 +78,7 @@ struct Image{png:String}
 fn native_request(path:&Path,page:u32)->CommandResult<Request<'_>>{
  Ok(Request{path:path.to_str().ok_or("PDF path is not UTF-8")?,page})
 }
-fn platform_page_count(app:&AppHandle,path:&Path)->CommandResult<u32>{
+pub(super) fn platform_page_count(app:&AppHandle,path:&Path)->CommandResult<u32>{
  #[cfg(not(target_os="android"))]
  {let _=app;page_count(path)}
  #[cfg(target_os="android")]
