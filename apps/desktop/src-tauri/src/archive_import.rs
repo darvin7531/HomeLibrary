@@ -452,6 +452,34 @@ mod tests{
   assert_eq!(audio_source(&h,id).unwrap().0,saved);
   rt.shutdown().unwrap();
  }
+ #[test]fn retries_when_verified_zip_link_cannot_be_extracted(){
+  use sha2::{Digest,Sha256};
+  let src=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();
+  let standalone=src.path().join("01.mp3");std::fs::write(&standalone,b"audio").unwrap();
+  let rt=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=rt.handle();
+  let item=h.import_local_media(standalone).unwrap().wait().unwrap();
+  let mut archives=Vec::new();
+  for (name,member) in [("A.zip","a/01.mp3"),("B.zip","b/01.mp3")]{
+   let path=src.path().join(name);zip(&path,&[(member,b"audio")]);
+   let hash:[u8;32]=Sha256::digest(std::fs::read(&path).unwrap()).into();
+   archives.push((hash,path,member));
+  }
+  archives.sort_by_key(|a|a.0);
+  // Simulate a bad legacy provenance record, while the archive itself has a
+  // valid digest. Extraction must fail on the first link and try the second.
+  for (i,(_,path,member)) in archives.into_iter().enumerate(){
+   let name=if i==0{"wrong/01.mp3"}else{member};
+   let link=ArchiveMember{index:0,name:name.into(),edition:item.id,format:item.format,hash:item.hash,bytes:item.bytes};
+   h.retain_archive(path,vec![link]).unwrap().wait().unwrap();
+  }
+  let (_,original)=h.local_audio_source(item.id).unwrap().wait().unwrap();
+  std::fs::remove_file(&original).unwrap();
+  let first=h.verified_archive_source(item.id,item.format).unwrap().wait().unwrap().unwrap();
+  assert_eq!(first.0.member.name,"wrong/01.mp3");
+  assert_eq!(audio_source(&h,item.id).unwrap().0,item);
+  assert_eq!(std::fs::read(original).unwrap(),b"audio");
+  rt.shutdown().unwrap();
+ }
  #[test]fn rejects_forged_directory_count_and_truncation(){
   let src=tempfile::tempdir().unwrap();let path=src.path().join("Book.zip");
   zip(&path,&[("a.txt",b"a"),("b.txt",b"b")]);let mut data=std::fs::read(path).unwrap();let end=data.len()-22;
