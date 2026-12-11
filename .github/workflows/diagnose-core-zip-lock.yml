@@ -1,0 +1,17 @@
+name: Diagnose core ZIP lock
+on:
+  push:
+    branches: [diagnostics/core-zip-lock]
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - name: Resolve lockfile without changing production CI
+        run: |
+          cargo +stable metadata --format-version 1 > /tmp/metadata.json
+          git diff -- Cargo.lock
+          cargo +stable metadata --locked --format-version 1 > /dev/null
