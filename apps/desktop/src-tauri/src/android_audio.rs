@@ -137,7 +137,7 @@ pub(super) async fn audio_open(app:AppHandle,id:String)->CommandResult<AudioStat
   let _serial=COMMAND.lock().map_err(|_|"audio command state unavailable")?;
   let id=Uuid::parse_str(&id).map_err(err)?;
   close(&app)?;
-  let (item,path)=h.local_audio_source(id).map_err(err)?.wait().map_err(err)?;
+  let (item,path)=crate::archive_import::audio_source(&h,id)?;
   open_source(&app,h,item,path,None,100,None)
  }).await
 }
