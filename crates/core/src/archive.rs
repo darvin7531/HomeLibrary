@@ -4,6 +4,8 @@ use uuid::Uuid;
 pub const MAX_ARCHIVE_BYTES:u64=4*1024*1024*1024-1;
 pub const MAX_ARCHIVE_MEMBERS:usize=512;
 pub const MAX_ARCHIVE_INDEX:u32=4095;
+/// Bound recovery work even when many copies of one edition were imported.
+pub const MAX_RECOVERY_SOURCES:usize=16;
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub struct ArchiveObject{pub hash:[u8;32],pub bytes:u64}
@@ -41,4 +43,20 @@ pub(crate) fn check_members(members:&[ArchiveMember])->Result<()>{
  let mut indices=std::collections::HashSet::new();let mut names=std::collections::HashSet::new();
  for m in members{m.check()?;if !indices.insert(m.index)||!names.insert(&m.name){return Err(Error::Invalid("duplicate archive member identity".into()));}}
  Ok(())
+}
+
+
+/// Native read intent. A request to play audio cannot restore a PDF or TXT.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum ArchiveReadKind{Txt,Audio,Ebook,Pdf}
+impl ArchiveReadKind{
+ pub(crate) fn accepts(self,format:MediaFormat)->bool{match self{
+  Self::Txt=>format==MediaFormat::Txt,Self::Audio=>format.is_audio(),
+  Self::Ebook=>format.is_ebook(),Self::Pdf=>format==MediaFormat::Pdf
+ }}
+}
+/// Trusted native worker only. Paths never cross frontend IPC.
+#[derive(Debug,Clone)]
+pub struct ArchiveRecovery{
+ pub source:ArchiveSource,pub archive_path:std::path::PathBuf,pub staging_dir:std::path::PathBuf
 }

@@ -248,15 +248,29 @@ impl LocalIndex{
   }
   tx.commit()?;Ok(())
  }
- pub(crate) fn archive_source(&self,edition:Uuid,format:MediaFormat)->Result<Option<crate::archive::ArchiveSource>>{
-  use crate::archive::{ArchiveSource,ArchiveObject,ArchiveMember};
-  let row=self.0.query_row("SELECT a.hash,a.bytes,m.ordinal,m.name,m.hash,m.bytes FROM archive_member m JOIN archive_object a ON a.hash=m.archive_hash WHERE m.edition=?1 AND m.format=?2 ORDER BY a.hash,m.ordinal LIMIT 1",
-    params![edition.as_bytes().as_slice(),format.extension()],|r|Ok((r.get::<_,Vec<u8>>(0)?,u64::try_from(r.get::<_,i64>(1)?).map_err(|_|rusqlite::Error::InvalidQuery)?,r.get::<_,u32>(2)?,r.get::<_,String>(3)?,r.get::<_,Vec<u8>>(4)?,u64::try_from(r.get::<_,i64>(5)?).map_err(|_|rusqlite::Error::InvalidQuery)?))).optional()?;
-  let Some((archive,archive_bytes,index,name,hash,bytes))=row else{return Ok(None);};
-  let bad=||Error::Integrity("invalid archive source hash".into());
-  let object=ArchiveObject{hash:archive.try_into().map_err(|_|bad())?,bytes:archive_bytes};
-  let member=ArchiveMember{index,name,edition,format,hash:hash.try_into().map_err(|_|bad())?,bytes};
-  object.check()?;member.check()?;Ok(Some(ArchiveSource{object,member}))
+ /// Bounded deterministic candidate list. Keep the existing archive hash /
+ /// ordinal ordering; a bad retained archive must not hide a healthy one.
+ pub(crate) fn archive_sources(&self,edition:Uuid,format:MediaFormat)->Result<Vec<crate::archive::ArchiveSource>>{
+  use crate::archive::{ArchiveSource,ArchiveObject,ArchiveMember,MAX_RECOVERY_SOURCES};
+  let mut q=self.0.prepare("SELECT a.hash,a.bytes,m.ordinal,m.name,m.hash,m.bytes FROM archive_member m JOIN archive_object a ON a.hash=m.archive_hash WHERE m.edition=?1 AND m.format=?2 ORDER BY a.hash,m.ordinal LIMIT ?3")?;
+  let rows=q.query_map(params![edition.as_bytes().as_slice(),format.extension(),MAX_RECOVERY_SOURCES as i64],|r|Ok((r.get::<_,Vec<u8>>(0)?,u64::try_from(r.get::<_,i64>(1)?).map_err(|_|rusqlite::Error::InvalidQuery)?,r.get::<_,u32>(2)?,r.get::<_,String>(3)?,r.get::<_,Vec<u8>>(4)?,u64::try_from(r.get::<_,i64>(5)?).map_err(|_|rusqlite::Error::InvalidQuery)?)))?;
+  let mut sources=Vec::new();
+  for row in rows{
+   let (archive,archive_bytes,index,name,hash,bytes)=row?;
+   let bad=||Error::Integrity("invalid archive source hash".into());
+   let object=ArchiveObject{hash:archive.try_into().map_err(|_|bad())?,bytes:archive_bytes};
+   let member=ArchiveMember{index,name,edition,format,hash:hash.try_into().map_err(|_|bad())?,bytes};
+   object.check()?;member.check()?;
+   sources.push(ArchiveSource{object,member});
+  }
+  Ok(sources)
+ }
+ /// Check the exact immutable link, not whichever candidate sorts first.
+ pub(crate) fn has_archive_source(&self,source:&crate::archive::ArchiveSource)->Result<bool>{
+  let m=&source.member;source.object.check()?;m.check()?;
+  let n:i64=self.0.query_row("SELECT count(*) FROM archive_member m JOIN archive_object a ON a.hash=m.archive_hash WHERE a.hash=?1 AND a.bytes=?2 AND m.ordinal=?3 AND m.name=?4 AND m.edition=?5 AND m.format=?6 AND m.hash=?7 AND m.bytes=?8",
+   params![&source.object.hash[..],source.object.bytes as i64,m.index,m.name,m.edition.as_bytes().as_slice(),m.format.extension(),&m.hash[..],m.bytes as i64],|r|r.get(0))?;
+  Ok(n==1)
  }
 
 }

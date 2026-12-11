@@ -128,12 +128,84 @@ impl Library{
  pub fn verified_archive_source(&self,edition:Uuid,format:MediaFormat)->Result<Option<(crate::archive::ArchiveSource,PathBuf)>>{
   if !self.root.join("local-media.db").try_exists()?{return Ok(None);}
   let index=LocalIndex::open(&self.root)?;
-  let Some(source)=index.archive_source(edition,format)?else{return Ok(None);};
-  self.check_archive_identity(&index,&source.member)?;
+  let candidates=index.archive_sources(edition,format)?;
+  if candidates.is_empty(){return Ok(None);}
   let store=MediaStore::open(&self.root,self.disk_policy)?;
-  let path=store.verified_local(&source.object.hash,source.object.bytes)?;
-  Ok(Some((source,path)))
+  let mut last=None;
+  for source in candidates{
+   match self.check_archive_identity(&index,&source.member).and_then(|_|store.verified_local(&source.object.hash,source.object.bytes)){
+    Ok(path)=>return Ok(Some((source,path))),
+    Err(e)=>last=Some(e),
+   }
+  }
+  Err(last.unwrap_or_else(||Error::Integrity("no verified archive source".into())))
  }
+ /// Returns a recovery ticket only for an absent object. A present but corrupt
+ /// object is never replaced or removed by this path.
+ pub fn archive_recovery(&self,edition:Uuid,kind:crate::archive::ArchiveReadKind)->Result<Option<crate::archive::ArchiveRecovery>>{
+  self.archive_recovery_after(edition,kind,None)
+ }
+ /// Continue after a failed candidate without rehashing earlier archives.
+ /// Only the first MAX_RECOVERY_SOURCES links in stable order are attempted.
+ pub fn archive_recovery_after(&self,edition:Uuid,kind:crate::archive::ArchiveReadKind,after:Option<([u8;32],u32)>)->Result<Option<crate::archive::ArchiveRecovery>>{
+  use crate::archive::{ArchiveReadKind,ArchiveRecovery};
+  if !self.root.join("local-media.db").try_exists()?{return Ok(None);}
+  let index=LocalIndex::open(&self.root)?;
+  let format=if kind==ArchiveReadKind::Txt{MediaFormat::Txt}else{index.get(edition)?.format};
+  if !kind.accepts(format){return Ok(None);}
+  let candidates=index.archive_sources(edition,format)?;
+  if candidates.is_empty(){return Ok(None);}
+  let store=MediaStore::open(&self.root,self.disk_policy)?;
+  let missing=if format==MediaFormat::Txt{
+   let b=self.db.get(&edition.to_string())?;
+   match self.cas.stamp(&b.hash,b.bytes){Ok(_)=>false,Err(Error::Io(e)) if e.kind()==std::io::ErrorKind::NotFound=>true,Err(e)=>return Err(e)}
+  }else{store.local_missing(&index.get(edition)?.hash)?};
+  if !missing{return Ok(None);}
+  let staging_dir=self.root.join("media").join("partial");
+  let mut last=None;
+  for source in candidates{
+   let key=(source.object.hash,source.member.index);
+   if after.is_some_and(|cursor|key<=cursor){continue;}
+   let verified=self.check_archive_identity(&index,&source.member).and_then(|_|store.verified_local(&source.object.hash,source.object.bytes));
+   match verified{
+    Ok(archive_path)=>{
+     self.disk_policy.check_limit(source.member.bytes)?;
+     self.disk_policy.check_space(&staging_dir,source.member.bytes)?;
+     return Ok(Some(ArchiveRecovery{source,archive_path,staging_dir}));
+    }
+    Err(e)=>last=Some(e),
+   }
+  }
+  if let Some(e)=last{return Err(e);}
+  Ok(None)
+ }
+ /// Publish exact recovered content only; no import, edition creation or
+ /// progress update. Reject stale or fabricated links, and never overwrite
+ /// an existing corrupt object.
+ pub fn restore_archive_member(&self,source:crate::archive::ArchiveSource,path:&Path)->Result<()>{
+  let index=LocalIndex::open(&self.root)?;
+  let m=&source.member;
+  self.check_archive_identity(&index,m)?;
+  if !index.has_archive_source(&source)?{
+   return Err(Error::Integrity("archive recovery source changed".into()));
+  }
+  let store=MediaStore::open(&self.root,self.disk_policy)?;
+  let meta=std::fs::symlink_metadata(path)?;
+  if !meta.is_file()||meta.len()!=m.bytes{return Err(Error::Integrity("recovered member size or type mismatch".into()));}
+  if m.format==MediaFormat::Txt{
+   use std::io::Read;
+   let b=self.db.get(&m.edition.to_string())?;
+   let mut data=Vec::new();
+   std::fs::File::open(path)?.take(m.bytes+1).read_to_end(&mut data)?;
+   self.cas.publish_download(&b.hash,b.bytes,&data)?;
+  }else{
+   let (staged,bytes,hash)=store.stage(path)?;
+   if bytes!=m.bytes||hash!=m.hash{return Err(Error::Integrity("recovered member digest mismatch".into()));}
+   store.publish_local(&m.hash,m.bytes,staged)?;
+  }
+  Ok(())
+ }
+
 }
 
 
@@ -168,6 +240,26 @@ mod archive_tests{
   assert_eq!(std::fs::read(&p).unwrap(),vec![42u8;32]);
   assert_eq!(lib.verified_archive_source(t.edition,MediaFormat::Txt).unwrap().unwrap().0.member,t);
   assert_eq!(lib.local_audio_source(item.id).unwrap().0,saved);
+  use crate::archive::ArchiveReadKind;
+  assert!(lib.archive_recovery(item.id,ArchiveReadKind::Audio).unwrap().is_none());
+  let (_,original)=lib.local_audio_source(item.id).unwrap();
+  std::fs::remove_file(&original).unwrap();
+  let job=lib.archive_recovery(item.id,ArchiveReadKind::Audio).unwrap().unwrap();
+  let wrong=source.path().join("wrong.mp3");std::fs::write(&wrong,b"wrong fixture").unwrap();
+  assert!(lib.restore_archive_member(job.source.clone(),&wrong).is_err());
+  assert!(!original.exists());
+  let mut forged=job.source.clone();forged.member.index=99;
+  assert!(lib.restore_archive_member(forged,&audio).is_err());
+  assert!(!original.exists());
+  lib.restore_archive_member(job.source,&audio).unwrap();
+  assert_eq!(lib.local_audio_source(item.id).unwrap().0,saved);
+  assert!(lib.archive_recovery(item.id,ArchiveReadKind::Pdf).unwrap().is_none());
+  std::fs::write(&original,b"damaged").unwrap();
+  assert!(lib.archive_recovery(item.id,ArchiveReadKind::Audio).unwrap().is_none());
+  assert_eq!(std::fs::read(&original).unwrap(),b"damaged");
+  std::fs::remove_file(&original).unwrap();
+  let job=lib.archive_recovery(item.id,ArchiveReadKind::Audio).unwrap().unwrap();
+  lib.restore_archive_member(job.source,&audio).unwrap();
   std::fs::write(&p,[43u8;32]).unwrap();
   assert!(lib.verified_archive_source(item.id,item.format).is_err());
   assert_eq!(lib.local_audio_source(item.id).unwrap().0,saved);

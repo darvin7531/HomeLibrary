@@ -26,7 +26,7 @@ impl GroupCursor{
   let b=self.checked_book(h,item)?;
   if !self.has_next(){return Ok(None);}
   let next=self.current+1;
-  let (media,path)=h.local_audio_source(b.chapters[next as usize].id).map_err(err)?.wait().map_err(err)?;
+  let (media,path)=crate::archive_import::audio_source(h,b.chapters[next as usize].id)?;
   let selected=h.select_audiobook_chapter(b.id,next,self.revision).map_err(err)?.wait().map_err(err)?;
   Ok(Some((Self::from_book(&selected),media,path)))
  }
@@ -42,7 +42,7 @@ pub(super) fn open_group(h:&RuntimeHandle,id:Uuid,target:Option<u32>,expected:Op
   }
   None=>b.current
  };
- let (item,path)=h.local_audio_source(b.chapters[selected as usize].id).map_err(err)?.wait().map_err(err)?;
+ let (item,path)=crate::archive_import::audio_source(h,b.chapters[selected as usize].id)?;
  let b=if selected!=b.current{h.select_audiobook_chapter(id,selected,b.revision).map_err(err)?.wait().map_err(err)?}else{b};
  Ok((GroupCursor::from_book(&b),item,path))
 }

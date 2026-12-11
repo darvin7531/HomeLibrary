@@ -170,6 +170,65 @@ fn extract<R:Read+Seek>(zip:&mut ZipArchive<R>,member:&Member,parent:&Path)->Com
  let mut extra=[0];if entry.read(&mut extra).map_err(err)?!=0{return Err(invalid("expanded length mismatch"));}
  out.sync_all().map_err(err)?;drop(out);Ok((dir,path))
 }
+/// Re-materialize just one verified member after a missing canonical object.
+/// The temporary member is owned by a lease until the core publishes it.
+/// A failed recovery never changes the catalog or overwrites corrupt bytes.
+pub(super) fn recover(h:&RuntimeHandle,id:Uuid,kind:homelibrary_core::archive::ArchiveReadKind)->CommandResult<bool>{
+ let mut after=None;
+ let mut last=None;
+ for _ in 0..homelibrary_core::archive::MAX_RECOVERY_SOURCES{
+  let next=h.archive_recovery_after(id,kind,after).map_err(err)?.wait().map_err(err);
+  let job=match next{
+   Ok(Some(job))=>job,
+   Ok(None)=>return match last{Some(e)=>Err(e),None=>Ok(false)},
+   Err(e)=>return Err(match last{Some(previous)=>format!("{previous}; next archive source: {e}"),None=>e}),
+  };
+  after=Some((job.source.object.hash,job.source.member.index));
+  match recover_one(h,job){
+   Ok(())=>return Ok(true),
+   Err(e)=>last=Some(e),
+  }
+ }
+ Err(last.unwrap_or_else(||"Archive recovery source limit reached".into()))
+}
+fn recover_one(h:&RuntimeHandle,job:homelibrary_core::archive::ArchiveRecovery)->CommandResult<()>{
+ let mut file=std::fs::File::open(&job.archive_path).map_err(err)?;
+ let expected=preflight(&mut file)?;
+ let mut zip=ZipArchive::new(file).map_err(err)?;
+ let inventory=inspect(&mut zip,expected)?;
+ let m=&job.source.member;
+ let member=inventory.members.iter().find(|e|e.index==m.index as usize&&e.name==m.name&&e.size==m.bytes)
+  .ok_or("retained archive member does not match recorded identity")?;
+ let format=Path::new(&member.basename).extension().and_then(|e|e.to_str()).ok_or("missing archive member format")?;
+ if MediaFormat::from_extension(format).map_err(err)?!=m.format{return Err("retained archive member format mismatch".into());}
+ let (_lease,path)=extract(&mut zip,member,&job.staging_dir)?;
+ h.restore_archive_member(job.source,path).map_err(err)?.wait().map_err(err)?;
+ Ok(())
+}
+fn retry_missing<T>(h:&RuntimeHandle,id:Uuid,kind:homelibrary_core::archive::ArchiveReadKind,mut open:impl FnMut()->CommandResult<T>)->CommandResult<T>{
+ match open(){
+  Ok(value)=>Ok(value),
+  Err(original)=>match recover(h,id,kind){
+   Ok(true)=>open(),
+   Ok(false)=>Err(original),
+   Err(recovery)=>Err(format!("{original}; archive recovery: {recovery}"))
+  }
+ }
+}
+pub(super) fn audio_source(h:&RuntimeHandle,id:Uuid)->CommandResult<(homelibrary_core::local_media::LocalMedia,PathBuf)>{
+ retry_missing(h,id,homelibrary_core::archive::ArchiveReadKind::Audio,||h.local_audio_source(id).map_err(err)?.wait().map_err(err))
+}
+pub(super) fn ebook_source(h:&RuntimeHandle,id:Uuid)->CommandResult<(homelibrary_core::local_media::LocalMedia,PathBuf)>{
+ retry_missing(h,id,homelibrary_core::archive::ArchiveReadKind::Ebook,||h.local_ebook_source(id).map_err(err)?.wait().map_err(err))
+}
+pub(super) fn pdf_source(h:&RuntimeHandle,id:Uuid)->CommandResult<(homelibrary_core::local_media::LocalMedia,PathBuf)>{
+ retry_missing(h,id,homelibrary_core::archive::ArchiveReadKind::Pdf,||h.local_pdf_source(id).map_err(err)?.wait().map_err(err))
+}
+pub(super) fn read_text(h:&RuntimeHandle,edition:&str)->CommandResult<String>{
+ let id=Uuid::parse_str(edition).map_err(err)?;
+ retry_missing(h,id,homelibrary_core::archive::ArchiveReadKind::Txt,||h.read_text(edition.to_owned()).map_err(err)?.wait().map_err(err))
+}
+
 #[cfg(test)]
 fn import(h:&RuntimeHandle,path:&Path,parent:&Path,title:String)->CommandResult<ArchiveImport>{
  let mut file=std::fs::File::open(path).map_err(err)?;
@@ -305,6 +364,120 @@ mod tests{
   assert!(h.verified_archive_source(edition,MediaFormat::M4b).unwrap().wait().unwrap().is_none());
   assert!(result.books.is_empty());assert_eq!(result.ignored,4);assert!(result.failures.is_empty());
   assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(),0);
+  rt.shutdown().unwrap();
+ }
+ #[test]fn restores_missing_member_without_new_edition_or_progress_loss(){
+  let src=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();let cache=tempfile::tempdir().unwrap();
+  let path=src.path().join("Book.zip");
+  zip(&path,&[("disc/01.mp3",b"chapter one"),("disc/02.mp3",b"chapter two"),("Book.txt",b"hello world"),("Book.fb2",b"<FictionBook/>"),("Book.pdf",b"%PDF-fixture")]);
+  let rt=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=rt.handle();
+  let staged=crate::mobile_import::stage_bounded(cache.path(),Path::new("archive.zip"),MAX_ARCHIVE,std::fs::File::open(&path).unwrap()).unwrap();
+  let session=Session::open(staged,"Book".into()).unwrap();
+  let preview=session.preview();
+  let selected=session.selection(&preview.token,&preview.members.iter().map(|m|m.index).collect::<Vec<_>>()).unwrap();
+  let result=session.commit(&h,cache.path(),selected,true).unwrap();
+  assert!(result.archive_retained);assert!(result.failures.is_empty());
+  let audio:Vec<_>=result.media.iter().filter(|m|m.audio).map(|m|Uuid::parse_str(&m.id).unwrap()).collect();
+  let book=result.books.first().unwrap();
+  let group=h.create_audiobook("Book".into(),audio.clone()).unwrap().wait().unwrap();
+  let saved=h.save_audio_checkpoint(audio[0],1234,0).unwrap().wait().unwrap();
+  let (_,p)=h.local_audio_source(audio[0]).unwrap().wait().unwrap();std::fs::remove_file(&p).unwrap();
+  assert!(h.local_audio_source(audio[0]).unwrap().wait().is_err());
+  let (actual,recovered)=audio_source(&h,audio[0]).unwrap();
+  assert_eq!(actual,saved);assert_eq!(recovered,p);assert_eq!(std::fs::read(&p).unwrap(),b"chapter one");
+  let (_,second)=h.local_audio_source(audio[1]).unwrap().wait().unwrap();std::fs::remove_file(&second).unwrap();
+  let (g,a,_)=crate::audio_group::open_group(&h,group.id,None,None).unwrap();
+  assert_eq!(a.id,audio[0]);let (g2,b,_)=g.next(&h,a.id).unwrap().unwrap();assert_eq!(g2.current,1);assert_eq!(b.id,audio[1]);
+  let txt_saved=h.save_checkpoint(book.edition_id.clone(),5,0).unwrap().wait().unwrap();
+  std::fs::remove_file(root.path().join("objects").join(&book.hash)).unwrap();
+  assert_eq!(read_text(&h,&book.edition_id).unwrap(),"hello world");
+  assert_eq!(h.resume(book.edition_id.clone()).unwrap().wait().unwrap(),txt_saved);
+  for item in result.media.iter().filter(|m|!m.audio){
+   let id=Uuid::parse_str(&item.id).unwrap();
+   let source=if item.format=="pdf"{h.local_pdf_source(id).unwrap().wait().unwrap()}else{h.local_ebook_source(id).unwrap().wait().unwrap()};
+   let bytes=std::fs::read(&source.1).unwrap();std::fs::remove_file(&source.1).unwrap();
+   let restored=if item.format=="pdf"{pdf_source(&h,id).unwrap()}else{ebook_source(&h,id).unwrap()};
+   assert_eq!(restored,source);assert_eq!(std::fs::read(&restored.1).unwrap(),bytes);
+  }
+  std::fs::write(&p,b"corrupt").unwrap();
+  assert!(audio_source(&h,audio[0]).is_err());assert_eq!(std::fs::read(&p).unwrap(),b"corrupt");
+  std::fs::remove_file(&p).unwrap();
+  let (_,retained)=h.verified_archive_source(audio[0],MediaFormat::Mp3).unwrap().wait().unwrap().unwrap();
+  let raw=std::fs::read(&retained).unwrap();let mut broken=raw.clone();broken[0]^=1;std::fs::write(&retained,broken).unwrap();
+  assert!(audio_source(&h,audio[0]).is_err());assert!(!p.exists());
+  std::fs::write(&retained,raw).unwrap();
+  assert_eq!(audio_source(&h,audio[0]).unwrap().0,saved);
+  assert_eq!(std::fs::read_dir(root.path().join("media/partial")).unwrap().count(),0);
+  rt.shutdown().unwrap();
+ }
+ #[test]fn restores_from_alternate_zip_and_preserves_checkpoint(){
+  use homelibrary_core::archive::ArchiveReadKind;
+  let src=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();let cache=tempfile::tempdir().unwrap();
+  let rt=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=rt.handle();
+  let mut id=None;
+  for (name,member) in [("First.zip","disc/01.mp3"),("Second.zip","other/01.mp3")]{
+   let path=src.path().join(name);zip(&path,&[(member,b"same audio")]);
+   let staged=crate::mobile_import::stage_bounded(cache.path(),Path::new("archive.zip"),MAX_ARCHIVE,std::fs::File::open(&path).unwrap()).unwrap();
+   let session=Session::open(staged,name.into()).unwrap();let preview=session.preview();
+   let selection=session.selection(&preview.token,&[preview.members[0].index]).unwrap();
+   let result=session.commit(&h,cache.path(),selection,true).unwrap();
+   assert!(result.archive_retained);assert!(result.failures.is_empty());
+   let found=Uuid::parse_str(&result.media[0].id).unwrap();
+   if let Some(old)=id{assert_eq!(found,old);}else{id=Some(found);}
+  }
+  let id=id.unwrap();let saved=h.save_audio_checkpoint(id,123,0).unwrap().wait().unwrap();
+  let (_,original)=h.local_audio_source(id).unwrap().wait().unwrap();
+  std::fs::remove_file(&original).unwrap();
+  let first=h.archive_recovery(id,ArchiveReadKind::Audio).unwrap().wait().unwrap().unwrap();
+  let cursor=(first.source.object.hash,first.source.member.index);
+  let second=h.archive_recovery_after(id,ArchiveReadKind::Audio,Some(cursor)).unwrap().wait().unwrap().unwrap();
+  assert_ne!(first.source.object.hash,second.source.object.hash);
+  assert!(h.archive_recovery_after(id,ArchiveReadKind::Audio,Some((second.source.object.hash,second.source.member.index))).unwrap().wait().unwrap().is_none());
+  // Exercise native retry after a verified candidate fails parsing, by
+  // damaging its bytes after the recovery ticket was issued.
+  let raw=std::fs::read(&first.archive_path).unwrap();let mut broken=raw.clone();broken[0]^=1;
+  std::fs::write(&first.archive_path,&broken).unwrap();
+  assert!(recover_one(&h,first.clone()).is_err());
+  assert!(!original.exists());
+  assert_eq!(h.verified_archive_source(id,MediaFormat::Mp3).unwrap().wait().unwrap().unwrap().0,second.source);
+  let (actual,p)=audio_source(&h,id).unwrap();
+  assert_eq!(actual,saved);assert_eq!(p,original);assert_eq!(std::fs::read(&p).unwrap(),b"same audio");
+  assert_eq!(std::fs::read(&first.archive_path).unwrap(),broken);
+  // If neither source is usable, do not manufacture a canonical object.
+  std::fs::remove_file(&p).unwrap();
+  std::fs::remove_file(&second.archive_path).unwrap();
+  assert!(audio_source(&h,id).is_err());assert!(!p.exists());
+  // Recover once a healthy retained source becomes available again.
+  std::fs::write(&first.archive_path,raw).unwrap();
+  assert_eq!(audio_source(&h,id).unwrap().0,saved);
+  rt.shutdown().unwrap();
+ }
+ #[test]fn retries_when_verified_zip_link_cannot_be_extracted(){
+  use sha2::{Digest,Sha256};
+  let src=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();
+  let standalone=src.path().join("01.mp3");std::fs::write(&standalone,b"audio").unwrap();
+  let rt=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=rt.handle();
+  let item=h.import_local_media(standalone).unwrap().wait().unwrap();
+  let mut archives=Vec::new();
+  for (name,member) in [("A.zip","a/01.mp3"),("B.zip","b/01.mp3")]{
+   let path=src.path().join(name);zip(&path,&[(member,b"audio")]);
+   let hash:[u8;32]=Sha256::digest(std::fs::read(&path).unwrap()).into();
+   archives.push((hash,path,member));
+  }
+  archives.sort_by_key(|a|a.0);
+  // Simulate a bad legacy provenance record, while the archive itself has a
+  // valid digest. Extraction must fail on the first link and try the second.
+  for (i,(_,path,member)) in archives.into_iter().enumerate(){
+   let name=if i==0{"wrong/01.mp3"}else{member};
+   let link=ArchiveMember{index:0,name:name.into(),edition:item.id,format:item.format,hash:item.hash,bytes:item.bytes};
+   h.retain_archive(path,vec![link]).unwrap().wait().unwrap();
+  }
+  let (_,original)=h.local_audio_source(item.id).unwrap().wait().unwrap();
+  std::fs::remove_file(&original).unwrap();
+  let first=h.verified_archive_source(item.id,item.format).unwrap().wait().unwrap().unwrap();
+  assert_eq!(first.0.member.name,"wrong/01.mp3");
+  assert_eq!(audio_source(&h,item.id).unwrap().0,item);
+  assert_eq!(std::fs::read(original).unwrap(),b"audio");
   rt.shutdown().unwrap();
  }
  #[test]fn rejects_forged_directory_count_and_truncation(){

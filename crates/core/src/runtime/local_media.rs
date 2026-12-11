@@ -39,4 +39,15 @@ impl RuntimeHandle{
  pub fn verified_archive_source(&self,edition:Uuid,format:crate::media::MediaFormat)->Result<Ticket<Option<(crate::archive::ArchiveSource,PathBuf)>>>{
   self.submit(Lane::Bulk,move|lib|lib.verified_archive_source(edition,format))
  }
+
+ pub fn archive_recovery(&self,edition:Uuid,kind:crate::archive::ArchiveReadKind)->Result<Ticket<Option<crate::archive::ArchiveRecovery>>>{
+  self.submit(Lane::Bulk,move|lib|lib.archive_recovery(edition,kind))
+ }
+ pub fn archive_recovery_after(&self,edition:Uuid,kind:crate::archive::ArchiveReadKind,after:Option<([u8;32],u32)>)->Result<Ticket<Option<crate::archive::ArchiveRecovery>>>{
+  self.submit(Lane::Bulk,move|lib|lib.archive_recovery_after(edition,kind,after))
+ }
+ pub fn restore_archive_member(&self,source:crate::archive::ArchiveSource,path:PathBuf)->Result<Ticket<()>>{
+  source.member.check()?;
+  self.submit(Lane::Bulk,move|lib|lib.restore_archive_member(source,&path))
+ }
 }

@@ -78,6 +78,7 @@ impl MediaStore{
   if f.read(&mut buf[..1])?!=0{return Err(bad("source grew"));}t.as_file().sync_all()?;Ok((t,n,h.finalize().into()))
  }
  fn local_path(&self,hash:&[u8;32])->PathBuf{self.root.join("objects").join(hash.iter().map(|b|format!("{b:02x}")).collect::<String>())}
+ pub(crate) fn local_missing(&self,hash:&[u8;32])->Result<bool>{Ok(regular(&self.local_path(hash))?.is_none())}
  pub(crate) fn verified_local(&self,hash:&[u8;32],size:u64)->Result<PathBuf>{
   let p=self.local_path(hash);if digest(&p,size)?!=*hash{return Err(bad("local media digest mismatch"));}Ok(p)
  }
