@@ -1,0 +1,52 @@
+//! Bounded local catalogue search; the cursor advances over scanned rows,
+//! including pages with no matches. No new index or schema is required.
+use super::Library;
+use crate::{BookCursor, BookPage, Error, Result, local_media::{LocalMediaPage, AudiobookPage}, storage::local_media::LocalIndex};
+use uuid::Uuid;
+
+fn needle(query: &str) -> Result<String> {
+    let value = query.trim();
+    if value.is_empty() || value.len() > 1024 {
+        return Err(Error::Invalid("catalog search query must be 1..=1024 bytes".into()));
+    }
+    Ok(value.to_lowercase())
+}
+
+fn contains(value: &str, query: &str) -> bool {
+    value.to_lowercase().contains(query)
+}
+
+impl Library {
+    /// Each request scans only one existing bounded page. Continue even
+    /// when the returned result list is empty if the cursor is present.
+    pub fn search_txt_page(&self, query: &str, after: Option<&BookCursor>, limit: usize) -> Result<BookPage> {
+        let q = needle(query)?;
+        let mut page = self.list_page(after, limit)?;
+        page.books.retain(|book| contains(&book.title, &q));
+        Ok(page)
+    }
+
+    pub fn search_media_page(&self, query: &str, after: Uuid, limit: usize) -> Result<LocalMediaPage> {
+        let q = needle(query)?;
+        if !self.root.join("local-media.db").try_exists()? {
+            return self.local_media_page(after, limit);
+        }
+        let index = LocalIndex::open(&self.root)?;
+        let mut page = index.page(after, limit)?;
+        let mut matches = Vec::new();
+        for item in page.items {
+            if contains(&item.title, &q) || contains(&index.metadata(item.id)?.author, &q) {
+                matches.push(item);
+            }
+        }
+        page.items = matches;
+        Ok(page)
+    }
+
+    pub fn search_audiobook_page(&self, query: &str, after: Uuid, limit: usize) -> Result<AudiobookPage> {
+        let q = needle(query)?;
+        let mut page = self.audiobook_page(after, limit)?;
+        page.items.retain(|book| contains(&book.title, &q));
+        Ok(page)
+    }
+}
