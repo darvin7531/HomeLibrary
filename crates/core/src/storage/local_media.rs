@@ -269,7 +269,7 @@ impl LocalIndex{
  pub(crate) fn archive_source(&self,edition:Uuid,format:MediaFormat)->Result<Option<crate::archive::ArchiveSource>>{
   use crate::archive::{ArchiveSource,ArchiveObject,ArchiveMember};
   let row=self.0.query_row("SELECT a.hash,a.bytes,m.ordinal,m.name,m.hash,m.bytes FROM archive_member m JOIN archive_object a ON a.hash=m.archive_hash WHERE m.edition=?1 AND m.format=?2 ORDER BY a.hash,m.ordinal LIMIT 1",
-    params![edition.as_bytes().as_slice(),format.extension()],|r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,u64>(1)?,r.get::<_,u32>(2)?,r.get::<_,String>(3)?,r.get::<_,Vec<u8>>(4)?,r.get::<_,u64>(5)?))).optional()?;
+    params![edition.as_bytes().as_slice(),format.extension()],|r|Ok((r.get::<_,Vec<u8>>(0)?,u64::try_from(r.get::<_,i64>(1)?).map_err(|_|rusqlite::Error::InvalidQuery)?,r.get::<_,u32>(2)?,r.get::<_,String>(3)?,r.get::<_,Vec<u8>>(4)?,u64::try_from(r.get::<_,i64>(5)?).map_err(|_|rusqlite::Error::InvalidQuery)?))).optional()?;
   let Some((archive,archive_bytes,index,name,hash,bytes))=row else{return Ok(None);};
   let bad=||Error::Integrity("invalid archive source hash".into());
   let object=ArchiveObject{hash:archive.try_into().map_err(|_|bad())?,bytes:archive_bytes};
