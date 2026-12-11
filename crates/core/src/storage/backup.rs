@@ -6,6 +6,24 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs::{self, File, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}};
 
 const HEADER: &str = "HomeLibrary-E0-backup-v1";
+const MEDIA_HEADER: &str = "HomeLibrary-local-media-backup-v2";
+use super::backup_media;
+
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum Format{E0,Media}
+impl Format{
+ fn header(self)->&'static str{match self{Self::E0=>HEADER,Self::Media=>MEDIA_HEADER}}
+ fn read(root:&Path)->Result<Self>{
+  let path=root.join(BACKUP_MARKER);regular(&path)?;
+  let mut raw=Vec::new();File::open(path)?.take(128).read_to_end(&mut raw)?;
+  if raw==HEADER.as_bytes(){Ok(Self::E0)}else if raw==MEDIA_HEADER.as_bytes(){Ok(Self::Media)}else{Err(Error::Integrity("invalid snapshot directory marker".into()))}
+ }
+ fn for_source(root:&Path)->Result<Self>{
+  if root.join(backup_media::DB).try_exists()?{Ok(Self::Media)}else{Ok(Self::E0)}
+ }
+ fn dirs(self)->&'static [&'static str]{match self{Self::E0=>&["objects","staging"],Self::Media=>&["objects","staging","media","media/objects"]}}
+}
+
 const MANIFEST: &str = "manifest.tsv";
 const BACKUP_MARKER: &str = ".backup";
 type Inventory = BTreeMap<String, (u64, String)>;
@@ -44,11 +62,16 @@ fn safe_name(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-fn data_paths(root: &Path) -> Result<Vec<String>> {
+fn data_paths(root: &Path,format:Format) -> Result<Vec<String>> {
     directory(root)?;
     regular(&root.join("library.db"))?;
     let mut paths = vec!["library.db".to_owned()];
-    for dir in ["objects", "staging"] {
+    if format==Format::Media{
+        regular(&root.join(backup_media::DB))?;paths.push(backup_media::DB.to_owned());
+        directory(&root.join("media"))?;
+    }
+    for dir in ["objects","staging","media/objects"] {
+        if dir=="media/objects"&&format==Format::E0{continue;}
         directory(&root.join(dir))?;
         for entry in fs::read_dir(root.join(dir))? {
             let entry = entry?;
@@ -64,24 +87,26 @@ fn data_paths(root: &Path) -> Result<Vec<String>> {
     Ok(paths)
 }
 
-fn inventory(root: &Path) -> Result<Inventory> {
-    data_paths(root)?.into_iter().map(|name| Ok((name.clone(), digest(&root.join(name))?))).collect()
+fn inventory(root: &Path,format:Format) -> Result<Inventory> {
+    data_paths(root,format)?.into_iter().map(|name| Ok((name.clone(), digest(&root.join(name))?))).collect()
 }
 
-fn validate_contents(root: &Path, entries: &Inventory) -> Result<BackupReport> {
-    let marker = root.join(BACKUP_MARKER);
-    regular(&marker)?;
-    let mut marker_bytes = Vec::new();
-    File::open(marker)?.take(HEADER.len() as u64 + 1).read_to_end(&mut marker_bytes)?;
-    if marker_bytes != HEADER.as_bytes() {
-        return Err(Error::Integrity("invalid snapshot directory marker".into()));
-    }
+fn validate_contents(root: &Path, entries: &Inventory,format:Format) -> Result<BackupReport> {
+    if Format::read(root)?!=format{return Err(Error::Integrity("snapshot format changed".into()));}
     // Reject WAL and other unexpected top-level contents in standalone snapshots.
     for entry in fs::read_dir(root)? {
         let name = entry?.file_name();
-        if !["library.db", "objects", "staging", MANIFEST, BACKUP_MARKER].iter().any(|n| name == std::ffi::OsStr::new(n)) {
+        let allowed=["library.db","objects","staging",MANIFEST,BACKUP_MARKER].iter().any(|n|name==std::ffi::OsStr::new(n))
+          ||format==Format::Media&&(name==backup_media::DB||name=="media");
+        if !allowed {
             return Err(Error::Integrity("unexpected snapshot entry".into()));
         }
+    }
+    if format==Format::Media{
+        for entry in fs::read_dir(root.join("media"))?{
+            if entry?.file_name()!="objects"{return Err(Error::Integrity("unexpected media snapshot entry".into()));}
+        }
+        backup_media::validate(&root.join(backup_media::DB),entries)?;
     }
     let snapshot = Db::inspect_snapshot(&root.join("library.db"))?;
     for book in &snapshot.books {
@@ -107,8 +132,8 @@ fn validate_contents(root: &Path, entries: &Inventory) -> Result<BackupReport> {
     })
 }
 
-fn manifest(entries: &Inventory) -> String {
-    let mut text = format!("{HEADER}\n");
+fn manifest(entries: &Inventory,format:Format) -> String {
+    let mut text = format!("{}\n",format.header());
     for (name, (size, hash)) in entries {
         text.push_str(&format!("{hash}\t{size}\t{name}\n"));
     }
@@ -131,13 +156,14 @@ pub(crate) fn new_root(target: &Path, source: &Path) -> Result<PathBuf> {
 struct CopyPlan {
     files: Vec<(String, u64)>,
     bytes: u64,
+    format:Format,
 }
 
 impl CopyPlan {
-    fn collect(source: &Path, include_db: bool) -> Result<Self> {
-        let mut plan = Self { files: Vec::new(), bytes: 0 };
-        for name in data_paths(source)? {
-            if !include_db && name == "library.db" { continue; }
+    fn collect(source: &Path, include_db: bool,format:Format) -> Result<Self> {
+        let mut plan = Self { files: Vec::new(), bytes: 0,format };
+        for name in data_paths(source,format)? {
+            if !include_db && (name=="library.db"||name==backup_media::DB) { continue; }
             let size = fs::symlink_metadata(source.join(&name))?.len();
             plan.bytes = add_size(plan.bytes, size)?;
             plan.files.push((name, size));
@@ -147,13 +173,13 @@ impl CopyPlan {
 
     fn copy(&self, source: &Path, target: &Path, policy: DiskPolicy) -> Result<()> {
         policy.check_space(target, self.bytes)?;
-        for name in ["objects", "staging"] {
+        for name in self.format.dirs() {
             fs::create_dir(target.join(name))?;
         }
         for (name, size) in &self.files {
             copy_file(&source.join(name), &target.join(name), *size, target, policy)?;
         }
-        for name in ["objects", "staging"] {
+        for name in self.format.dirs().iter().rev() {
             super::sync_dir(&target.join(name))?;
         }
         super::sync_dir(target)
@@ -196,17 +222,19 @@ pub(crate) struct PreparedBackup {
     source: PathBuf,
     target: PathBuf,
     policy: DiskPolicy,
+    format:Format,
 }
 
 pub(crate) fn prepare(db: &impl SnapshotSource, source: &Path, target: &Path, policy: DiskPolicy) -> Result<PreparedBackup> {
+    let format=Format::for_source(source)?;
     let target = new_root(target, source)?;
-    capture(db, source, &target, policy)?;
-    Ok(PreparedBackup { source: source.to_path_buf(), target, policy })
+    capture(db, source, &target, policy,format)?;
+    Ok(PreparedBackup { source: source.to_path_buf(), target, policy,format })
 }
 
 impl PreparedBackup {
     pub(crate) fn finish(self) -> Result<BackupReport> {
-        finish_at(&self.source, &self.target, self.policy)
+        finish_at(&self.source, &self.target, self.policy,self.format)
     }
 }
 
@@ -231,38 +259,46 @@ pub(crate) fn before_migration(db: &impl SnapshotSource, source: &Path, from: i6
 }
 
 fn create_at(db: &impl SnapshotSource, source: &Path, target: &Path, policy: DiskPolicy) -> Result<BackupReport> {
-    capture(db, source, target, policy)?;
-    finish_at(source, target, policy)
+    // Migration snapshots must not silently omit generic media. Until the
+    // main-schema migration path can validate media/archives, refuse instead.
+    if Format::for_source(source)?==Format::Media{return Err(Error::Invalid("complete media migration backup required".into()));}
+    capture(db, source, target, policy,Format::E0)?;
+    finish_at(source, target, policy,Format::E0)
 }
 
-fn capture(db: &impl SnapshotSource, source: &Path, target: &Path, policy: DiskPolicy) -> Result<()> {
+fn capture(db: &impl SnapshotSource, source: &Path, target: &Path, policy: DiskPolicy,format:Format) -> Result<()> {
     // Permanent directory type marker: failed backups cannot be opened as
     // normal libraries, even if they already contain a valid database.
     let mut marker = OpenOptions::new().write(true).create_new(true).open(target.join(BACKUP_MARKER))?;
-    marker.write_all(HEADER.as_bytes())?;
+    marker.write_all(format.header().as_bytes())?;
     marker.sync_all()?;
     super::sync_dir(target)?;
     // page_count includes freelist; a conservative estimate, not a bound
     // on all SQLite temporary storage.
-    let estimate = add_size(db.size_estimate()?, CopyPlan::collect(source, false)?.bytes)?;
+    let mut estimate=add_size(db.size_estimate()?,CopyPlan::collect(source,false,format)?.bytes)?;
+    if format==Format::Media{estimate=add_size(estimate,backup_media::estimate(&source.join(backup_media::DB))?)?;}
     policy.check_limit(estimate)?;
     policy.check_space(target, estimate)?;
     db.capture_database(&target.join("library.db"))?;
+    // Both SQLite captures happen on the Runtime owner before dispatching
+    // the immutable file-copy phase. No control mutation between captures.
+    if format==Format::Media{backup_media::capture(&source.join(backup_media::DB),&target.join(backup_media::DB))?;}
     super::sync_dir(target)
 }
 
-fn finish_at(source: &Path, target: &Path, policy: DiskPolicy) -> Result<BackupReport> {
+fn finish_at(source: &Path, target: &Path, policy: DiskPolicy,format:Format) -> Result<BackupReport> {
     // The calling owner/runtime excludes CAS/staging mutations throughout.
     // Live checkpoint writes cannot alter the captured standalone database.
-    let plan = CopyPlan::collect(source, false)?;
-    let total = add_size(fs::metadata(target.join("library.db"))?.len(), plan.bytes)?;
+    let plan = CopyPlan::collect(source,false,format)?;
+    let mut total=add_size(fs::metadata(target.join("library.db"))?.len(),plan.bytes)?;
+    if format==Format::Media{total=add_size(total,fs::metadata(target.join(backup_media::DB))?.len())?;}
     policy.check_limit(total)?;
     plan.copy(source, target, policy)?;
-    let entries = inventory(target)?;
-    let report = validate_contents(target, &entries)?;
+    let entries = inventory(target,format)?;
+    let report = validate_contents(target,&entries,format)?;
     // Manifest published last, atomically and without overwrite.
     let mut marker = tempfile::NamedTempFile::new_in(target)?;
-    let text = manifest(&entries);
+    let text = manifest(&entries,format);
     policy.check_space(target, text.len() as u64)?;
     marker.write_all(text.as_bytes())?;
     marker.as_file().sync_all()?;
@@ -277,19 +313,21 @@ pub(crate) fn verify(source: &Path) -> Result<BackupReport> {
     regular(&marker)?;
     // Generate the exact canonical manifest from actual paths; never interpret
     // paths from an untrusted manifest or traverse outside the snapshot.
-    let entries = inventory(source)?;
-    let expected = manifest(&entries);
+    let format=Format::read(source)?;
+    let entries = inventory(source,format)?;
+    let expected = manifest(&entries,format);
     let mut actual = Vec::new();
     File::open(marker)?.take(expected.len() as u64 + 1).read_to_end(&mut actual)?;
     if actual != expected.as_bytes() {
         return Err(Error::Integrity("snapshot manifest mismatch".into()));
     }
-    validate_contents(source, &entries)
+    validate_contents(source,&entries,format)
 }
 
 pub(crate) fn restore(source: &Path, target: &Path, policy: DiskPolicy) -> Result<BackupReport> {
     let report = verify(source)?;
-    let plan = CopyPlan::collect(source, true)?;
+    let format=Format::read(source)?;
+    let plan = CopyPlan::collect(source,true,format)?;
     policy.check_limit(plan.bytes)?;
     let target = new_root(target, source)?;
     // Marker must be durable before any library files are written.
@@ -297,14 +335,15 @@ pub(crate) fn restore(source: &Path, target: &Path, policy: DiskPolicy) -> Resul
     File::create(&marker)?.sync_all()?;
     super::sync_dir(&target)?;
     plan.copy(source, &target, policy)?;
-    let entries = inventory(&target)?;
-    let expected = manifest(&entries);
+    let entries = inventory(&target,format)?;
+    let expected = manifest(&entries,format);
     let mut actual = Vec::new();
     File::open(source.join(MANIFEST))?.take(expected.len() as u64 + 1).read_to_end(&mut actual)?;
     if actual != expected.as_bytes() {
         return Err(Error::Integrity("restored bytes do not match snapshot".into()));
     }
     Db::inspect_snapshot(&target.join("library.db"))?;
+    if format==Format::Media{backup_media::validate(&target.join(backup_media::DB),&entries)?;}
     policy.check_space(&target, 0)?;
     Db::reset_snapshot_identity(&target.join("library.db"))?;
     File::create(target.join(".initialized"))?.sync_all()?;
