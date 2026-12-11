@@ -155,7 +155,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun advanceIfEnded() {
-        if (destroyed || transitioning || player.playbackState != Player.STATE_ENDED) return
+        if (destroyed || transitioning || lastError != null || player.playbackState != Player.STATE_ENDED) return
         expireSleep()
         if (!hasNext || !player.playWhenReady) { enqueueCheckpoint(); return }
         val snap = snapshot() ?: return
@@ -183,6 +183,9 @@ class PlaybackService : MediaSessionService() {
                     hasNext = false
                     lastError = "Unable to prepare next audiobook chapter"
                     player.pause()
+                    // Rust may already have committed the intended next cursor.
+                    // Stop the failed service so reopening can restore it.
+                    stopSelf()
                 } finally {
                     transitioning = false
                     dirty = true
