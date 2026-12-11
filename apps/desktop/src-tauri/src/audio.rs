@@ -109,7 +109,7 @@ pub(super) async fn audio_open(app:AppHandle,id:String)->CommandResult<AudioStat
   let id=Uuid::parse_str(&id).map_err(err)?;
   with_player(&app,|slot,_,progress|{
    if let Some(old)=slot.as_mut(){old.pipeline.set_state(gst::State::Paused).map_err(err)?;old.playing=false;old.advance_pending=false;old.save_and_queue(&h,progress)?;}
-   let (item,path)=h.local_audio_source(id).map_err(err)?.wait().map_err(err)?;
+   let (item,path)=crate::archive_import::audio_source(&h,id)?;
    // Stop previous pipeline before acquiring a new output device.
    slot.take();
    let p=Player::open(item,&path)?;let status=p.status();*slot=Some(p);Ok(status)
