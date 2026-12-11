@@ -44,7 +44,6 @@ fn completed_root(base:&Path,name:&str)->CommandResult<PathBuf>{
  }
  Ok(root)
 }
-#[cfg(not(target_os="android"))]
 pub(super) fn credential_root(app:&AppHandle)->CommandResult<PathBuf>{
  let root=app.state::<Desktop>().root.clone();
  if root.file_name().and_then(|n|n.to_str())==Some("library"){return app.path().app_data_dir().map_err(err);}

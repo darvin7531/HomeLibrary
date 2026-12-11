@@ -2,7 +2,7 @@
  import {onMount} from 'svelte';
  import {invoke} from '@tauri-apps/api/core';
  import type {LocalIdentity} from './client';
- let {identity}:{identity:LocalIdentity|null}=$props();
+ let {identity,android=false}:{identity:LocalIdentity|null;android?:boolean}=$props();
  type Asset={edition:string;received:number;total:number};
  type Status={configured:boolean;device:string|null;members:string[];listening:boolean;listen_address:string|null;handled:number;listener_failed:number;listener_error:string|null;running:boolean;syncing:boolean;successful_passes:number;failed_passes:number;sync_error:string|null;received:number;sent:number;bookmark_received:number;bookmark_sent:number;downloaded:number;attached:number;already_present:number;downloaded_bytes:number;asset_failures:{edition:string;error:string}[];active_asset:Asset|null};
  type ProgressStatus={enabled:boolean;pending:number;in_flight:boolean;published:number;skipped:number;failed:number;dropped:number;last_error:string|null};
@@ -57,7 +57,7 @@
  <div class="section-title"><h2>LAN-синхронизация</h2><span>{status?.configured?'Ключ загружен':'Не настроена'}</span></div>
  <div class="details-panel">
   <h3>Автоматическая публикация прогресса</h3>
-  <p>После включения изменения сохранённых позиций уже опубликованных книг и аудио будут подписываться примерно раз в минуту. Личные неопубликованные книги не публикуются. Передача происходит при обычной LAN-синхронизации, а для EPUB, FB2, PDF и аудио нужен включённый обмен закладками.</p>
+  <p>После включения изменения сохранённых позиций уже опубликованных книг будут подписываться примерно раз в минуту. {android?'Позиции аудио пока публикуются вручную.':'Позиции аудио тоже публикуются автоматически.'} Личные неопубликованные книги не публикуются. Передача происходит при обычной LAN-синхронизации, а для EPUB, FB2, PDF и аудио нужен включённый обмен закладками.</p>
   {#if progressStatus}
    <label class="network-check"><input type="checkbox" checked={progressStatus.enabled} disabled={progressBusy||progressStatus.in_flight&&!progressStatus.enabled} onchange={(e)=>void setProgress(e.currentTarget.checked)}/> Автоматически делиться сохранённым прогрессом в этом сеансе</label>
    <p>Ожидает: {progressStatus.pending} · обработано: {progressStatus.published} · пропущено: {progressStatus.skipped} · ошибок: {progressStatus.failed} · очередь переполнена: {progressStatus.dropped}</p>
@@ -67,9 +67,10 @@
   {#if progressError}<p role="alert">{progressError}</p>{/if}
   <p>Настройка выключена после каждого перезапуска. При выключении или выходе необработанная очередь очищается, уже начатая операция может завершиться. Локальные позиции сохраняются в любом случае. Полученные закладки применяются только вручную.</p>
  </div>
- <p>После привязки загрузите сохранённые ключи. Приложение может самостоятельно создать TLS-сертификаты, а доверие к сертификату другого устройства проверяет по подписанному публичному коду. Данные не отправляются до явного запуска службы.</p>
+ <p>После привязки загрузите сохранённые ключи. {android?'Подключитесь к Linux-устройству, на котором запущен приём соединений, по его IP:порту и подписанному публичному TLS-коду. Android пока инициирует обмен: журнал и закладки передаются в обе стороны, файлы скачиваются с Linux. Для обратной передачи файлов потребуется режим приёма соединений на Android.':'Приложение может самостоятельно создать TLS-сертификаты, а доверие к сертификату другого устройства проверяет по подписанному публичному коду.'} Данные не отправляются до явного запуска службы.</p>
  {#if error}<div class="message error" role="alert">{error}<button onclick={()=>error=''} aria-label="Закрыть ошибку">×</button></div>{/if}
  {#if !status?.configured}
+  {#if android}<p>Используйте кнопку загрузки сохранённых ключей в разделе привязки устройств.</p>{:else}
   <form class="network-form" onsubmit={e=>{e.preventDefault();load();}}>
    <label>UUID общей библиотеки<input required bind:value={trust.library} disabled={busy}/></label>
    <label>UUID эпохи доверия<input required bind:value={trust.epoch} disabled={busy}/></label>
@@ -80,9 +81,11 @@
    <button class="primary" type="submit" disabled={busy||!confirmed}>Выбрать локальный ключ устройства</button>
   </form>
   <p>Файл ключа: 32 байта Ed25519, права 600. Ключ остаётся в памяти нативного процесса; приложение не сохраняет его в настройках. После перезапуска потребуется загрузить его заново.</p>
+  {/if}
  {:else}
   <p>Локальное устройство: <code>{status.device}</code></p>
   <button class="secondary" disabled={busy} onclick={()=>void run('network_stop',{service:'all'})}>Остановить службы и выгрузить ключ</button>
+  {#if !android}
   <label class="network-check"><input type="checkbox" bind:checked={manualTls} disabled={busy||status.running||status.listening}/> Ручные TLS-сертификаты (расширенный режим)</label>
   {#if !manualTls}
    <div class="network-form">
@@ -91,7 +94,9 @@
     <p>Передайте этот публичный код второму зарегистрированному устройству. Секретный ключ остаётся локально.</p>
    </div>
   {/if}
+  {/if}
   <div class="network-columns">
+   {#if !android}
    <div>
     <h3>Приём соединений</h3>
     <form class="network-form" onsubmit={e=>{e.preventDefault();void run(manualTls?'network_listen':'network_listen_auto',{bind});}}>
@@ -102,6 +107,7 @@
     {#if status.listener_error}<p role="alert">{status.listener_error}</p>{/if}
     <button class="secondary" disabled={busy||!status.listen_address} onclick={()=>void run('network_stop',{service:'listener'})}>Остановить приём</button>
    </div>
+   {/if}
    <div>
     <h3>Обмен с устройством</h3>
     <form class="network-form" onsubmit={e=>{e.preventDefault();start();}}>

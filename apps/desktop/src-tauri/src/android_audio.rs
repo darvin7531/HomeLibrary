@@ -88,6 +88,25 @@ fn ingest(n:Native,report_error:bool)->CommandResult<AudioStatus>{
  Ok(AudioStatus{id:a.item.id.to_string(),title:a.item.title.clone(),position_ms:a.item.position_ms,
   duration_ms:n.duration_ms,playing:n.playing,ended:n.ended,speed_percent:n.speed_percent,sleep_remaining_ms:n.sleep_remaining_ms,group:a.group.clone()})
 }
+/// Keep native open/close/advance serialized while a remote bookmark is
+/// reviewed or applied. Require the current edition to be closed first.
+pub(super) fn bookmark_guard(app:&AppHandle,id:Uuid)->CommandResult<std::sync::MutexGuard<'static,()>>{
+ let guard=COMMAND.lock().map_err(|_|"audio command state unavailable")?;
+ clear_if_service_gone(app)?;
+ if ACTIVE.lock().map_err(|_|"audio state unavailable")?.as_ref().is_some_and(|a|a.item.id==id){
+  return Err("Close the current audio player before working with remote bookmarks".into());
+ }
+ Ok(guard)
+}
+#[derive(Serialize)]
+struct DurationRequest<'a>{path:&'a str}
+#[derive(Deserialize)]
+struct DurationReply{duration_ms:u64}
+pub(super) fn bookmark_duration(app:&AppHandle,path:&std::path::Path)->CommandResult<u64>{
+ let r:DurationReply=app.state::<AndroidAudio>().0.run_mobile_plugin("duration",DurationRequest{path:path.to_str().ok_or("non-UTF-8 audio path")?}).map_err(err)?;
+ if r.duration_ms==0||r.duration_ms>i64::MAX as u64{return Err("Invalid audio duration".into());}
+ Ok(r.duration_ms)
+}
 fn native_control(app:&AppHandle,action:&str,position:u64)->CommandResult<Native>{
  app.state::<AndroidAudio>().0.run_mobile_plugin("control",Control{action,position}).map_err(err)
 }

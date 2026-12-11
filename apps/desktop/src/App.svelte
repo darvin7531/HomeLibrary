@@ -496,15 +496,15 @@
       </section>
       {#if platform?.sharing}
       <PairingPanel onJoined={openDevices}/>
-      <NetworkPanel {identity}/>
+      <NetworkPanel {identity} android={platform.android}/>
       <SharedCatalogPanel onAttached={(item)=>{if(!media.some(m=>m.id===item.id))media=[...media,item];}} onTxtAttached={(book)=>{if(!books.some(b=>b.edition_id===book.edition_id))books=[...books,book];}}/>
-      {:else}<section class="details-panel"><h2>Синхронизация</h2><p>На Android пока доступна локальная библиотека. Привязка устройств и LAN-обмен будут подключены следующим этапом.</p></section>{/if}
+      {:else}<section class="details-panel"><h2>Синхронизация</h2><p>Сетевые функции недоступны на текущей платформе.</p></section>{/if}
     {:else}
       <section class="hero">
         <div><p class="eyebrow">{route==='home'?'В СВОЁМ ТЕМПЕ':'ВАШИ КНИГИ'}</p><h1>{route==='home'?'Время для чтения':'Библиотека'}</h1><p>Все ваши истории в одном месте, даже без интернета.</p></div>
         <div class="import-actions"><button class="primary" disabled={busy} onclick={importBook}>＋ Импорт TXT</button><button class="secondary" disabled={busy||!platform} onclick={importMedia}>{'＋ Книга / аудио'}</button><button class="secondary" disabled={busy||audioBusy||!platform?.audio} onclick={importAudioBatch}>＋ Аудиофайлы (несколько)</button><button class="secondary" disabled={busy||!platform} onclick={importArchive}>＋ Открыть ZIP</button></div>
       </section>
-      {#if platform?.android}<p class="platform-note">Android: локальное чтение и прослушивание. Синхронизация пока недоступна.</p>{/if}
+      {#if platform?.android}<p class="platform-note">Android: локальное чтение, прослушивание и LAN-обмен с Linux-устройством.</p>{/if}
       {#if route==='home'}
         <section class="recent-section">
           <div class="section-title"><h2>Продолжить</h2><span>Недавно открытое</span></div>

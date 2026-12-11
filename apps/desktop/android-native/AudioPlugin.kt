@@ -4,6 +4,9 @@ import android.app.Activity
 import android.content.ComponentName
 import android.os.Handler
 import android.os.Looper
+import android.media.MediaMetadataRetriever
+import java.io.File
+import java.util.concurrent.Executors
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import app.tauri.annotation.Command
@@ -30,6 +33,7 @@ class AudioArgs {
 class AudioPlugin(private val activity: Activity) : Plugin(activity) {
     companion object {
         private val main = Handler(Looper.getMainLooper())
+        private val metadataWorker = Executors.newSingleThreadExecutor()
         private var controller: ListenableFuture<MediaController>? = null
     }
     private fun connect(onReady: () -> Unit, onFailure: () -> Unit) {
@@ -70,6 +74,27 @@ class AudioPlugin(private val activity: Activity) : Plugin(activity) {
                     } catch (_: Exception) { invoke.reject("Unable to prepare verified audio") }
                 }, { invoke.reject("Unable to connect Android media service") })
             } catch (_: Exception) { invoke.reject("Unable to open Android audio") }
+        }
+    }
+
+    // Only the Rust adapter supplies a verified app-private CAS file.
+    // Probe on a worker; never start playback or mutate the active session.
+    @Command
+    fun duration(invoke: Invoke) {
+        metadataWorker.execute {
+            try {
+                val args = invoke.parseArgs(AudioArgs::class.java)
+                val root = File(activity.applicationInfo.dataDir).canonicalFile
+                val file = File(args.path).canonicalFile
+                require(file.path.startsWith(root.path + File.separator) && file.isFile)
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(file.path)
+                    val value = checkNotNull(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)).toLong()
+                    require(value > 0)
+                    invoke.resolve(JSObject().apply { put("duration_ms", value) })
+                } finally { retriever.release() }
+            } catch (_: Exception) { invoke.reject("Audio duration unavailable; cannot validate bookmark") }
         }
     }
 
