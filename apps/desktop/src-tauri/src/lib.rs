@@ -12,7 +12,6 @@ mod ebook;
 mod ebook_format;
 #[cfg(any(target_os="android",test))]
 mod mobile_import;
-#[cfg(not(target_os="android"))]
 mod pdf;
 #[cfg(not(target_os="android"))]
 mod network;
@@ -29,7 +28,6 @@ struct Desktop {
     #[cfg(not(target_os="android"))]
     player:Mutex<Option<audio::Player>>,
     ebook:Mutex<Option<ebook::Session>>,
-    #[cfg(not(target_os="android"))]
     pdf:Mutex<Option<pdf::Session>>,
     #[cfg(not(target_os="android"))]
     network:Mutex<network::Network>,
@@ -163,7 +161,7 @@ struct PlatformCapabilities{android:bool,audio:bool,pdf:bool,sharing:bool}
 #[tauri::command]
 fn platform_capabilities()->PlatformCapabilities{
     let android=cfg!(target_os="android");
-    PlatformCapabilities{android,audio:!android,pdf:!android,sharing:!android}
+    PlatformCapabilities{android,audio:!android,pdf:true,sharing:!android}
 }
 #[cfg(target_os="android")]
 #[tauri::command]
@@ -217,16 +215,17 @@ pub fn run(){
 pub fn run(){
     let app=tauri::Builder::default()
         .plugin(tauri_plugin_fs::init())
+        .plugin(pdf::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app|{
             // App-private durable data, not Android cache or shared storage.
             let root=app.path().app_data_dir()?.join("library");
             let owner=Runtime::start(root,RuntimeConfig::default())?;
             let handle=owner.handle();
-            app.manage(Desktop{owner:Mutex::new(Some(owner)),handle,ebook:Mutex::new(None)});
+            app.manage(Desktop{owner:Mutex::new(Some(owner)),handle,ebook:Mutex::new(None),pdf:Mutex::new(None)});
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,media_metadata,save_media_metadata,local_identity])
+        .invoke_handler(tauri::generate_handler![platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity])
         .build(tauri::generate_context!()).expect("HomeLibrary Android startup failed");
     app.run(|app,event|{
         // Activity recreation is not an explicit application Exit. The

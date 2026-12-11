@@ -284,9 +284,9 @@
     {:else}
       <section class="hero">
         <div><p class="eyebrow">{route==='home'?'В СВОЁМ ТЕМПЕ':'ВАШИ КНИГИ'}</p><h1>{route==='home'?'Время для чтения':'Библиотека'}</h1><p>Все ваши истории в одном месте, даже без интернета.</p></div>
-        <div class="import-actions"><button class="primary" disabled={busy} onclick={importBook}>＋ Импорт TXT</button><button class="secondary" disabled={busy||!platform} onclick={importMedia}>{platform?.android?'＋ EPUB / FB2':'＋ Книга / аудио'}</button></div>
+        <div class="import-actions"><button class="primary" disabled={busy} onclick={importBook}>＋ Импорт TXT</button><button class="secondary" disabled={busy||!platform} onclick={importMedia}>{platform?.android?'＋ EPUB / FB2 / PDF':'＋ Книга / аудио'}</button></div>
       </section>
-      {#if platform?.android}<p class="platform-note">Android: локальное чтение TXT, EPUB и FB2. PDF, аудио и синхронизация пока недоступны.</p>{/if}
+      {#if platform?.android}<p class="platform-note">Android: локальное чтение TXT, EPUB, FB2 и PDF. Аудио и синхронизация пока недоступны.</p>{/if}
       {#if route==='home'}
         <section class="recent-section">
           <div class="section-title"><h2>Продолжить</h2><span>Недавно открытое</span></div>

@@ -48,8 +48,24 @@ jobs:
         working-directory: apps/desktop
         run: |
           npm run tauri -- android init --ci
+          node scripts/install-android-native.mjs
           npm run tauri -- android build --ci --debug --apk --target aarch64
           git diff --exit-code -- src-tauri/Cargo.lock package-lock.json
+      - name: Verify native PDF class is packaged
+        working-directory: apps/desktop
+        run: |
+          apk=$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -print -quit)
+          test -n "$apk"
+          scratch=$(mktemp -d)
+          unzip -q "$apk" 'classes*.dex' -d "$scratch"
+          found=0
+          for dex in "$scratch"/classes*.dex; do
+            if "$ANDROID_HOME/build-tools/36.0.0/dexdump" "$dex" | grep -F 'Lru/vernoda/homelibrary/nativepdf/PdfPlugin;'; then
+              found=1
+            fi
+          done
+          rm -rf "$scratch"
+          test "$found" -eq 1
       - name: Retain debug APK
         uses: actions/upload-artifact@v4
         with:
