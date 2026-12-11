@@ -4,7 +4,7 @@
   import NetworkPanel from './NetworkPanel.svelte';
   import PairingPanel from './PairingPanel.svelte';
   import SharedCatalogPanel from './SharedCatalogPanel.svelte';
-  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioStatus,type AudioAction,type Chapter,type PdfPage,type Metadata,type LocalIdentity,type PlatformCapabilities} from './client';
+  import {client,type Book,type Cursor,type Position,type MediaItem,type Audiobook,type AudioStatus,type AudioAction,type Chapter,type PdfPage,type Metadata,type LocalIdentity,type PlatformCapabilities} from './client';
   import {pageStarts,PAGE_CHARS,type PageStart} from './reader';
   import {readRecent,writeRecent,touchRecent,recentKey,type Recent} from './recent';
   import {DEFAULT_READER_SETTINGS,READER_FONTS,READER_WIDTHS,READER_SIZES,READER_SPACINGS,normalizeReaderSettings,readReaderSettings,writeReaderSettings,type ReaderSettings} from './reader-settings';
@@ -14,6 +14,47 @@
   let cursor=$state<Cursor|null>(null);
   let media=$state<MediaItem[]>([]);
   let mediaCursor=$state<string|null>(null);
+  let audiobooks=$state<Audiobook[]>([]);
+  let audiobookCursor=$state<string|null>(null);
+  let activeAudiobook=$state<Audiobook|null>(null);
+  let audiobookTitle=$state('');
+  let draftChapters=$state<MediaItem[]>([]);
+  let showAudiobookEditor=$state(false);
+  let chapterPicker=$state('');
+  function addChapter(id:string){
+    const item=media.find(m=>m.id===id&&m.audio);
+    if(item&&!draftChapters.some(c=>c.id===id)&&draftChapters.length<512)draftChapters=[...draftChapters,item];
+    chapterPicker='';
+  }
+  function moveChapter(index:number,delta:number){
+    const target=index+delta;
+    if(target<0||target>=draftChapters.length)return;
+    const items=[...draftChapters];[items[index],items[target]]=[items[target],items[index]];draftChapters=items;
+  }
+  function createAudiobook(){void action(async()=>{
+    const book=await client.audiobookCreate(audiobookTitle.trim(),draftChapters.map(c=>c.id));
+    audiobooks=[book,...audiobooks.filter(b=>b.id!==book.id)];
+    audiobookTitle='';draftChapters=[];showAudiobookEditor=false;notice='Аудиокнига создана.';
+  });}
+  function moreAudiobooks(){void action(async()=>{
+    const p=await client.audiobookPage(audiobookCursor);
+    audiobooks=[...audiobooks,...p.items.filter(b=>!audiobooks.some(old=>old.id===b.id))];audiobookCursor=p.next;
+  });}
+  function openAudiobook(book:Audiobook,target?:number){
+    if(audioBusy||busy||!platform?.audio)return;
+    audioBusy=true;audioError='';
+    void (async()=>{
+      const current=await client.audiobookGet(book.id);
+      if(target!==undefined&&current.revision!==book.revision)throw new Error('Позиция аудиокниги изменилась. Откройте её заново.');
+      const selected=target===undefined?current:await client.audiobookSelect(current.id,target,current.revision);
+      activeAudiobook=selected;
+      audiobooks=audiobooks.map(b=>b.id===selected.id?selected:b);
+      const item=selected.chapters[selected.current];
+      audio=await client.audioOpen(item.id);
+      remember({kind:'media',item});
+      if(audioTimer===undefined)audioTimer=setInterval(()=>{if(audio&&!audioBusy)void audioCommand('status');},2500);
+    })().catch(e=>{audio=null;activeAudiobook=null;audioError=String(e);}).finally(()=>{audioBusy=false;});
+  }
   let audio=$state<AudioStatus|null>(null);
   let audioBusy=$state(false);
   let audioPreferences=$state<AudioPreferences>({...DEFAULT_AUDIO_PREFERENCES});
@@ -87,7 +128,7 @@
     books=reset?p.books:[...books,...p.books.filter(b=>!books.some(old=>old.edition_id===b.edition_id))];
     cursor=p.next_after;
     ready=true;
-    if(reset){const m=await client.media(null);media=m.items;mediaCursor=m.next;}
+    if(reset){const m=await client.media(null);media=m.items;mediaCursor=m.next;const a=await client.audiobookPage(null);audiobooks=a.items;audiobookCursor=a.next;}
   }
   async function action(run:()=>Promise<void>){
     if(busy)return;
@@ -110,7 +151,7 @@
     finally{audioBusy=false;}
   }
   function closeAudio(){if(audioBusy)return;audioBusy=true;audioError='';
-    void client.audioClose().then(()=>{audio=null;}).catch(e=>{audioError=String(e);}).finally(()=>{audioBusy=false;});}
+    void client.audioClose().then(()=>{audio=null;activeAudiobook=null;}).catch(e=>{audioError=String(e);}).finally(()=>{audioBusy=false;});}
   function openMedia(item:MediaItem){
     if(!platform||(item.audio&&!platform.audio)||(item.format==='pdf'&&!platform.pdf)){notice='Этот формат пока не поддерживается на данной платформе.';return;}
     if(!item.audio){
@@ -133,6 +174,7 @@
     }
     if(audioBusy)return;
     audioBusy=true;audioError='';
+    activeAudiobook=null;
     void client.audioOpen(item.id).then(result=>{
       audio=result;remember({kind:'media',item});
       if(audioTimer===undefined)audioTimer=setInterval(()=>{if(audio&&!audioBusy)void audioCommand('status');},2500);
@@ -336,6 +378,42 @@
         <button class="secondary" disabled={busy} onclick={()=>void action(()=>load(true))}>Обновить</button>
       </div>
       <div class="filters"><button class:chosen={filter==='all'} onclick={()=>filter='all'}>Все</button><button class:chosen={filter==='text'} onclick={()=>filter='text'}>Книги</button><button class:chosen={filter==='audio'} onclick={()=>filter='audio'} disabled={!platform?.audio}>Аудиокниги</button></div>
+      {#if platform?.audio&&filter!=='text'}
+        <section class="details-panel audiobook-panel">
+          <div class="section-title"><h2>Многофайловые аудиокниги</h2><button class="secondary" disabled={busy||audioBusy} onclick={()=>showAudiobookEditor=!showAudiobookEditor}>{showAudiobookEditor?'Отмена':'Создать'}</button></div>
+          {#if showAudiobookEditor}
+            <form onsubmit={(e)=>{e.preventDefault();createAudiobook();}}>
+              <label>Название <input bind:value={audiobookTitle} required maxlength="1024" disabled={busy||audioBusy}/></label>
+              <p>Добавьте ранее импортированные аудиофайлы и укажите порядок глав.</p>
+              <label>Добавить главу
+                <select bind:value={chapterPicker} disabled={busy||audioBusy||draftChapters.length>=512} onchange={(e)=>addChapter(e.currentTarget.value)}>
+                  <option value="">Выбрать аудиофайл…</option>
+                  {#each media.filter(m=>m.audio&&!draftChapters.some(c=>c.id===m.id)) as m (m.id)}
+                    <option value={m.id}>{m.title}</option>
+                  {/each}
+                </select>
+              </label>
+              {#if mediaCursor}<button type="button" class="secondary" disabled={busy} onclick={moreMedia}>Загрузить ещё файлы</button>{/if}
+              <ol class="chapter-draft">
+                {#each draftChapters as chapter,i (chapter.id)}
+                  <li><span>{chapter.title}</span><div>
+                    <button type="button" class="secondary" aria-label={'Выше: '+chapter.title} disabled={i===0||busy} onclick={()=>moveChapter(i,-1)}>↑</button>
+                    <button type="button" class="secondary" aria-label={'Ниже: '+chapter.title} disabled={i===draftChapters.length-1||busy} onclick={()=>moveChapter(i,1)}>↓</button>
+                    <button type="button" class="secondary" aria-label={'Убрать: '+chapter.title} disabled={busy} onclick={()=>draftChapters=draftChapters.filter(c=>c.id!==chapter.id)}>×</button>
+                  </div></li>
+                {/each}
+              </ol>
+              <button type="submit" class="primary" disabled={busy||audioBusy||draftChapters.length<2||!audiobookTitle.trim()}>Сохранить ({draftChapters.length} глав)</button>
+            </form>
+          {/if}
+          {#each audiobooks.filter(b=>b.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) as book (book.id)}
+            <div class="audiobook-entry"><div><strong>{book.title}</strong><small>Глава {book.current+1} из {book.chapters.length} · {book.chapters[book.current].title}</small></div>
+              <button class="primary" disabled={busy||audioBusy} onclick={()=>openAudiobook(book)}>Продолжить</button>
+            </div>
+          {:else}<p>Сгруппируйте несколько аудиофайлов в одну книгу.</p>{/each}
+          {#if audiobookCursor}<button class="secondary" disabled={busy} onclick={moreAudiobooks}>Ещё аудиокниги</button>{/if}
+        </section>
+      {/if}
       <div class="section-title"><h2>Коллекция</h2><span>{visible.length+visibleMedia.length} показано</span></div>
       {#if !ready&&busy}<p role="status">Загрузка библиотеки…</p>
       {:else if !visible.length&&!visibleMedia.length}
@@ -374,6 +452,20 @@
           <button class="secondary" disabled={audioBusy} onclick={closeAudio}>Закрыть</button>
         </div>
         <input aria-label="Позиция аудио" type="range" min="0" max={audio.duration_ms??1} value={audio.position_ms} disabled={audioBusy||audio.duration_ms===null} onchange={(e)=>void audioCommand('seek',Number(e.currentTarget.value))}/>
+        {#if activeAudiobook&&activeAudiobook.chapters[activeAudiobook.current]?.id===audio.id}
+          <div class="audiobook-player">
+            <strong>{activeAudiobook.title} · глава {activeAudiobook.current+1}/{activeAudiobook.chapters.length}</strong>
+            <div class="player-controls">
+              <button class="secondary" disabled={audioBusy||activeAudiobook.current===0} onclick={()=>openAudiobook(activeAudiobook!,activeAudiobook!.current-1)}>Предыдущая</button>
+              <select aria-label="Глава аудиокниги" value={activeAudiobook.current} disabled={audioBusy} onchange={(e)=>openAudiobook(activeAudiobook!,Number(e.currentTarget.value))}>
+                {#each activeAudiobook.chapters as chapter,i (chapter.id)}
+                  <option value={i}>{i+1}. {chapter.title}</option>
+                {/each}
+              </select>
+              <button class="secondary" disabled={audioBusy||activeAudiobook.current+1>=activeAudiobook.chapters.length} onclick={()=>openAudiobook(activeAudiobook!,activeAudiobook!.current+1)}>Следующая</button>
+            </div>
+          </div>
+        {/if}
         <details class="audio-options">
           <summary>Скорость {audio.speed_percent/100}× · {audio.sleep_remaining_ms===null?'Таймер выключен':'Сон через '+time(audio.sleep_remaining_ms)}</summary>
           <div class="audio-settings-grid">
@@ -408,6 +500,14 @@
 </div>
 
 <style>
+  .audiobook-panel form{display:grid;gap:8px}
+  .audiobook-panel label{display:grid;gap:4px}
+  .audiobook-panel input,.audiobook-panel select,.audiobook-player select{font:inherit;background:var(--surface);color:inherit;border:1px solid var(--border);border-radius:6px;min-height:44px;min-width:0;max-width:100%;padding:6px}
+  .chapter-draft li,.audiobook-entry{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;overflow-wrap:anywhere}
+  .chapter-draft li div{display:flex;gap:4px;flex-shrink:0}
+  .audiobook-entry small{display:block;color:var(--muted)}
+  .audiobook-player{grid-column:1/-1;min-width:0;font-size:13px}
+  .audiobook-player select{flex:1}
   .audio-options{grid-column:1/-1;font-size:13px;min-width:0}
   .audio-options summary{cursor:pointer}
   .audio-settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr));gap:8px;margin-top:8px}
