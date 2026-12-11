@@ -67,3 +67,5 @@ mod lock_tests {
 pub(crate) mod media;
 
 pub(crate) mod local_media;
+
+pub(crate) mod media_bookmark;
