@@ -407,6 +407,39 @@ mod tests{
   assert_eq!(std::fs::read_dir(root.path().join("media/partial")).unwrap().count(),0);
   rt.shutdown().unwrap();
  }
+ #[test]fn archive_only_import_defers_new_media_and_preserves_existing_copies(){
+  let src=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();let cache=tempfile::tempdir().unwrap();
+  let path=src.path().join("Book.zip");
+  zip(&path,&[("disc/01.mp3",b"chapter one"),("disc/02.mp3",b"chapter two"),("Book.fb2",b"<FictionBook/>"),("Book.txt",b"hello")]);
+  let rt=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=rt.handle();
+  let standalone=src.path().join("existing.mp3");std::fs::write(&standalone,b"chapter one").unwrap();
+  let old=h.import_local_media(standalone).unwrap().wait().unwrap();
+  let saved=h.save_audio_checkpoint(old.id,987,0).unwrap().wait().unwrap();
+  let (_,original)=h.local_audio_source(old.id).unwrap().wait().unwrap();
+  let staged=crate::mobile_import::stage_bounded(cache.path(),Path::new("archive.zip"),MAX_ARCHIVE,std::fs::File::open(&path).unwrap()).unwrap();
+  let session=Session::open(staged,"Book".into()).unwrap();
+  let preview=session.preview();
+  let selected=session.selection(&preview.token,&preview.members.iter().map(|m|m.index).collect::<Vec<_>>()).unwrap();
+  let result=session.commit(&h,cache.path(),selected,true,true).unwrap();
+  assert!(result.archive_retained);assert!(result.retention_error.is_none());assert!(result.failures.is_empty());
+  assert_eq!(result.deferred_count,2);assert_eq!(result.media.len(),3);assert_eq!(result.books.len(),1);
+  assert_eq!(h.local_audio_source(old.id).unwrap().wait().unwrap().0,saved);
+  assert_eq!(std::fs::read(&original).unwrap(),b"chapter one");
+  let next=Uuid::parse_str(&result.media.iter().find(|m|m.title=="02").unwrap().id).unwrap();
+  let fb2=Uuid::parse_str(&result.media.iter().find(|m|m.format=="fb2").unwrap().id).unwrap();
+  assert!(h.local_audio_source(next).unwrap().wait().is_err());
+  assert!(h.local_ebook_source(fb2).unwrap().wait().is_err());
+  let book=result.books.first().unwrap();
+  assert_eq!(h.read_text(book.edition_id.clone()).unwrap().wait().unwrap(),"hello");
+  let group=h.create_audiobook("Book".into(),vec![old.id,next]).unwrap().wait().unwrap();
+  rt.shutdown().unwrap();std::fs::remove_file(&path).unwrap();
+  let rt=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=rt.handle();
+  let (g,a,_)=crate::audio_group::open_group(&h,group.id,None,None).unwrap();
+  assert_eq!(a,saved);let (_,b,recovered)=g.next(&h,a.id).unwrap().unwrap();
+  assert_eq!(b.id,next);assert_eq!(std::fs::read(recovered).unwrap(),b"chapter two");
+  assert_eq!(std::fs::read(ebook_source(&h,fb2).unwrap().1).unwrap(),b"<FictionBook/>");
+  rt.shutdown().unwrap();
+ }
  #[test]fn rejects_forged_directory_count_and_truncation(){
   let src=tempfile::tempdir().unwrap();let path=src.path().join("Book.zip");
   zip(&path,&[("a.txt",b"a"),("b.txt",b"b")]);let mut data=std::fs::read(path).unwrap();let end=data.len()-22;
