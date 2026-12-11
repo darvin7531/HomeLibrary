@@ -4,16 +4,34 @@ use std::path::Path;
 pub(crate) use crate::storage::backup::PreparedBackup;
 
 impl Library {
-    // The portable snapshot format does not yet include generic media.
-    // Refuse rather than silently produce an incomplete backup.
+    // Portable snapshots intentionally do not transplant device trust or
+    // incomplete shared assets. Keep the existing v1 semantics for TXT-only
+    // roots; v2 is a local-media snapshot, not an enrolled-device recovery.
     fn guard_media_backup(&self)->Result<()> {
-        if self.root.join("local-media.db").try_exists()? || self.root.join("media-bookmarks.db").try_exists()? {
-            return Err(crate::Error::Invalid("local media backup not implemented; preserve complete root".into()));
+        let local=self.root.join("local-media.db").try_exists()?;
+        if self.root.join("media-bookmarks.db").try_exists()?{
+            return Err(crate::Error::Invalid("shared media bookmark backup not implemented; preserve complete root".into()));
         }
-        for name in ["manifests","objects","partial"] {
-            let path=self.root.join("media").join(name);
-            if path.try_exists()? && std::fs::read_dir(path)?.next().is_some(){
-                return Err(crate::Error::Invalid("generic media backup not implemented; preserve the complete data root".into()));
+        if local{
+            for name in ["enrollment.db",".enrollment-initialized"]{
+                if self.root.join(name).try_exists()?{
+                    return Err(crate::Error::Invalid("portable media backup of enrolled roots not implemented; preserve complete root".into()));
+                }
+            }
+        }
+        let media=self.root.join("media");
+        if media.try_exists()?{
+            if !std::fs::symlink_metadata(&media)?.is_dir(){return Err(crate::Error::Integrity("invalid media directory".into()));}
+            for entry in std::fs::read_dir(&media)?{
+                let entry=entry?;
+                let name=entry.file_name();
+                if !["objects","manifests","partial"].iter().any(|n|name==std::ffi::OsStr::new(n))
+                    ||!entry.file_type()?.is_dir(){
+                    return Err(crate::Error::Integrity("unexpected media directory entry".into()));
+                }
+                if (!local||name!="objects")&&std::fs::read_dir(entry.path())?.next().is_some(){
+                    return Err(crate::Error::Invalid("unsupported shared or partial media backup; preserve complete root".into()));
+                }
             }
         }
         Ok(())
