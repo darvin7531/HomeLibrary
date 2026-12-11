@@ -76,8 +76,9 @@ pub(super) async fn audio_open(app:AppHandle,id:String)->CommandResult<AudioStat
  let h=handle(&app);blocking(move||{
   let _serial=COMMAND.lock().map_err(|_|"audio command state unavailable")?;
   let id=Uuid::parse_str(&id).map_err(err)?;
-  let (item,path)=h.local_audio_source(id).map_err(err)?.wait().map_err(err)?;
+  // Close first so reopening the same edition uses the just-committed revision.
   close(&app)?;
+  let (item,path)=h.local_audio_source(id).map_err(err)?.wait().map_err(err)?;
   let token=Uuid::new_v4().to_string();
   let title=item.title.clone();let position=item.position_ms;
   let path=path.to_str().ok_or("non-UTF-8 audio path")?;
