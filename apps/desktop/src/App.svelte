@@ -4,7 +4,7 @@
   import NetworkPanel from './NetworkPanel.svelte';
   import PairingPanel from './PairingPanel.svelte';
   import SharedCatalogPanel from './SharedCatalogPanel.svelte';
-  import {client,type Book,type Cursor,type Position,type MediaItem,type Audiobook,type AudioStatus,type AudioAction,type Chapter,type PdfPage,type Metadata,type LocalIdentity,type PlatformCapabilities} from './client';
+  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioImportBatch,type Audiobook,type AudioStatus,type AudioAction,type Chapter,type PdfPage,type Metadata,type LocalIdentity,type PlatformCapabilities} from './client';
   import {pageStarts,PAGE_CHARS,type PageStart} from './reader';
   import {readRecent,writeRecent,touchRecent,recentKey,type Recent} from './recent';
   import {DEFAULT_READER_SETTINGS,READER_FONTS,READER_WIDTHS,READER_SIZES,READER_SPACINGS,normalizeReaderSettings,readReaderSettings,writeReaderSettings,type ReaderSettings} from './reader-settings';
@@ -19,6 +19,20 @@
   let activeAudiobook=$state<Audiobook|null>(null);
   let audiobookTitle=$state('');
   let draftChapters=$state<MediaItem[]>([]);
+  let audioBatch=$state<AudioImportBatch|null>(null);
+  function importAudioBatch(){void action(async()=>{
+    const result=await client.importAudioBatch();
+    if(!result)return;
+    audioBatch=result;
+    await load(true);
+    // Append only unique successful items in native natural filename order.
+    const seen=new Set(draftChapters.map(c=>c.id));
+    const added=result.items.filter(c=>{if(seen.has(c.id))return false;seen.add(c.id);return true;});
+    const available=Math.max(0,512-draftChapters.length);
+    draftChapters=[...draftChapters,...added.slice(0,available)];
+    showAudiobookEditor=true;filter='audio';
+    notice='Импортировано '+result.items.length+' из '+result.selected+'; повторов '+result.duplicates+'; ошибок '+result.failures.length+'.'+(added.length>available?' В черновик вошло не более 512 глав.':' Проверьте порядок глав и сохраните аудиокнигу.');
+  });}
   let showAudiobookEditor=$state(false);
   let chapterPicker=$state('');
   function addChapter(id:string){
@@ -34,7 +48,7 @@
   function createAudiobook(){void action(async()=>{
     const book=await client.audiobookCreate(audiobookTitle.trim(),draftChapters.map(c=>c.id));
     audiobooks=[book,...audiobooks.filter(b=>b.id!==book.id)];
-    audiobookTitle='';draftChapters=[];showAudiobookEditor=false;notice='Аудиокнига создана.';
+    audiobookTitle='';draftChapters=[];audioBatch=null;showAudiobookEditor=false;notice='Аудиокнига создана.';
   });}
   function moreAudiobooks(){void action(async()=>{
     const p=await client.audiobookPage(audiobookCursor);
@@ -348,7 +362,7 @@
     {:else}
       <section class="hero">
         <div><p class="eyebrow">{route==='home'?'В СВОЁМ ТЕМПЕ':'ВАШИ КНИГИ'}</p><h1>{route==='home'?'Время для чтения':'Библиотека'}</h1><p>Все ваши истории в одном месте, даже без интернета.</p></div>
-        <div class="import-actions"><button class="primary" disabled={busy} onclick={importBook}>＋ Импорт TXT</button><button class="secondary" disabled={busy||!platform} onclick={importMedia}>{'＋ Книга / аудио'}</button></div>
+        <div class="import-actions"><button class="primary" disabled={busy} onclick={importBook}>＋ Импорт TXT</button><button class="secondary" disabled={busy||!platform} onclick={importMedia}>{'＋ Книга / аудио'}</button><button class="secondary" disabled={busy||audioBusy||!platform?.audio} onclick={importAudioBatch}>＋ Аудиофайлы (несколько)</button></div>
       </section>
       {#if platform?.android}<p class="platform-note">Android: локальное чтение и прослушивание. Синхронизация пока недоступна.</p>{/if}
       {#if route==='home'}
@@ -393,6 +407,12 @@
             <form onsubmit={(e)=>{e.preventDefault();createAudiobook();}}>
               <label>Название <input bind:value={audiobookTitle} required maxlength="1024" disabled={busy||audioBusy}/></label>
               <p>Добавьте ранее импортированные аудиофайлы и укажите порядок глав.</p>
+              <button type="button" class="secondary" disabled={busy||audioBusy||draftChapters.length>=512} onclick={importAudioBatch}>Импортировать несколько файлов</button>
+              {#if audioBatch}
+                <div role="status">Выбрано {audioBatch.selected}; доступно {audioBatch.items.length}; повторов {audioBatch.duplicates}; ошибок {audioBatch.failures.length}.
+                  {#if audioBatch.failures.length}<details><summary>Не удалось импортировать</summary><ul>{#each audioBatch.failures as failure}<li>{failure.filename}: {failure.message}</li>{/each}</ul></details>{/if}
+                </div>
+              {/if}
               <label>Добавить главу
                 <select bind:value={chapterPicker} disabled={busy||audioBusy||draftChapters.length>=512} onchange={(e)=>addChapter(e.currentTarget.value)}>
                   <option value="">Выбрать аудиофайл…</option>
