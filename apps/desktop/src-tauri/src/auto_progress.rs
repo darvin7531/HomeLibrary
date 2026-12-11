@@ -181,7 +181,7 @@ mod tests{
   let deadline=Instant::now()+Duration::from_secs(10);
   let bookmarks=loop{
    let b=h.media_bookmarks(anchor.clone(),id,MediaCoordinate::Audio{position_ms:0}).unwrap().wait().unwrap();
-   if b.iter().any(|b|b.position.coordinate==MediaCoordinate::Audio{position_ms:250}){break b;}
+   if b.iter().any(|b|b.position.coordinate==(MediaCoordinate::Audio{position_ms:250})){break b;}
    let status=lock(&worker.state).status();
    assert_eq!(status.failed,0,"{:?}",status.last_error);assert!(Instant::now()<deadline);
    thread::sleep(Duration::from_millis(10));
