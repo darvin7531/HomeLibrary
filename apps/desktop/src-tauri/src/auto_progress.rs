@@ -41,6 +41,14 @@ impl State{
    published:self.published,skipped:self.skipped,failed:self.failed,dropped:self.dropped,last_error:self.last_error.clone()}
  }
 }
+/// Non-owning publication capability for native service callbacks. Cloning
+/// it cannot start a second worker, change credentials or keep publication
+/// enabled after shutdown.
+#[derive(Clone)]
+pub(super) struct ProgressQueue(Arc<Mutex<State>>);
+impl ProgressQueue{
+ pub(super) fn enqueue(&self,id:Uuid,intent:ProgressIntent){lock(&self.0).enqueue(id,intent);}
+}
 pub(super) struct AutoProgress{state:Arc<Mutex<State>>,worker:Mutex<Option<JoinHandle<()>>>}
 impl AutoProgress{
  pub(super) fn start(h:RuntimeHandle)->std::io::Result<Self>{Self::with_interval(h,INTERVAL)}
@@ -88,6 +96,8 @@ impl AutoProgress{
   })?;
   Ok(Self{state,worker:Mutex::new(Some(worker))})
  }
+ #[cfg(any(target_os="android",test))]
+ pub(super) fn queue(&self)->ProgressQueue{ProgressQueue(self.state.clone())}
  pub(super) fn enqueue(&self,id:Uuid,intent:ProgressIntent){lock(&self.state).enqueue(id,intent);}
  pub(super) fn disable(&self){lock(&self.state).disable();}
  pub(super) fn active(&self)->bool{let s=lock(&self.state);s.credentials.is_some()||s.in_flight}
