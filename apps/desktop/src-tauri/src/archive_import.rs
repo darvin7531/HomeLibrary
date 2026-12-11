@@ -18,8 +18,10 @@ const MIB:u64=1024*1024;
 #[derive(Serialize)]
 pub(super) struct Failure{filename:String,message:String}
 #[derive(Serialize)]
+struct ImportedAudioFolder{folder:String,ids:Vec<String>}
+#[derive(Serialize)]
 pub(super) struct ArchiveImport{
- title:String,books:Vec<BookDto>,media:Vec<MediaDto>,failures:Vec<Failure>,duplicates:usize,ignored:usize
+ title:String,books:Vec<BookDto>,media:Vec<MediaDto>,audio_folders:Vec<ImportedAudioFolder>,failures:Vec<Failure>,duplicates:usize,ignored:usize
 }
 #[derive(Clone,Serialize)]
 struct PreviewMember{index:usize,name:String,folder:String,format:String,bytes:u64,compressed_bytes:u64,audio:bool}
@@ -169,7 +171,7 @@ fn import(h:&RuntimeHandle,path:&Path,parent:&Path,title:String)->CommandResult<
 }
 fn import_members<R:Read+Seek>(h:&RuntimeHandle,zip:&mut ZipArchive<R>,parent:&Path,title:String,members:Vec<Member>,ignored:usize)->CommandResult<ArchiveImport>{
  std::fs::create_dir_all(parent).map_err(err)?;
- let mut result=ArchiveImport{title,books:Vec::new(),media:Vec::new(),failures:Vec::new(),duplicates:0,ignored};
+ let mut result=ArchiveImport{title,books:Vec::new(),media:Vec::new(),audio_folders:Vec::new(),failures:Vec::new(),duplicates:0,ignored};
  let mut seen_books=HashSet::new();let mut seen_media=HashSet::new();
  for member in members{
   let status=(||->CommandResult<()>{
@@ -179,6 +181,13 @@ fn import_members<R:Read+Seek>(h:&RuntimeHandle,zip:&mut ZipArchive<R>,parent:&P
     if seen_books.insert(b.edition_id.clone()){result.books.push(b.into());}else{result.duplicates+=1;}
    }else{
     let m=h.import_local_media(extracted).map_err(err)?.wait().map_err(err)?;
+    if m.format.is_audio(){
+     let folder=member.name.rsplit_once('/').map(|(dir,_)|dir).unwrap_or_default();
+     if !result.audio_folders.iter().any(|g|g.folder==folder){result.audio_folders.push(ImportedAudioFolder{folder:folder.to_owned(),ids:Vec::new()});}
+     let group=result.audio_folders.iter_mut().find(|g|g.folder==folder).ok_or("audio folder missing")?;
+     let id=m.id.to_string();
+     if !group.ids.contains(&id){group.ids.push(id);}
+    }
     if seen_media.insert(m.id){result.media.push(m.into());}else{result.duplicates+=1;}
    }
    Ok(())
@@ -235,6 +244,36 @@ mod tests{
   assert_eq!(result.books.len(),1);assert_eq!(result.failures.len(),1);
   assert_eq!(result.failures[0].filename,"a.txt");
   assert_eq!(h.read_text(result.books[0].edition_id.clone()).unwrap().wait().unwrap(),"good");
+  assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(),0);
+  rt.shutdown().unwrap();
+ }
+ #[test]fn preview_is_read_only_and_commit_uses_private_snapshot(){
+  let src=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();let cache=tempfile::tempdir().unwrap();
+  let path=src.path().join("Book.zip");
+  zip(&path,&[("one/2.mp3",b"chapter"),("one/10.mp3",b"chapter ten"),("two/1.mp3",b"another"),("Readme.txt",b"description"),("Book.fb2",b"<FictionBook/>"),("cover.jpg",b"image")]);
+  let rt=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=rt.handle();
+  let stage=||crate::mobile_import::stage_bounded(cache.path(),Path::new("archive.zip"),MAX_ARCHIVE,std::fs::File::open(&path).unwrap()).unwrap();
+  let first=Session::open(stage(),"Book".into()).unwrap();
+  let first_token=first.preview().token;
+  drop(first);
+  assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(),0);
+  let session=Session::open(stage(),"Book".into()).unwrap();let preview=session.preview();
+  assert_eq!(preview.members.len(),5);assert_eq!(preview.attachments.len(),2);
+  assert!(h.list_page(None,64).unwrap().wait().unwrap().books.is_empty());
+  assert!(h.local_media_page(Uuid::nil(),64).unwrap().wait().unwrap().items.is_empty());
+  let audio:Vec<_>=preview.members.iter().filter(|m|m.folder=="one").map(|m|m.index).collect();
+  assert_eq!(audio.len(),2);
+  assert!(session.selection(&first_token,&audio).is_err());
+  assert!(session.selection(&preview.token,&[]).is_err());
+  assert!(session.selection(&preview.token,&[audio[0],audio[0]]).is_err());
+  assert!(session.selection(&preview.token,&[9999]).is_err());
+  let selected=session.selection(&preview.token,&audio).unwrap();
+  // Replace source after preview. Native import still reads reviewed bytes.
+  zip(&path,&[("different.txt",b"replacement")]);
+  let result=session.commit(&h,cache.path(),selected).unwrap();
+  assert_eq!(result.media.iter().map(|m|m.title.as_str()).collect::<Vec<_>>(),vec!["2","10"]);
+  assert_eq!(result.audio_folders.len(),1);assert_eq!(result.audio_folders[0].folder,"one");assert_eq!(result.audio_folders[0].ids.len(),2);
+  assert!(result.books.is_empty());assert_eq!(result.ignored,4);assert!(result.failures.is_empty());
   assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(),0);
   rt.shutdown().unwrap();
  }
