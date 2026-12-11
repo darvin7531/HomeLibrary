@@ -55,3 +55,7 @@ In Devices > Shared library, open Shared details to edit the signed shared work 
 ## E4.7b automatic progress
 
 After pairing, enable automatic publication in Devices > LAN sync. Only newly saved checkpoint changes for already published editions are eligible. Native worker coalesces positions, processes up to eight distinct editions each minute, and signs the actual current durable checkpoint; ordinary LAN sync sends TXT records, and optional bookmark exchange sends other formats. Receiving never automatically changes local progress. Session-only opt-in, disabled after restart. Disabling or closing discards queued but unprocessed publication intents; local positions remain durable, an in-flight signature may finish. Manual Share position remains available for an immediate publication or an older saved position. Counters/errors are visible in Devices. No persistent queue or automatic final flush.
+
+## Android E5.1
+
+Same Tauri package and Svelte UI, native mobile entry point and app-private Runtime. Offline TXT/EPUB/FB2 import through Android document picker, catalog, reader, saved checkpoints and generic metadata. PDF/audio/network/pairing are not registered on Android yet; capabilities gate them. See [E5.1 build and limitations](../../docs/e5.md). Android build is not confirmed until the APK CI succeeds; real device/SAF/lifecycle tests remain required.

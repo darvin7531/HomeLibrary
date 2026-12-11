@@ -13,7 +13,9 @@ export interface OpenEbook extends OpenBook {chapters:Chapter[]}
 export interface PdfPage {page:number;pages:number;revision:number;png:string}
 export interface Metadata {title:string;author:string;description:string;revision:number}
 export interface LocalIdentity {library_id:string;profile_id:string;origin_id:string}
+export interface PlatformCapabilities {android:boolean;audio:boolean;pdf:boolean;sharing:boolean}
 export interface ClientPort {
+  platformCapabilities():Promise<PlatformCapabilities>;
   mediaMetadata(id:string):Promise<Metadata>;
   saveMediaMetadata(id:string,metadata:Metadata):Promise<Metadata>;
   localIdentity():Promise<LocalIdentity>;
@@ -34,6 +36,7 @@ export interface ClientPort {
   savePosition(editionId:string,byteOffset:number,expectedRevision:number):Promise<Position>;
 }
 export const client:ClientPort={
+  platformCapabilities:()=>invoke('platform_capabilities'),
   mediaMetadata:id=>invoke('media_metadata',{id}),
   saveMediaMetadata:(id,metadata)=>invoke('save_media_metadata',{id,metadata}),
   localIdentity:()=>invoke('local_identity'),
