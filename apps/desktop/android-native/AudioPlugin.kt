@@ -70,6 +70,15 @@ class AudioPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
+    fun availability(invoke: Invoke) {
+        main.post {
+            val result = app.tauri.plugin.JSObject()
+            result.put("available", PlaybackService.instance != null)
+            invoke.resolve(result)
+        }
+    }
+
+    @Command
     fun control(invoke: Invoke) {
         main.post {
             try {
