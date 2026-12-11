@@ -17,7 +17,7 @@ fn offline_media_import_deduplicates_and_restores_audio_checkpoint(){
  runtime.shutdown().unwrap();
  let mut lib=Library::open(root.path()).unwrap();
  let page=lib.local_media_page(Uuid::nil(),1).unwrap();
- assert_eq!(page.items,vec![checkpoint]);assert!(page.next.is_none());
+ assert_eq!(page.items,vec![checkpoint.clone()]);assert!(page.next.is_none());
  // Portable media backups are now supported; prove a full round-trip.
  let backup=source.path().join("backup");let restored=source.path().join("restored");
  let report=lib.backup(&backup).unwrap();
