@@ -8,6 +8,11 @@ use tauri_plugin_dialog::DialogExt;
 
 #[cfg(not(target_os="android"))]
 mod audio;
+#[cfg(target_os="android")]
+#[path="android_audio.rs"]
+mod audio;
+#[cfg(any(target_os="android",test))]
+mod android_audio_checkpoint;
 mod ebook;
 mod ebook_format;
 #[cfg(any(target_os="android",test))]
@@ -161,7 +166,7 @@ struct PlatformCapabilities{android:bool,audio:bool,pdf:bool,sharing:bool}
 #[tauri::command]
 fn platform_capabilities()->PlatformCapabilities{
     let android=cfg!(target_os="android");
-    PlatformCapabilities{android,audio:!android,pdf:true,sharing:!android}
+    PlatformCapabilities{android,audio:true,pdf:true,sharing:!android}
 }
 #[cfg(target_os="android")]
 #[tauri::command]
@@ -216,6 +221,7 @@ pub fn run(){
     let app=tauri::Builder::default()
         .plugin(tauri_plugin_fs::init())
         .plugin(pdf::init())
+        .plugin(audio::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app|{
             // App-private durable data, not Android cache or shared storage.
@@ -225,7 +231,7 @@ pub fn run(){
             app.manage(Desktop{owner:Mutex::new(Some(owner)),handle,ebook:Mutex::new(None),pdf:Mutex::new(None)});
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity])
+        .invoke_handler(tauri::generate_handler![platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,audio::audio_open,audio::audio_control,audio::audio_close,audio::audio_current,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity])
         .build(tauri::generate_context!()).expect("HomeLibrary Android startup failed");
     app.run(|app,event|{
         // Activity recreation is not an explicit application Exit. The

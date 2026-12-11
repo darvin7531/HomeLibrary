@@ -1,0 +1,98 @@
+package ru.vernoda.homelibrary.nativeaudio
+
+import android.app.Activity
+import android.content.ComponentName
+import android.os.Handler
+import android.os.Looper
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSObject
+import app.tauri.plugin.Plugin
+import com.google.common.util.concurrent.ListenableFuture
+
+@InvokeArg
+class AudioArgs {
+    var path: String = ""
+    var title: String = ""
+    var token: String = ""
+    var position: Long = 0
+    var action: String = "status"
+}
+
+@TauriPlugin
+class AudioPlugin(private val activity: Activity) : Plugin(activity) {
+    companion object {
+        private val main = Handler(Looper.getMainLooper())
+        private var controller: ListenableFuture<MediaController>? = null
+    }
+    private fun connect(onReady: () -> Unit, onFailure: () -> Unit) {
+        val existing = controller
+        if (existing != null && existing.isDone) {
+            try {
+                if (existing.get().isConnected && PlaybackService.instance != null) {
+                    onReady()
+                    return
+                }
+            } catch (_: Exception) { }
+            MediaController.releaseFuture(existing)
+            controller = null
+        }
+        val context = activity.applicationContext
+        val future = controller ?: MediaController.Builder(
+            context, SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        ).buildAsync().also { controller = it }
+        future.addListener({
+            try {
+                check(future.get().isConnected && PlaybackService.instance != null)
+                onReady()
+            } catch (_: Exception) {
+                if (controller === future) { MediaController.releaseFuture(future); controller = null }
+                onFailure()
+            }
+        }, { command -> main.post(command) })
+    }
+
+    @Command
+    fun open(invoke: Invoke) {
+        main.post {
+            try {
+                val args = invoke.parseArgs(AudioArgs::class.java)
+                connect({
+                    try {
+                        invoke.resolve(checkNotNull(PlaybackService.instance).open(args.path, args.title, args.token, args.position))
+                    } catch (_: Exception) { invoke.reject("Unable to prepare verified audio") }
+                }, { invoke.reject("Unable to connect Android media service") })
+            } catch (_: Exception) { invoke.reject("Unable to open Android audio") }
+        }
+    }
+
+    @Command
+    fun availability(invoke: Invoke) {
+        main.post {
+            val result = JSObject()
+            result.put("available", PlaybackService.instance != null)
+            invoke.resolve(result)
+        }
+    }
+
+    @Command
+    fun control(invoke: Invoke) {
+        main.post {
+            try {
+                val args = invoke.parseArgs(AudioArgs::class.java)
+                val service = checkNotNull(PlaybackService.instance)
+                val result = service.control(args.action, args.position)
+                if (args.action == "close") {
+                    controller?.let { MediaController.releaseFuture(it) }
+                    controller = null
+                    service.stopSelf()
+                }
+                invoke.resolve(result)
+            } catch (_: Exception) { invoke.reject("Android audio session unavailable or command rejected") }
+        }
+    }
+}

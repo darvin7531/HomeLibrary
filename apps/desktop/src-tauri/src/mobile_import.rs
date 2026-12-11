@@ -4,6 +4,7 @@ use crate::{CommandResult,err};
 const TXT_MAX:u64=16*1024*1024;
 const EBOOK_MAX:u64=64*1024*1024;
 const PDF_MAX:u64=256*1024*1024;
+const AUDIO_MAX:u64=2*1024*1024*1024;
 pub(super) struct Staged{_directory:tempfile::TempDir,pub path:PathBuf}
 fn checked_name(name:&str,txt:bool)->CommandResult<(&Path,u64)>{
  let path=Path::new(name);
@@ -16,8 +17,8 @@ fn checked_name(name:&str,txt:bool)->CommandResult<(&Path,u64)>{
  }
  let ext=path.extension().and_then(|e|e.to_str()).unwrap_or_default().to_ascii_lowercase();
  let limit=match (txt,ext.as_str()){
-  (true,"txt")=>TXT_MAX,(false,"epub"|"fb2")=>EBOOK_MAX,(false,"pdf")=>PDF_MAX,
-  _=>return Err("Only TXT, EPUB, FB2 and PDF are supported by this Android reader".into()),
+  (true,"txt")=>TXT_MAX,(false,"epub"|"fb2")=>EBOOK_MAX,(false,"pdf")=>PDF_MAX,(false,"mp3"|"m4b"|"m4a"|"ogg"|"flac"|"wav")=>AUDIO_MAX,
+  _=>return Err("Unsupported Android book or audio format".into()),
  };
  Ok((path,limit))
 }
@@ -37,7 +38,7 @@ pub(super) fn pick(app:&tauri::AppHandle,txt:bool)->CommandResult<Option<Staged>
  use tauri::Manager;
  use tauri_plugin_dialog::DialogExt;
  use tauri_plugin_fs::{FsExt,FilePath,OpenOptions};
- let extensions: &[&str]=if txt{&["txt"]}else{&["epub","fb2","pdf"]};
+ let extensions: &[&str]=if txt{&["txt"]}else{&["epub","fb2","pdf","mp3","m4b","m4a","ogg","flac","wav"]};
  let picked=app.dialog().file().add_filter("Books",extensions).blocking_pick_file();
  let Some(picked)=picked else{return Ok(None);};
  // Resolve the display name through Android's path resolver; content
@@ -65,7 +66,10 @@ mod tests{
   assert_eq!(checked_name("Book.PDF",false).unwrap().1,PDF_MAX);
   assert!(stage_reader(root.path(),"book.pdf",false,&b"%PDF-1.4"[..]).is_ok());
   assert!(checked_name("book.pdf",true).is_err());
-  assert!(checked_name("book.mp3",false).is_err());
+  assert_eq!(checked_name("book.mp3",false).unwrap().1,AUDIO_MAX);
+  assert!(checked_name("book.mp3",true).is_err());
+  assert!(checked_name("book.exe",false).is_err());
+  assert!(stage_reader(root.path(),"book.m4b",false,&b"audio fixture"[..]).is_ok());
  }
 
  #[test]fn staged_document_import_survives_temporary_file_removal_and_runtime_reopen(){
