@@ -269,3 +269,37 @@ impl Library{
   self.attach_shared_media(anchor,id)?;Ok(true)
  }
 }
+
+
+/// Native autosave intent, produced only after a successful local checkpoint.
+/// Not a remote resume or a coverage statement.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum ProgressIntent{
+ Txt{revision:i64},
+ Media(crate::media_bookmark::MediaPosition),
+}
+impl ProgressIntent{
+ pub fn revision(self)->u64{match self{Self::Txt{revision}=>revision.max(0) as u64,Self::Media(p)=>p.revision}}
+}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum AutoProgressResult{Published,NotShared,Superseded}
+impl Library{
+ /// Skip ordinary private files rather than implicitly publishing them.
+ /// Compare the actual durable revision before signing, under the owner.
+ pub fn auto_publish_progress(&mut self,anchor:EnrollmentAnchor,device:DeviceId,key:&SigningKey,id:Uuid,intent:ProgressIntent)->Result<AutoProgressResult>{
+  if !self.root.join("media/manifests").try_exists()?||self.media_store()?.get(id)?.is_none(){return Ok(AutoProgressResult::NotShared);}
+  let m=self.asset_manifest(anchor.clone(),id)?;
+  match intent{
+   ProgressIntent::Txt{revision}=>{
+    if m.format!=MediaFormat::Txt{return Err(Error::Invalid("automatic TXT position format mismatch".into()));}
+    if self.resume(&id.to_string())?.revision!=revision{return Ok(AutoProgressResult::Superseded);}
+    self.publish_txt_bookmark(anchor,device,key,id)?;
+   }
+   ProgressIntent::Media(observed)=>{
+    if self.media_position(anchor.clone(),id,observed.coordinate)?!=observed{return Ok(AutoProgressResult::Superseded);}
+    self.publish_media_bookmark(anchor,device,key,id,observed)?;
+   }
+  }
+  Ok(AutoProgressResult::Published)
+ }
+}
