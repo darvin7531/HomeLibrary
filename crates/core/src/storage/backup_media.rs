@@ -23,7 +23,11 @@ fn connect(path:&Path)->Result<Connection>{
 }
 fn has_archives(c:&Connection)->Result<bool>{
  let v:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
- if v==5{return Ok(false);}
+ if v==5{
+  let extra:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name IN ('archive_object','archive_member')",[],|r|r.get(0))?;
+  if extra!=0{return Err(bad("archive tables in legacy sidecar"));}
+  return Ok(false);
+ }
  let count:i64=c.query_row("SELECT (SELECT count(*) FROM archive_object)+(SELECT count(*) FROM archive_member)",[],|r|r.get(0))?;
  Ok(count!=0)
 }
