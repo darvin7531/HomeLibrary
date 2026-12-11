@@ -67,7 +67,7 @@
   {#if progressError}<p role="alert">{progressError}</p>{/if}
   <p>Настройка выключена после каждого перезапуска. При выключении или выходе необработанная очередь очищается, уже начатая операция может завершиться. Локальные позиции сохраняются в любом случае. Полученные закладки применяются только вручную.</p>
  </div>
- <p>После привязки загрузите сохранённые ключи. {android?'Подключитесь к Linux-устройству, на котором запущен приём соединений, по его IP:порту и подписанному публичному TLS-коду. Android пока инициирует обмен: журнал и закладки передаются в обе стороны, файлы скачиваются с Linux. Для обратной передачи файлов потребуется режим приёма соединений на Android.':'Приложение может самостоятельно создать TLS-сертификаты, а доверие к сертификату другого устройства проверяет по подписанному публичному коду.'} Данные не отправляются до явного запуска службы.</p>
+ <p>После привязки загрузите сохранённые ключи. {android?'Подключитесь к доверенному устройству по его IP:порту и подписанному публичному TLS-коду. Для передачи файлов в обоих направлениях запустите приём и обмен на обоих устройствах.':'Приложение может самостоятельно создать TLS-сертификаты, а доверие к сертификату другого устройства проверяет по подписанному публичному коду.'} Данные не отправляются до явного запуска службы.</p>
  {#if error}<div class="message error" role="alert">{error}<button onclick={()=>error=''} aria-label="Закрыть ошибку">×</button></div>{/if}
  {#if !status?.configured}
   {#if android}<p>Используйте кнопку загрузки сохранённых ключей в разделе привязки устройств.</p>{:else}
@@ -87,6 +87,7 @@
   <button class="secondary" disabled={busy} onclick={()=>void run('network_stop',{service:'all'})}>Остановить службы и выгрузить ключ</button>
   {#if !android}
   <label class="network-check"><input type="checkbox" bind:checked={manualTls} disabled={busy||status.running||status.listening}/> Ручные TLS-сертификаты (расширенный режим)</label>
+  {/if}
   {#if !manualTls}
    <div class="network-form">
     <button class="secondary" disabled={busy} onclick={generateOffer}>Создать / показать публичный TLS-код</button>
@@ -94,9 +95,7 @@
     <p>Передайте этот публичный код второму зарегистрированному устройству. Секретный ключ остаётся локально.</p>
    </div>
   {/if}
-  {/if}
   <div class="network-columns">
-   {#if !android}
    <div>
     <h3>Приём соединений</h3>
     <form class="network-form" onsubmit={e=>{e.preventDefault();void run(manualTls?'network_listen':'network_listen_auto',{bind});}}>
@@ -107,7 +106,6 @@
     {#if status.listener_error}<p role="alert">{status.listener_error}</p>{/if}
     <button class="secondary" disabled={busy||!status.listen_address} onclick={()=>void run('network_stop',{service:'listener'})}>Остановить приём</button>
    </div>
-   {/if}
    <div>
     <h3>Обмен с устройством</h3>
     <form class="network-form" onsubmit={e=>{e.preventDefault();start();}}>
