@@ -647,6 +647,9 @@ fn shared_metadata_concurrent_edits_resolve_and_auto_attach_preserves_progress()
     }
     let plan=SharedLibraryJoin{profile,local:eb.context,members:host.enrollment_members(anchor.clone()).unwrap()};
     guest.join_shared_library(anchor.clone(),&plan).unwrap();
+    let txt_path=source.path().join("auto.txt");std::fs::write(&txt_path,"automatic TXT attachment").unwrap();
+    let txt=host.import_txt(txt_path).unwrap();let txt_id=Uuid::parse_str(&txt.edition_id).unwrap();
+    host.publish_local_txt(anchor.clone(),ea.context.device,&ka,txt_id).unwrap();
     let local=host.import_local_media(&path).unwrap();
     let edition=local.id;
     let metadata=host.local_media_metadata(edition).unwrap();
@@ -655,18 +658,18 @@ fn shared_metadata_concurrent_edits_resolve_and_auto_attach_preserves_progress()
     assert_eq!(manifest.hash,local.hash);
     assert_eq!(host.publish_local_media(anchor.clone(),ea.context.device,&ka,edition).unwrap(),manifest);
     let list=host.shared_media_page(anchor.clone(),Uuid::nil(),32).unwrap();
-    assert_eq!(list.items.len(),1);assert!(list.items[0].local);
+    assert_eq!(list.items.len(),2);assert!(list.items.iter().all(|i|i.local));
     drop(host);drop(guest);
     let host=Runtime::start(a.path(),RuntimeConfig::default()).unwrap();
     let guest=Runtime::start(b.path(),RuntimeConfig::default()).unwrap();
-    let server_peer=LanPeer::new(host.handle(),anchor.clone(),ea.context.device,ka.clone()).unwrap();
-    let client=std::sync::Arc::new(LanPeer::new(guest.handle(),anchor.clone(),eb.context.device,kb.clone()).unwrap());
+    let server_peer=LanPeer::new(host.handle(),anchor.clone(),ea.context.device,ka).unwrap();
+    let client=std::sync::Arc::new(LanPeer::new(guest.handle(),anchor.clone(),eb.context.device,kb).unwrap());
     let (client_tls,server_tls)=tls(certs.path());
     let listener=LanListener::start(std::sync::Arc::new(server_peer),server_tls,"127.0.0.1:0".parse().unwrap()).unwrap();
     let endpoint=LanEndpoint{address:listener.local_addr(),name:ServerName::try_from("localhost").unwrap(),device:ea.context.device};
-    assert_eq!(client.sync_from(&client_tls,&endpoint).unwrap().inserted,2);
+    assert_eq!(client.sync_from(&client_tls,&endpoint).unwrap().inserted,4);
     let before=guest.handle().shared_media_page(anchor.clone(),Uuid::nil(),32).unwrap().wait().unwrap();
-    assert_eq!(before.items.len(),1);assert!(!before.items[0].available);
+    assert_eq!(before.items.len(),2);assert!(before.items.iter().all(|i|!i.available));
     assert!(guest.handle().attach_shared_media(anchor.clone(),edition).unwrap().wait().is_err());
     let h=host.handle();let g=guest.handle();
     let a0=h.shared_metadata(anchor.clone(),edition).unwrap().wait().unwrap();
@@ -683,7 +686,7 @@ fn shared_metadata_concurrent_edits_resolve_and_auto_attach_preserves_progress()
     assert_eq!(conflict,g.shared_metadata(anchor.clone(),edition).unwrap().wait().unwrap());
     assert!(conflict.conflicted());assert_eq!(conflict.titles,vec!["Guest title","Host title"]);
     let list=g.shared_media_page(anchor.clone(),Uuid::nil(),32).unwrap().wait().unwrap();
-    assert!(list.items[0].metadata_conflict);
+    assert!(list.items.iter().find(|i|i.edition==edition).unwrap().metadata_conflict);
     // Resolve only after reviewing both alternatives; the new signed patch
     // observes both competing field heads.
     let resolved=g.patch_shared_metadata(anchor.clone(),eb.context.device,[8;32],edition,conflict.token,
@@ -697,9 +700,11 @@ fn shared_metadata_concurrent_edits_resolve_and_auto_attach_preserves_progress()
         assert!(std::time::Instant::now()<deadline);thread::sleep(std::time::Duration::from_millis(20));
     };
     task.shutdown().unwrap();
-    assert_eq!(report.downloaded,1);assert_eq!(report.attached,1);
+    assert_eq!(report.downloaded,2);assert_eq!(report.attached,2);
+    assert_eq!(g.read_text(txt.edition_id.clone()).unwrap().wait().unwrap(),"automatic TXT attachment");
+    assert!(!g.auto_attach_asset(anchor.clone(),txt_id).unwrap().wait().unwrap());
     let list=g.shared_media_page(anchor.clone(),Uuid::nil(),32).unwrap().wait().unwrap();
-    assert!(list.items[0].local&&!list.items[0].metadata_conflict);
+    assert!(list.items.iter().all(|i|i.local&&!i.metadata_conflict));
     let received=g.local_media_metadata(edition).unwrap().wait().unwrap();
     assert_eq!(received.title,"Resolved title");assert_eq!(received.author,"Final author");assert!(received.description.is_empty());
     assert_eq!(h.shared_metadata(anchor.clone(),edition).unwrap().wait().unwrap(),resolved);
