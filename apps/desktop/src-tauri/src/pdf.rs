@@ -1,4 +1,4 @@
-//! Local PDF rasterization via fixed Poppler executables; no document scripts in WebView.
+//! Local PDF rasterization via Poppler (Linux) or PdfRenderer (Android); no document scripts in WebView.
 use super::{Desktop,CommandResult,blocking,handle,err};
 use base64::{Engine,engine::general_purpose::STANDARD};
 use homelibrary_core::local_media::{PdfCheckpoint,MAX_PDF_PAGES};
@@ -161,5 +161,21 @@ mod tests{
   pdf.extend(format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());fs::write(&path,pdf).unwrap();
   assert_eq!(page_count(&path).unwrap(),2);
   assert!(STANDARD.decode(render(&path,2).unwrap()).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+  // The same verified source and checkpoint APIs are used by both platforms.
+  use homelibrary_core::{Runtime,RuntimeConfig};
+  let root=tempfile::tempdir().unwrap();
+  let runtime=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=runtime.handle();
+  let item=h.import_local_media(path.clone()).unwrap().wait().unwrap();
+  let (_,stored)=h.local_pdf_source(item.id).unwrap().wait().unwrap();
+  assert_eq!(fs::read(&stored).unwrap(),fs::read(&path).unwrap());
+  let initial=h.pdf_checkpoint(item.id,2).unwrap().wait().unwrap();
+  let saved=h.save_pdf_checkpoint(item.id,PdfCheckpoint{page:2,pages:2,revision:initial.revision}).unwrap().wait().unwrap();
+  assert_eq!(saved.page,2);
+  runtime.shutdown().unwrap();
+  let runtime=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();
+  let h=runtime.handle();
+  let reopened=h.pdf_checkpoint(item.id,2).unwrap().wait().unwrap();
+  assert_eq!(reopened.page,2);assert_eq!(reopened.revision,saved.revision);
+  runtime.shutdown().unwrap();
  }
 }
