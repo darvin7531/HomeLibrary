@@ -32,6 +32,7 @@ mod pairing;
 mod auto_progress;
 
 struct Desktop {
+    root:std::path::PathBuf,
     backup:Mutex<()>,
     archive:Mutex<Option<archive_import::Session>>,
     owner: Mutex<Option<Runtime>>,
@@ -321,15 +322,15 @@ pub fn run(){
         .plugin(tauri_plugin_dialog::init())
         .setup(|app|{
             let root=backup_file::active_root(&app.path().app_data_dir()?).map_err(std::io::Error::other)?;
-            let owner=Runtime::start(root,RuntimeConfig::default())?;
+            let owner=Runtime::start(root.clone(),RuntimeConfig::default())?;
             let handle=owner.handle();
             let progress=auto_progress::AutoProgress::start(handle.clone())?;
-            app.manage(Desktop{backup:Mutex::new(()),archive:Mutex::new(None),owner:Mutex::new(Some(owner)),handle,player:Mutex::new(None),audio_worker:Mutex::new(None),ebook:Mutex::new(None),pdf:Mutex::new(None),network:Mutex::new(network::Network::default()),pairing:Mutex::new(()),progress});
+            app.manage(Desktop{root,backup:Mutex::new(()),archive:Mutex::new(None),owner:Mutex::new(Some(owner)),handle,player:Mutex::new(None),audio_worker:Mutex::new(None),ebook:Mutex::new(None),pdf:Mutex::new(None),network:Mutex::new(network::Network::default()),pairing:Mutex::new(()),progress});
             let worker=audio::AudioWorker::start(app.handle().clone()).map_err(std::io::Error::other)?;
             *app.state::<Desktop>().audio_worker.lock().unwrap_or_else(|e|e.into_inner())=Some(worker);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![backup_file::backup_export,backup_file::backup_restore,platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,import_audio_batch,preview_zip_archive,commit_zip_archive,cancel_zip_archive,audio_chapters,audiobook_create,audiobook_page,audiobook_get,audiobook_select,audio::audio_open,audio::audio_open_group,audio::audio_control,audio::audio_close,audio::audio_current,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity,network::network_status,network::network_load,network::network_listen,network::network_sync,network::network_stop,network::network_tls_offer,network::network_listen_auto,network::network_sync_auto,pairing::pairing_status,pairing::pairing_owner,pairing::pairing_guest,pairing::pairing_approve,pairing::pairing_join,pairing::pairing_connect,pairing::shared_publish,pairing::shared_catalog,pairing::shared_attach,pairing::shared_publish_txt,pairing::shared_attach_txt,pairing::shared_txt_bookmarks,pairing::shared_publish_bookmark,pairing::shared_apply_bookmark,pairing::shared_media_review,pairing::shared_media_publish_bookmark,pairing::shared_media_apply_bookmark,pairing::shared_metadata_review,pairing::shared_metadata_save,pairing::shared_metadata_apply,auto_progress::auto_progress_status,auto_progress::auto_progress_set])
+        .invoke_handler(tauri::generate_handler![backup_file::backup_export,backup_file::backup_restore,backup_file::backup_libraries,backup_file::backup_select_library,platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,import_audio_batch,preview_zip_archive,commit_zip_archive,cancel_zip_archive,audio_chapters,audiobook_create,audiobook_page,audiobook_get,audiobook_select,audio::audio_open,audio::audio_open_group,audio::audio_control,audio::audio_close,audio::audio_current,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity,network::network_status,network::network_load,network::network_listen,network::network_sync,network::network_stop,network::network_tls_offer,network::network_listen_auto,network::network_sync_auto,pairing::pairing_status,pairing::pairing_owner,pairing::pairing_guest,pairing::pairing_approve,pairing::pairing_join,pairing::pairing_connect,pairing::shared_publish,pairing::shared_catalog,pairing::shared_attach,pairing::shared_publish_txt,pairing::shared_attach_txt,pairing::shared_txt_bookmarks,pairing::shared_publish_bookmark,pairing::shared_apply_bookmark,pairing::shared_media_review,pairing::shared_media_publish_bookmark,pairing::shared_media_apply_bookmark,pairing::shared_metadata_review,pairing::shared_metadata_save,pairing::shared_metadata_apply,auto_progress::auto_progress_status,auto_progress::auto_progress_set])
         .build(tauri::generate_context!()).expect("HomeLibrary startup failed");
     app.run(|app,event|{
         if let tauri::RunEvent::Exit=event{
@@ -359,12 +360,12 @@ pub fn run(){
         .setup(|app|{
             // App-private durable data, not Android cache or shared storage.
             let root=backup_file::active_root(&app.path().app_data_dir()?).map_err(std::io::Error::other)?;
-            let owner=Runtime::start(root,RuntimeConfig::default())?;
+            let owner=Runtime::start(root.clone(),RuntimeConfig::default())?;
             let handle=owner.handle();
-            app.manage(Desktop{backup:Mutex::new(()),archive:Mutex::new(None),owner:Mutex::new(Some(owner)),handle,ebook:Mutex::new(None),pdf:Mutex::new(None)});
+            app.manage(Desktop{root,backup:Mutex::new(()),archive:Mutex::new(None),owner:Mutex::new(Some(owner)),handle,ebook:Mutex::new(None),pdf:Mutex::new(None)});
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![backup_file::backup_export,backup_file::backup_restore,platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,import_audio_batch,preview_zip_archive,commit_zip_archive,cancel_zip_archive,audio_chapters,audiobook_create,audiobook_page,audiobook_get,audiobook_select,audio::audio_open,audio::audio_open_group,audio::audio_control,audio::audio_close,audio::audio_current,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity])
+        .invoke_handler(tauri::generate_handler![backup_file::backup_export,backup_file::backup_restore,backup_file::backup_libraries,backup_file::backup_select_library,platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,import_audio_batch,preview_zip_archive,commit_zip_archive,cancel_zip_archive,audio_chapters,audiobook_create,audiobook_page,audiobook_get,audiobook_select,audio::audio_open,audio::audio_open_group,audio::audio_control,audio::audio_close,audio::audio_current,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity])
         .build(tauri::generate_context!()).expect("HomeLibrary Android startup failed");
     app.run(|app,event|{
         // Activity recreation is not an explicit application Exit. The
