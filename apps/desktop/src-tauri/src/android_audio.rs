@@ -58,7 +58,7 @@ fn next_chapter(token:&str,sequence:u64,duration:u64)->CommandResult<[String;5]>
  let path=path.to_str().ok_or("non-UTF-8 audio path")?.to_owned();
  let key=Uuid::new_v4().to_string();
  let result=[path,item.title.clone(),key.clone(),item.position_ms.to_string(),next.has_next().to_string()];
- *a=Active{token:key,item,handle:a.handle.clone(),sequence:0,group:Some(next)};
+ *a=Active{token:key,item,handle:a.handle.clone(),sequence:0,group:Some(next),progress:a.progress.clone()};
  Ok(result)
 }
 #[unsafe(no_mangle)]
@@ -141,7 +141,7 @@ fn open_source(app:&AppHandle,h:homelibrary_core::RuntimeHandle,item:homelibrary
  let title=item.title.clone();let position=item.position_ms;
  let path=path.to_str().ok_or("non-UTF-8 audio path")?;
  let has_next=group.as_ref().is_some_and(GroupCursor::has_next);
- *ACTIVE.lock().map_err(|_|"audio state unavailable")?=Some(Active{token:token.clone(),item,handle:h,sequence:0,group});
+ *ACTIVE.lock().map_err(|_|"audio state unavailable")?=Some(Active{token:token.clone(),item,handle:h,sequence:0,group,progress:Some(app.state::<crate::Desktop>().progress.queue())});
  let result=app.state::<AndroidAudio>().0.run_mobile_plugin::<Native>("open",Open{path,title:&title,token:&token,position,has_next,speed_percent:speed,sleep_remaining_ms:sleep}).map_err(err)
   .and_then(|n|ingest(n,true));
  if result.is_err(){
