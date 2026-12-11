@@ -170,6 +170,48 @@ fn extract<R:Read+Seek>(zip:&mut ZipArchive<R>,member:&Member,parent:&Path)->Com
  let mut extra=[0];if entry.read(&mut extra).map_err(err)?!=0{return Err(invalid("expanded length mismatch"));}
  out.sync_all().map_err(err)?;drop(out);Ok((dir,path))
 }
+/// Re-materialize just one verified member after a missing canonical object.
+/// The temporary member is owned by a lease until the core publishes it.
+/// A failed recovery never changes the catalog or overwrites corrupt bytes.
+pub(super) fn recover(h:&RuntimeHandle,id:Uuid,kind:homelibrary_core::archive::ArchiveReadKind)->CommandResult<bool>{
+ let Some(job)=h.archive_recovery(id,kind).map_err(err)?.wait().map_err(err)?else{return Ok(false);};
+ let mut file=std::fs::File::open(&job.archive_path).map_err(err)?;
+ let expected=preflight(&mut file)?;
+ let mut zip=ZipArchive::new(file).map_err(err)?;
+ let inventory=inspect(&mut zip,expected)?;
+ let m=&job.source.member;
+ let member=inventory.members.iter().find(|e|e.index==m.index as usize&&e.name==m.name&&e.size==m.bytes)
+  .ok_or("retained archive member does not match recorded identity")?;
+ let format=Path::new(&member.basename).extension().and_then(|e|e.to_str()).ok_or("missing archive member format")?;
+ if MediaFormat::from_extension(format).map_err(err)?!=m.format{return Err("retained archive member format mismatch".into());}
+ let (_lease,path)=extract(&mut zip,member,&job.staging_dir)?;
+ h.restore_archive_member(job.source,path).map_err(err)?.wait().map_err(err)?;
+ Ok(true)
+}
+fn retry_missing<T>(h:&RuntimeHandle,id:Uuid,kind:homelibrary_core::archive::ArchiveReadKind,mut open:impl FnMut()->CommandResult<T>)->CommandResult<T>{
+ match open(){
+  Ok(value)=>Ok(value),
+  Err(original)=>match recover(h,id,kind){
+   Ok(true)=>open(),
+   Ok(false)=>Err(original),
+   Err(recovery)=>Err(format!("{original}; archive recovery: {recovery}"))
+  }
+ }
+}
+pub(super) fn audio_source(h:&RuntimeHandle,id:Uuid)->CommandResult<(homelibrary_core::local_media::LocalMedia,PathBuf)>{
+ retry_missing(h,id,homelibrary_core::archive::ArchiveReadKind::Audio,||h.local_audio_source(id).map_err(err)?.wait().map_err(err))
+}
+pub(super) fn ebook_source(h:&RuntimeHandle,id:Uuid)->CommandResult<(homelibrary_core::local_media::LocalMedia,PathBuf)>{
+ retry_missing(h,id,homelibrary_core::archive::ArchiveReadKind::Ebook,||h.local_ebook_source(id).map_err(err)?.wait().map_err(err))
+}
+pub(super) fn pdf_source(h:&RuntimeHandle,id:Uuid)->CommandResult<(homelibrary_core::local_media::LocalMedia,PathBuf)>{
+ retry_missing(h,id,homelibrary_core::archive::ArchiveReadKind::Pdf,||h.local_pdf_source(id).map_err(err)?.wait().map_err(err))
+}
+pub(super) fn read_text(h:&RuntimeHandle,edition:&str)->CommandResult<String>{
+ let id=Uuid::parse_str(edition).map_err(err)?;
+ retry_missing(h,id,homelibrary_core::archive::ArchiveReadKind::Txt,||h.read_text(edition.to_owned()).map_err(err)?.wait().map_err(err))
+}
+
 #[cfg(test)]
 fn import(h:&RuntimeHandle,path:&Path,parent:&Path,title:String)->CommandResult<ArchiveImport>{
  let mut file=std::fs::File::open(path).map_err(err)?;
