@@ -62,4 +62,19 @@ mod tests{
   assert_eq!(std::fs::read_dir(root.path()).unwrap().count(),0);
   assert!(stage_reader(root.path(),"book.epub",false,&b"fixture"[..]).is_ok());
  }
+
+ #[test]fn staged_document_import_survives_temporary_file_removal_and_runtime_reopen(){
+  use homelibrary_core::{Runtime,RuntimeConfig};
+  let staging=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();
+  let staged=stage_reader(staging.path(),"Книга.txt",true,"abc🙂def".as_bytes()).unwrap();
+  let runtime=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=runtime.handle();
+  let book=h.import_txt(staged.path.clone()).unwrap().wait().unwrap();drop(staged);
+  assert_eq!(h.read_text(book.edition_id.clone()).unwrap().wait().unwrap(),"abc🙂def");
+  let saved=h.save_checkpoint(book.edition_id.clone(),7,0).unwrap().wait().unwrap();
+  runtime.shutdown().unwrap();
+  let runtime=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=runtime.handle();
+  assert_eq!(h.resume(book.edition_id.clone()).unwrap().wait().unwrap(),saved);
+  assert_eq!(h.read_text(book.edition_id).unwrap().wait().unwrap(),"abc🙂def");
+  runtime.shutdown().unwrap();
+ }
 }
