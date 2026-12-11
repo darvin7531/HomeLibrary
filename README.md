@@ -1,8 +1,10 @@
 # HomeLibrary
 
-Local-first personal library for Linux and Android. E0/E1 offline core accepted (G1/G2); E2 trust and replication work has begun. Not a released application.
+Local-first personal library for Linux and Android. E0/E1 offline core accepted (G1/G2). Linux functional slices through E4.7b merged; E5.1 Android offline reader in development. Not a released application.
 
 ## Current milestone
+
+Linux E4.7b: [desktop development notes](docs/e4.md), 374 successful core test entries at merged PR #71. Android E5.1: [mobile composition and build status](docs/e5.md). The following E0/E1/E2 details document historical acceptance milestones, not the current Linux feature set.
 
 G2 accepted at main `b985d75520472a59130254925adfa837ac5b6e23` (PR #46); [CI](https://github.com/darvin7531/HomeLibrary/actions/runs/48405357467) passed 340 standard test entries, zero Clippy warnings, v13 compatibility, 32,768-record and 663,552-edge workloads, six density and seven projection profiles. Standard SQLite v14; verified pre-upgrade backup required. Finite retained limits remain; diagnostic sealed archive copies do not replace original SQL rows. No automatic history pruning or unsupported downgrade. See [capacity and G2 evidence](docs/e1-capacity-default.md).
 
