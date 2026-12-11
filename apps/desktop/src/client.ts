@@ -6,8 +6,8 @@ export interface Position {byte_offset:number;revision:number}
 export interface OpenBook {text:string;position:Position}
 export interface MediaItem {id:string;title:string;format:string;bytes:number;position_ms:number;audio:boolean}
 export interface MediaPage {items:MediaItem[];next:string|null}
-export interface AudioStatus {id:string;title:string;position_ms:number;duration_ms:number|null;playing:boolean;ended:boolean}
-export type AudioAction='play'|'pause'|'seek'|'status';
+export interface AudioStatus {id:string;title:string;position_ms:number;duration_ms:number|null;playing:boolean;ended:boolean;speed_percent:number;sleep_remaining_ms:number|null}
+export type AudioAction='play'|'pause'|'seek'|'status'|'speed'|'sleep';
 export interface Chapter {title:string;byte_offset:number}
 export interface OpenEbook extends OpenBook {chapters:Chapter[]}
 export interface PdfPage {page:number;pages:number;revision:number;png:string}
@@ -30,7 +30,7 @@ export interface ClientPort {
   audioOpen(id:string):Promise<AudioStatus>;
   audioCurrent():Promise<AudioStatus|null>;
   audioClose():Promise<void>;
-  audioControl(action:AudioAction,positionMs?:number):Promise<AudioStatus>;
+  audioControl(action:AudioAction,positionMs?:number,value?:number):Promise<AudioStatus>;
   catalog(after:Cursor|null):Promise<Page>;
   importTxt():Promise<Book|null>;
   openTxt(editionId:string):Promise<OpenBook>;
@@ -52,7 +52,7 @@ export const client:ClientPort={
   audioOpen:id=>invoke('audio_open',{id}),
   audioCurrent:()=>invoke('audio_current'),
   audioClose:()=>invoke('audio_close'),
-  audioControl:(action,positionMs)=>invoke('audio_control',{action,positionMs:positionMs??null}),
+  audioControl:(action,positionMs,value)=>invoke('audio_control',{action,positionMs:positionMs??null,value:value??null}),
   catalog:after=>invoke('catalog_page',{after}),
   importTxt:()=>invoke('import_txt'),
   openTxt:editionId=>invoke('open_txt',{editionId}),
