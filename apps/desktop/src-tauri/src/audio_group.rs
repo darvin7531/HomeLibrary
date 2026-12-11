@@ -8,15 +8,11 @@ use uuid::Uuid;
 
 #[derive(Clone,Debug,Serialize,PartialEq,Eq)]
 pub(super) struct GroupCursor{
- pub id:UuidDto,pub current:u32,pub revision:u64,pub count:u32
+ pub id:String,pub current:u32,pub revision:u64,pub count:u32
 }
-// String DTO avoids requiring the uuid serde feature in the shell.
-#[derive(Clone,Debug,Serialize,PartialEq,Eq)]
-#[serde(transparent)]
-pub(super) struct UuidDto(String);
 impl GroupCursor{
- pub fn from_book(b:&Audiobook)->Self{Self{id:UuidDto(b.id.to_string()),current:b.current,revision:b.revision,count:b.chapters.len() as u32}}
- pub fn book_id(&self)->CommandResult<Uuid>{Uuid::parse_str(&self.id.0).map_err(err)}
+ pub fn from_book(b:&Audiobook)->Self{Self{id:b.id.to_string(),current:b.current,revision:b.revision,count:b.chapters.len() as u32}}
+ pub fn book_id(&self)->CommandResult<Uuid>{Uuid::parse_str(&self.id).map_err(err)}
  pub fn has_next(&self)->bool{self.current+1<self.count}
  fn checked_book(&self,h:&RuntimeHandle,item:Uuid)->CommandResult<Audiobook>{
   let b=h.audiobook(self.book_id()?).map_err(err)?.wait().map_err(err)?;
