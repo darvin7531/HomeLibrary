@@ -104,7 +104,7 @@ impl AutoProgress{
 impl Drop for AutoProgress{fn drop(&mut self){self.shutdown();}}
 #[tauri::command]
 pub(super) async fn auto_progress_status(app:AppHandle)->CommandResult<Status>{
- let state=app.state::<Desktop>();Ok(lock(&state.progress.state).status())
+ let state=app.state::<Desktop>();let status=lock(&state.progress.state).status();Ok(status)
 }
 #[tauri::command]
 pub(super) async fn auto_progress_set(app:AppHandle,enabled:bool)->CommandResult<Status>{
