@@ -73,7 +73,7 @@ impl Player{
   if let Some(bus)=self.pipeline.bus(){
    while let Some(msg)=bus.pop(){
     match msg.view(){
-     gst::MessageView::Error(e)=>{self.playing=false;let _=self.pipeline.set_state(gst::State::Paused);return Err(e.error().to_string());}
+     gst::MessageView::Error(e)=>{self.playing=false;self.advance_pending=false;let _=self.pipeline.set_state(gst::State::Paused);return Err(e.error().to_string());}
      gst::MessageView::Eos(..)=>{self.advance_pending=self.playing&&self.group.as_ref().is_some_and(GroupCursor::has_next);self.playing=false;self.ended=true;}
      _=>{}
     }
@@ -108,7 +108,7 @@ pub(super) async fn audio_open(app:AppHandle,id:String)->CommandResult<AudioStat
  let h=handle(&app);blocking(move||{
   let id=Uuid::parse_str(&id).map_err(err)?;
   with_player(&app,|slot,_,progress|{
-   if let Some(old)=slot.as_mut(){old.save_and_queue(&h,progress)?;}
+   if let Some(old)=slot.as_mut(){old.pipeline.set_state(gst::State::Paused).map_err(err)?;old.playing=false;old.advance_pending=false;old.save_and_queue(&h,progress)?;}
    let (item,path)=h.local_audio_source(id).map_err(err)?.wait().map_err(err)?;
    // Stop previous pipeline before acquiring a new output device.
    slot.take();
@@ -175,7 +175,7 @@ pub(super) async fn audio_control(app:AppHandle,action:String,position_ms:Option
   p.expire_sleep(h,progress)?;
   if action=="status"{if let Some(e)=p.advance_error.take(){return Err(e);}}
   match action.as_str(){
-   "play"=>{if p.ended{p.seek(0)?;p.ended=false;}p.pipeline.set_state(gst::State::Playing).map_err(err)?;p.playing=true;}
+   "play"=>{p.advance_pending=false;if p.ended{p.seek(0)?;p.ended=false;}p.pipeline.set_state(gst::State::Playing).map_err(err)?;p.playing=true;}
    "pause"=>{p.pipeline.set_state(gst::State::Paused).map_err(err)?;p.playing=false;p.advance_pending=false;p.save_and_queue(h,progress)?;}
    "seek"=>{p.seek(position_ms.ok_or("missing seek position")?)?;p.ended=false;p.advance_pending=false;}
    "speed"=>{p.set_speed(audio_controls::speed(value)?)?;}
