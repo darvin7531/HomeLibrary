@@ -47,7 +47,7 @@ impl Library{
    let page=ledger.signed_page(opid.origin,opid.seq-1,1).map_err(ledger_error)?;
    let proof=page.first().ok_or_else(||bad("missing signed work fact"))?;
    if decode_mixed(anchor.scope(),&proof.record).map_err(|e|Error::Integrity(e.to_string()))?!=*op{return Err(bad("work signature binding mismatch"));}
-   digest.update(opid.origin.as_bytes());digest.update(opid.seq.to_be_bytes());digest.update(&proof.signature);
+   digest.update(opid.origin.as_bytes());digest.update(opid.seq.to_be_bytes());digest.update(proof.signature);
   }
   let view=work.generations.get(&generation).ok_or_else(||bad("generation missing"))?;
   let alternatives=|field:Field|->Result<Vec<String>>{
@@ -69,6 +69,8 @@ impl Library{
  /// All enrolled devices can edit; concurrent valid changes remain explicit
  /// alternatives until a user reviews and resolves them.
  pub fn patch_shared_metadata(&mut self,anchor:EnrollmentAnchor,device:DeviceId,key:&SigningKey,id:Uuid,expected:[u8;32],desired:MediaMetadata)->Result<SharedMetadata>{
+  let local=Uuid::parse_str(&self.identity()?.origin_id).map_err(|_|bad("local origin"))?;
+  if !self.enrollment_members(anchor.clone())?.iter().any(|e|e.context.device==device&&e.context.origin==local&&e.context.device_key==key.verifying_key().to_bytes()){return Err(bad("not local enrolled signer"));}
   let desired=desired.checked()?;
   let current=self.metadata_review(&anchor,id)?;
   if current.metadata.token!=expected{return Err(bad("review changed; refresh before saving"));}
