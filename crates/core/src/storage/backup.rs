@@ -431,7 +431,7 @@ mod portable_media_tests{
  #[test]
  fn v2_refuses_retained_archive_provenance_without_claiming_success(){
   let dir=tempfile::tempdir().unwrap();let root=dir.path().join("live");
-  let lib=Library::open(&root).unwrap();
+  let mut lib=Library::open(&root).unwrap();
   let source=dir.path().join("01.mp3");fs::write(&source,b"audio").unwrap();
   let item=lib.import_local_media(&source).unwrap();
   let archive=dir.path().join("Book.zip");fs::write(&archive,[42u8;32]).unwrap();
