@@ -1,0 +1,47 @@
+//! Platform-independent guard for native decoder checkpoint samples.
+use crate::{CommandResult,err};
+use homelibrary_core::{RuntimeHandle,local_media::LocalMedia};
+
+pub(super) struct Active{
+ pub token:String,pub item:LocalMedia,pub handle:RuntimeHandle,pub sequence:u64
+}
+impl Active{
+ pub fn apply(&mut self,token:&str,sequence:u64,position:u64,duration:u64)->CommandResult<()>{
+  if self.token!=token{return Err("obsolete audio selection".into());}
+  if sequence==0||duration==0||duration>i64::MAX as u64||position>duration{return Err("invalid audio checkpoint".into());}
+  // A delayed sample must not undo a later seek or command response.
+  if sequence<=self.sequence{return Ok(());}
+  if position!=self.item.position_ms{
+   self.item=self.handle.save_audio_checkpoint(self.item.id,position,self.item.revision).map_err(err)?.wait().map_err(err)?;
+  }
+  self.sequence=sequence;
+  Ok(())
+ }
+}
+#[cfg(test)]
+mod tests{
+ use super::*;
+ use homelibrary_core::{Runtime,RuntimeConfig};
+ #[test]
+ fn native_samples_are_fenced_and_survive_runtime_reopen(){
+  let source=tempfile::tempdir().unwrap();
+  let path=source.path().join("audio.mp3");std::fs::write(&path,b"opaque test audio").unwrap();
+  let root=tempfile::tempdir().unwrap();
+  let runtime=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=runtime.handle();
+  let item=h.import_local_media(path).unwrap().wait().unwrap();let id=item.id;
+  let mut a=Active{token:"current".into(),item,handle:h,sequence:0};
+  a.apply("current",1,5000,10000).unwrap();
+  a.apply("current",3,1000,10000).unwrap(); // intentional rewind
+  a.apply("current",2,6000,10000).unwrap(); // late old sample
+  assert_eq!(a.item.position_ms,1000);
+  assert!(a.apply("obsolete",4,9000,10000).is_err());
+  assert!(a.apply("current",4,11000,10000).is_err());
+  assert_eq!(a.sequence,3);
+  a.apply("current",4,1500,10000).unwrap();
+  let rev=a.item.revision;drop(a);runtime.shutdown().unwrap();
+  let runtime=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=runtime.handle();
+  let (restored,_)=h.local_audio_source(id).unwrap().wait().unwrap();
+  assert_eq!(restored.position_ms,1500);assert_eq!(restored.revision,rev);
+  runtime.shutdown().unwrap();
+ }
+}
