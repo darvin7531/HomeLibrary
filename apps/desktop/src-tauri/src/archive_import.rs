@@ -410,6 +410,48 @@ mod tests{
   assert_eq!(std::fs::read_dir(root.path().join("media/partial")).unwrap().count(),0);
   rt.shutdown().unwrap();
  }
+ #[test]fn restores_from_alternate_zip_and_preserves_checkpoint(){
+  use homelibrary_core::archive::ArchiveReadKind;
+  let src=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();let cache=tempfile::tempdir().unwrap();
+  let rt=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=rt.handle();
+  let mut id=None;
+  for (name,member) in [("First.zip","disc/01.mp3"),("Second.zip","other/01.mp3")]{
+   let path=src.path().join(name);zip(&path,&[(member,b"same audio")]);
+   let staged=crate::mobile_import::stage_bounded(cache.path(),Path::new("archive.zip"),MAX_ARCHIVE,std::fs::File::open(&path).unwrap()).unwrap();
+   let session=Session::open(staged,name.into()).unwrap();let preview=session.preview();
+   let selection=session.selection(&preview.token,&[preview.members[0].index]).unwrap();
+   let result=session.commit(&h,cache.path(),selection,true).unwrap();
+   assert!(result.archive_retained);assert!(result.failures.is_empty());
+   let found=Uuid::parse_str(&result.media[0].id).unwrap();
+   if let Some(old)=id{assert_eq!(found,old);}else{id=Some(found);}
+  }
+  let id=id.unwrap();let saved=h.save_audio_checkpoint(id,123,0).unwrap().wait().unwrap();
+  let (_,original)=h.local_audio_source(id).unwrap().wait().unwrap();
+  std::fs::remove_file(&original).unwrap();
+  let first=h.archive_recovery(id,ArchiveReadKind::Audio).unwrap().wait().unwrap().unwrap();
+  let cursor=(first.source.object.hash,first.source.member.index);
+  let second=h.archive_recovery_after(id,ArchiveReadKind::Audio,Some(cursor)).unwrap().wait().unwrap().unwrap();
+  assert_ne!(first.source.object.hash,second.source.object.hash);
+  assert!(h.archive_recovery_after(id,ArchiveReadKind::Audio,Some((second.source.object.hash,second.source.member.index))).unwrap().wait().unwrap().is_none());
+  // Exercise native retry after a verified candidate fails parsing, by
+  // damaging its bytes after the recovery ticket was issued.
+  let raw=std::fs::read(&first.archive_path).unwrap();let mut broken=raw.clone();broken[0]^=1;
+  std::fs::write(&first.archive_path,&broken).unwrap();
+  assert!(recover_one(&h,first.clone()).is_err());
+  assert!(!original.exists());
+  assert_eq!(h.verified_archive_source(id,MediaFormat::Mp3).unwrap().wait().unwrap().unwrap().0,second.source);
+  let (actual,p)=audio_source(&h,id).unwrap();
+  assert_eq!(actual,saved);assert_eq!(p,original);assert_eq!(std::fs::read(&p).unwrap(),b"same audio");
+  assert_eq!(std::fs::read(&first.archive_path).unwrap(),broken);
+  // If neither source is usable, do not manufacture a canonical object.
+  std::fs::remove_file(&p).unwrap();
+  std::fs::remove_file(&second.archive_path).unwrap();
+  assert!(audio_source(&h,id).is_err());assert!(!p.exists());
+  // Recover once a healthy retained source becomes available again.
+  std::fs::write(&first.archive_path,raw).unwrap();
+  assert_eq!(audio_source(&h,id).unwrap().0,saved);
+  rt.shutdown().unwrap();
+ }
  #[test]fn rejects_forged_directory_count_and_truncation(){
   let src=tempfile::tempdir().unwrap();let path=src.path().join("Book.zip");
   zip(&path,&[("a.txt",b"a"),("b.txt",b"b")]);let mut data=std::fs::read(path).unwrap();let end=data.len()-22;
