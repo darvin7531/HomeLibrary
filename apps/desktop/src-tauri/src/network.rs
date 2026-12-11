@@ -180,7 +180,6 @@ mod tests{
 
 
 #[tauri::command]
-#[cfg(not(target_os="android"))]
 pub(super) async fn network_tls_offer(app:AppHandle)->CommandResult<String>{
  use base64::{Engine,engine::general_purpose::URL_SAFE_NO_PAD};
  blocking(move||{
@@ -191,7 +190,6 @@ pub(super) async fn network_tls_offer(app:AppHandle)->CommandResult<String>{
  }).await
 }
 #[tauri::command]
-#[cfg(not(target_os="android"))]
 pub(super) async fn network_listen_auto(app:AppHandle,bind:String)->CommandResult<NetworkStatus>{
  blocking(move||{
   let address:SocketAddr=bind.parse().map_err(err)?;
