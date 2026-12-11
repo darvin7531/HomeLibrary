@@ -298,7 +298,9 @@ mod tests{
   let mut zip=ZipArchive::new(file).unwrap();let inv=inspect(&mut zip,count).unwrap();
   let member=inv.members.iter().find(|m|m.index==source.member.index as usize).unwrap();
   let (_guard,extracted)=extract(&mut zip,member,cache.path()).unwrap();
-  assert_eq!(std::fs::read(extracted).unwrap(),b"chapter");
+  let bytes=std::fs::read(extracted).unwrap();assert_eq!(bytes,b"chapter");
+  use sha2::{Digest,Sha256};
+  let hash:[u8;32]=Sha256::digest(&bytes).into();assert_eq!(hash,source.member.hash);assert_eq!(bytes.len() as u64,source.member.bytes);
   drop(_guard);
   assert!(h.verified_archive_source(edition,MediaFormat::M4b).unwrap().wait().unwrap().is_none());
   assert!(result.books.is_empty());assert_eq!(result.ignored,4);assert!(result.failures.is_empty());
