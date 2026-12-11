@@ -8,7 +8,8 @@ export interface MediaItem {id:string;title:string;format:string;bytes:number;po
 export interface MediaPage {items:MediaItem[];next:string|null}
 export interface Audiobook {id:string;title:string;chapters:MediaItem[];current:number;revision:number}
 export interface AudiobookPage {items:Audiobook[];next:string|null}
-export interface AudioStatus {id:string;title:string;position_ms:number;duration_ms:number|null;playing:boolean;ended:boolean;speed_percent:number;sleep_remaining_ms:number|null}
+export interface AudioGroup {id:string;current:number;revision:number;count:number}
+export interface AudioStatus {id:string;title:string;position_ms:number;duration_ms:number|null;playing:boolean;ended:boolean;speed_percent:number;sleep_remaining_ms:number|null;group:AudioGroup|null}
 export type AudioAction='play'|'pause'|'seek'|'status'|'speed'|'sleep';
 export interface Chapter {title:string;byte_offset:number}
 export interface OpenEbook extends OpenBook {chapters:Chapter[]}
@@ -34,6 +35,7 @@ export interface ClientPort {
   audiobookGet(id:string):Promise<Audiobook>;
   audiobookSelect(id:string,current:number,expectedRevision:number):Promise<Audiobook>;
   audioOpen(id:string):Promise<AudioStatus>;
+  audioOpenGroup(id:string,target?:number,expectedRevision?:number):Promise<AudioStatus>;
   audioCurrent():Promise<AudioStatus|null>;
   audioClose():Promise<void>;
   audioControl(action:AudioAction,positionMs?:number,value?:number):Promise<AudioStatus>;
@@ -60,6 +62,7 @@ export const client:ClientPort={
   audiobookGet:id=>invoke('audiobook_get',{id}),
   audiobookSelect:(id,current,expectedRevision)=>invoke('audiobook_select',{id,current,expectedRevision}),
   audioOpen:id=>invoke('audio_open',{id}),
+  audioOpenGroup:(id,target,expectedRevision)=>invoke('audio_open_group',{id,target:target??null,expectedRevision:expectedRevision??null}),
   audioCurrent:()=>invoke('audio_current'),
   audioClose:()=>invoke('audio_close'),
   audioControl:(action,positionMs,value)=>invoke('audio_control',{action,positionMs:positionMs??null,value:value??null}),
