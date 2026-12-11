@@ -7,7 +7,7 @@ use std::{cmp::Ordering,path::Path};
 use uuid::Uuid;
 
 pub(super) const AUDIO_EXTENSIONS:&[&str]=&["mp3","m4b","m4a","ogg","flac","wav"];
-const MAX_BATCH:usize=128;
+pub(super) const MAX_BATCH:usize=128;
 pub(super) const AUDIO_MAX:u64=2*1024*1024*1024;
 
 #[derive(Serialize)]
@@ -70,7 +70,7 @@ pub(super) fn import_path(h:&RuntimeHandle,_:&str,path:std::path::PathBuf)->Comm
  if !meta.is_file()||meta.len()==0||meta.len()>AUDIO_MAX{return Err("audio must be a nonempty regular file up to 2 GiB".into());}
  h.import_local_media(path).map_err(err)?.wait().map_err(err)
 }
-#[cfg(test)]
+#[cfg(all(test,not(target_os="android")))]
 mod tests{
  use super::*;
  use homelibrary_core::{Runtime,RuntimeConfig};
@@ -88,6 +88,8 @@ mod tests{
   assert_eq!(result.selected,5);assert_eq!(result.duplicates,1);assert_eq!(result.failures.len(),2);
   assert_eq!(result.items.iter().map(|m|m.title.as_str()).collect::<Vec<_>>(),vec!["2","10"]);
   assert!(import_batch(&h,Vec::<(String,std::path::PathBuf)>::new(),import_path).is_err());
+  let over=(0..=MAX_BATCH).map(|i|(format!("{i}.mp3"),())).collect();
+  assert!(import_batch(&h,over,|_,_,_|panic!("oversized batch must not start import")).is_err());
   runtime.shutdown().unwrap();
   let runtime=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();
   assert_eq!(runtime.handle().local_media_page(Uuid::nil(),128).unwrap().wait().unwrap().items.len(),2);
