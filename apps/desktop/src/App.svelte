@@ -49,7 +49,7 @@
       const item=activeAudiobook?.chapters[activeAudiobook.current];
       if(item)remember({kind:'media',item});
       if(audioTimer===undefined)audioTimer=setInterval(()=>{if(audio&&!audioBusy)void audioCommand('status');},2500);
-    })().catch(e=>{audio=null;activeAudiobook=null;audioError=String(e);}).finally(()=>{audioBusy=false;});
+    })().catch(e=>{audioError=String(e);if(!String(e).includes('Audio chapter transition in progress')){audio=null;activeAudiobook=null;}}).finally(()=>{audioBusy=false;});
   }
   let audio=$state<AudioStatus|null>(null);
   let audioBusy=$state(false);
