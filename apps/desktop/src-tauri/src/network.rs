@@ -16,8 +16,10 @@ pub(super) struct Network{
  listener:Option<LanListener>,task:Option<LanSyncTask>,
 }
 #[derive(Deserialize)]
+#[cfg(not(target_os="android"))]
 pub(super) struct TrustInput{library:String,epoch:String,authority:String,authority_key:String,device:String}
 #[derive(Deserialize)]
+#[cfg(not(target_os="android"))]
 pub(super) struct EndpointInput{address:String,name:String,device:String,interval_seconds:u64,download_assets:bool,#[serde(default)] download_bookmarks:bool,#[serde(default)] auto_attach:bool}
 #[derive(Serialize)]
 pub(super) struct NetworkStatus{
@@ -64,10 +66,12 @@ impl Network{
  }
 }
 fn uuid(s:&str)->CommandResult<Uuid>{let id=Uuid::parse_str(s).map_err(err)?;if id.is_nil(){return Err("nil identity".into());}Ok(id)}
+#[cfg(not(target_os="android"))]
 fn public_key(s:&str)->CommandResult<[u8;32]>{
  if s.len()!=64||!s.bytes().all(|b|b.is_ascii_hexdigit()){return Err("authority key must be 64 hex characters".into());}
  let mut k=[0;32];for (i,b) in k.iter_mut().enumerate(){*b=u8::from_str_radix(&s[i*2..i*2+2],16).map_err(err)?;}Ok(k)
 }
+#[cfg(not(target_os="android"))]
 fn read_credential(path:&Path,max:usize,private:bool)->CommandResult<Vec<u8>>{
  let m=fs::symlink_metadata(path).map_err(err)?;
  if !m.is_file(){return Err("credential must be a regular file, not a symlink".into());}
@@ -77,6 +81,7 @@ fn read_credential(path:&Path,max:usize,private:bool)->CommandResult<Vec<u8>>{
  let mut data=Vec::new();file.take(max as u64+1).read_to_end(&mut data).map_err(err)?;
  if data.len()>max||data.is_empty(){return Err("credential size changed".into());}Ok(data)
 }
+#[cfg(not(target_os="android"))]
 fn choose(app:&AppHandle,label:&str,private:bool,max:usize)->CommandResult<Option<Vec<u8>>>{
  let picked=app.dialog().file().set_title(label).blocking_pick_file();
  picked.map(|p|{let path=p.into_path().map_err(err)?;read_credential(&path,max,private)}).transpose()
@@ -86,6 +91,7 @@ pub(super) async fn network_status(app:AppHandle)->CommandResult<NetworkStatus>{
  blocking(move||{let state=app.state::<Desktop>();let n=state.network.lock().map_err(|_|"network state unavailable")?;Ok(n.status())}).await
 }
 #[tauri::command]
+#[cfg(not(target_os="android"))]
 pub(super) async fn network_load(app:AppHandle,trust:TrustInput)->CommandResult<NetworkStatus>{
  let h=handle(&app);blocking(move||{
   let anchor=EnrollmentAnchor::new(Scope{library:uuid(&trust.library)?,epoch:uuid(&trust.epoch)?},AuthorityId(uuid(&trust.authority)?),public_key(&trust.authority_key)?).map_err(err)?;
@@ -106,6 +112,7 @@ pub(super) async fn network_load(app:AppHandle,trust:TrustInput)->CommandResult<
  }).await
 }
 #[tauri::command]
+#[cfg(not(target_os="android"))]
 pub(super) async fn network_listen(app:AppHandle,bind:String)->CommandResult<NetworkStatus>{
  blocking(move||{
   let address:SocketAddr=bind.parse().map_err(err)?;
@@ -121,6 +128,7 @@ pub(super) async fn network_listen(app:AppHandle,bind:String)->CommandResult<Net
  }).await
 }
 #[tauri::command]
+#[cfg(not(target_os="android"))]
 pub(super) async fn network_sync(app:AppHandle,endpoint:EndpointInput)->CommandResult<NetworkStatus>{
  blocking(move||{
   if !(5..=86400).contains(&endpoint.interval_seconds){return Err("interval must be 5–86400 seconds".into());}
@@ -152,7 +160,7 @@ pub(super) async fn network_stop(app:AppHandle,service:String)->CommandResult<Ne
   }Ok(n.status())
  }).await
 }
-#[cfg(test)]
+#[cfg(all(test,not(target_os="android")))]
 mod tests{
  use super::*;
  #[test]fn validates_credential_permissions_and_bounds(){
@@ -172,6 +180,7 @@ mod tests{
 
 
 #[tauri::command]
+#[cfg(not(target_os="android"))]
 pub(super) async fn network_tls_offer(app:AppHandle)->CommandResult<String>{
  use base64::{Engine,engine::general_purpose::URL_SAFE_NO_PAD};
  blocking(move||{
@@ -182,6 +191,7 @@ pub(super) async fn network_tls_offer(app:AppHandle)->CommandResult<String>{
  }).await
 }
 #[tauri::command]
+#[cfg(not(target_os="android"))]
 pub(super) async fn network_listen_auto(app:AppHandle,bind:String)->CommandResult<NetworkStatus>{
  blocking(move||{
   let address:SocketAddr=bind.parse().map_err(err)?;
