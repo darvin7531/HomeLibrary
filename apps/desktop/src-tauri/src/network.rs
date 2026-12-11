@@ -146,7 +146,7 @@ pub(super) async fn network_stop(app:AppHandle,service:String)->CommandResult<Ne
   match service.as_str(){
    "sync"=>{if let Some(task)=n.task.take(){task.shutdown().map_err(err)?;}},
    "listener"=>{if let Some(l)=n.listener.take(){l.shutdown().map_err(err)?;}},
-   "all"=>n.shutdown()?,
+   "all"=>{state.progress.disable();n.shutdown()?;},
    _=>return Err("unknown network service".into()),
   }Ok(n.status())
  }).await
