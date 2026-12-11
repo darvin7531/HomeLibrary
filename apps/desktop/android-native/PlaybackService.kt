@@ -3,6 +3,8 @@ package ru.vernoda.homelibrary.nativeaudio
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -37,6 +39,7 @@ class PlaybackService : MediaSessionService() {
     private var token: String? = null
     private var sequence = 0L
     private var lastError: String? = null
+    private var sleepDeadline: Long? = null
     private val saving = AtomicBoolean(false)
     private var dirty = false
     private var pending: Snapshot? = null
@@ -44,6 +47,7 @@ class PlaybackService : MediaSessionService() {
 
     private val tick = object : Runnable {
         override fun run() {
+            expireSleep()
             if (player.isPlaying || dirty) enqueueCheckpoint()
             handler.postDelayed(this, 2500)
         }
@@ -81,6 +85,25 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession = session
+
+    // elapsedRealtime includes screen-off and device sleep; the playing
+    // service holds Media3's local wake lock. No WebView timer is needed.
+    private val sleepAction = Runnable { expireSleep() }
+    private fun setSleep(minutes: Long) {
+        require(minutes in listOf(0L, 5L, 10L, 15L, 30L, 45L, 60L))
+        handler.removeCallbacks(sleepAction)
+        sleepDeadline = if (minutes == 0L) null else SystemClock.elapsedRealtime() + minutes * 60_000L
+        sleepDeadline?.let { handler.postDelayed(sleepAction, (it - SystemClock.elapsedRealtime()).coerceAtLeast(0L)) }
+    }
+    private fun expireSleep() {
+        val deadline = sleepDeadline ?: return
+        if (SystemClock.elapsedRealtime() >= deadline) {
+            setSleep(0)
+            player.pause()
+            dirty = true
+            enqueueCheckpoint()
+        }
+    }
 
     private fun snapshot(): Snapshot? {
         val key = token ?: return null
@@ -127,6 +150,8 @@ class PlaybackService : MediaSessionService() {
         sequence = 0
         pending = null
         lastError = null
+        setSleep(0)
+        player.playbackParameters = PlaybackParameters.DEFAULT
         token = key
         player.setMediaItem(
             MediaItem.Builder().setMediaId(key).setUri(Uri.fromFile(file))
@@ -137,6 +162,7 @@ class PlaybackService : MediaSessionService() {
     }
     internal fun control(action: String, position: Long): JSObject {
         require(token != null)
+        expireSleep()
         if (action != "status" && action != "pause" && action != "close" && lastError != null)
             throw IllegalStateException(lastError)
         when (action) {
@@ -146,11 +172,17 @@ class PlaybackService : MediaSessionService() {
                 require(player.duration > 0 && position in 0..player.duration)
                 player.seekTo(position)
             }
+            "speed" -> {
+                require(position in listOf(50L, 75L, 100L, 125L, 150L, 175L, 200L, 250L, 300L))
+                player.playbackParameters = PlaybackParameters(position.toFloat() / 100f, 1f)
+            }
+            "sleep" -> setSleep(position)
             "status" -> Unit
             else -> throw IllegalArgumentException("Invalid audio action")
         }
         val result = status()
         if (action == "close") {
+            setSleep(0)
             token = null
             pending = null
             player.clearMediaItems()
@@ -167,12 +199,15 @@ class PlaybackService : MediaSessionService() {
             put("duration_ms", snap?.duration ?: org.json.JSONObject.NULL)
             put("playing", player.playWhenReady && player.playbackState != Player.STATE_ENDED)
             put("ended", player.playbackState == Player.STATE_ENDED)
+            put("speed_percent", (player.playbackParameters.speed * 100f).toLong())
+            put("sleep_remaining_ms", sleepDeadline?.let { (it - SystemClock.elapsedRealtime()).coerceAtLeast(0L) } ?: org.json.JSONObject.NULL)
             put("error", lastError ?: org.json.JSONObject.NULL)
         }
     }
 
     override fun onDestroy() {
         handler.removeCallbacks(tick)
+        handler.removeCallbacks(sleepAction)
         // Best effort final sample; the periodic commits do not rely on onDestroy.
         enqueueCheckpoint()
         instance = null

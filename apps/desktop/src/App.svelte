@@ -1,5 +1,6 @@
 <script lang="ts">
   import {onMount} from 'svelte';
+  import {AUDIO_SPEEDS,SLEEP_MINUTES,SKIP_SECONDS,DEFAULT_AUDIO_PREFERENCES,readAudioPreferences,writeAudioPreferences,normalizeAudioPreferences,skipTarget,type AudioPreferences} from './audio-preferences';
   import NetworkPanel from './NetworkPanel.svelte';
   import PairingPanel from './PairingPanel.svelte';
   import SharedCatalogPanel from './SharedCatalogPanel.svelte';
@@ -15,6 +16,18 @@
   let mediaCursor=$state<string|null>(null);
   let audio=$state<AudioStatus|null>(null);
   let audioBusy=$state(false);
+  let audioPreferences=$state<AudioPreferences>({...DEFAULT_AUDIO_PREFERENCES});
+  let audioPreferencesWarning=$state('');
+  function setSkip(direction:'back'|'forward',seconds:number){
+    const next=normalizeAudioPreferences({...$state.snapshot(audioPreferences),[direction]:seconds});
+    audioPreferences=next;
+    audioPreferencesWarning=writeAudioPreferences(next)?'':'Интервал изменён только для текущего запуска: сохранение недоступно.';
+  }
+  function skipAudio(direction:'back'|'forward'){
+    if(!audio)return;
+    const target=skipTarget(audio.position_ms,audio.duration_ms,audioPreferences[direction],direction);
+    if(target!==null)void audioCommand('seek',target);
+  }
   let audioError=$state('');
   let audioTimer:ReturnType<typeof setInterval>|undefined;
   let filter=$state<'all'|'text'|'audio'>('all');
@@ -84,14 +97,15 @@
   onMount(()=>{
     recents=readRecent();
     readerSettings=readReaderSettings();
+    audioPreferences=readAudioPreferences();
     void action(async()=>{platform=await client.platformCapabilities();await load(true);if(platform.android&&platform.audio){audio=await client.audioCurrent();}});
     audioTimer=setInterval(()=>{if(audio&&!audioBusy)void audioCommand('status');},2500);
     return ()=>{if(audioTimer!==undefined)clearInterval(audioTimer);};
   });
-  async function audioCommand(command:AudioAction,position?:number){
+  async function audioCommand(command:AudioAction,position?:number,value?:number){
     if(audioBusy||!audio)return;
     audioBusy=true;audioError='';
-    try{audio=await client.audioControl(command,position);}
+    try{audio=await client.audioControl(command,position,value);}
     catch(e){audioError=String(e);if(command==='status'&&audioTimer!==undefined){clearInterval(audioTimer);audioTimer=undefined;}}
     finally{audioBusy=false;}
   }
@@ -354,12 +368,39 @@
       <section class="mini-player" aria-label="Аудиоплеер">
         <div class="player-title"><strong>{audio.title}</strong><small>{time(audio.position_ms)} / {audio.duration_ms===null?'—':time(audio.duration_ms)}</small></div>
         <div class="player-controls">
-          <button class="secondary" disabled={audioBusy} onclick={()=>void audioCommand('seek',Math.max(0,(audio?.position_ms??0)-15000))}>−15 с</button>
+          <button class="secondary" disabled={audioBusy||audio.duration_ms===null} onclick={()=>skipAudio('back')}>−{audioPreferences.back} с</button>
           <button class="primary" disabled={audioBusy} onclick={()=>void audioCommand(audio?.playing?'pause':'play')}>{audio.playing?'Пауза':'Играть'}</button>
-          <button class="secondary" disabled={audioBusy||audio.duration_ms===null} onclick={()=>void audioCommand('seek',Math.min(audio?.duration_ms??0,(audio?.position_ms??0)+15000))}>+15 с</button>
+          <button class="secondary" disabled={audioBusy||audio.duration_ms===null} onclick={()=>skipAudio('forward')}>+{audioPreferences.forward} с</button>
           <button class="secondary" disabled={audioBusy} onclick={closeAudio}>Закрыть</button>
         </div>
         <input aria-label="Позиция аудио" type="range" min="0" max={audio.duration_ms??1} value={audio.position_ms} disabled={audioBusy||audio.duration_ms===null} onchange={(e)=>void audioCommand('seek',Number(e.currentTarget.value))}/>
+        <details class="audio-options">
+          <summary>Скорость {audio.speed_percent/100}× · {audio.sleep_remaining_ms===null?'Таймер выключен':'Сон через '+time(audio.sleep_remaining_ms)}</summary>
+          <div class="audio-settings-grid">
+            <label>Скорость
+              <select value={audio.speed_percent} disabled={audioBusy||audio.duration_ms===null} onchange={(e)=>void audioCommand('speed',undefined,Number(e.currentTarget.value))}>
+                {#each AUDIO_SPEEDS as percent}<option value={percent}>{percent/100}×</option>{/each}
+              </select>
+            </label>
+            <label>Таймер сна
+              <select value="" disabled={audioBusy} onchange={(e)=>{const v=e.currentTarget.value;if(v!=='')void audioCommand('sleep',undefined,Number(v));e.currentTarget.value='';}}>
+                <option value="" disabled>Установить…</option>
+                {#each SLEEP_MINUTES as minutes}<option value={minutes}>{minutes===0?'Выключить':minutes+' мин'}</option>{/each}
+              </select>
+            </label>
+            <label>Назад
+              <select value={audioPreferences.back} onchange={(e)=>setSkip('back',Number(e.currentTarget.value))}>
+                {#each SKIP_SECONDS as seconds}<option value={seconds}>{seconds} с</option>{/each}
+              </select>
+            </label>
+            <label>Вперёд
+              <select value={audioPreferences.forward} onchange={(e)=>setSkip('forward',Number(e.currentTarget.value))}>
+                {#each SKIP_SECONDS as seconds}<option value={seconds}>{seconds} с</option>{/each}
+              </select>
+            </label>
+          </div>
+          {#if audioPreferencesWarning}<p role="status">{audioPreferencesWarning}</p>{/if}
+        </details>
       </section>
     {/if}
     {#if busy}<div class="activity" role="status">Выполняется операция…</div>{/if}
@@ -367,6 +408,11 @@
 </div>
 
 <style>
+  .audio-options{grid-column:1/-1;font-size:13px;min-width:0}
+  .audio-options summary{cursor:pointer}
+  .audio-settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr));gap:8px;margin-top:8px}
+  .audio-settings-grid label{display:grid;gap:4px;color:var(--muted)}
+  .audio-settings-grid select{font:inherit;color:inherit;background:var(--surface);border:1px solid var(--border);border-radius:6px;min-height:44px;width:100%;min-width:0}
   .reader-settings{margin:12px 0;padding:12px;border:1px solid var(--border);border-radius:8px}
   .reader-settings summary{cursor:pointer;font-size:14px}
   .reader-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:10px;margin-top:12px;align-items:end}

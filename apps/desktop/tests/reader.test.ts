@@ -55,3 +55,27 @@ test('reading typography does not change exact UTF-8 resume or chapter coordinat
  normalizeReaderSettings({theme:'sepia',font:'mono',size:32,spacing:2.2,width:'narrow'});
  assert.deepEqual(pageStarts(text,pos,2400,[0,15]),before);
 });
+
+import {DEFAULT_AUDIO_PREFERENCES,AUDIO_PREFERENCES_KEY,normalizeAudioPreferences,parseAudioPreferences,readAudioPreferences,writeAudioPreferences,skipTarget} from '../src/audio-preferences.ts';
+test('audio skip preferences are independent and bounded',()=>{
+ assert.deepEqual(normalizeAudioPreferences({back:5,forward:60}),{back:5,forward:60});
+ assert.deepEqual(normalizeAudioPreferences({back:'5',forward:999}),DEFAULT_AUDIO_PREFERENCES);
+ assert.deepEqual(parseAudioPreferences('x'),DEFAULT_AUDIO_PREFERENCES);
+ assert.deepEqual(parseAudioPreferences(' '.repeat(1025)),DEFAULT_AUDIO_PREFERENCES);
+ const data=new Map<string,string>();
+ const store={getItem:(key:string)=>data.get(key)??null,setItem:(key:string,value:string)=>{data.set(key,value);}};
+ assert.equal(writeAudioPreferences({back:10,forward:45},store),true);
+ assert.equal(data.has(AUDIO_PREFERENCES_KEY),true);
+ assert.deepEqual(readAudioPreferences(store),{back:10,forward:45});
+ const denied={getItem:()=>{throw new Error('denied');},setItem:()=>{throw new Error('denied');}};
+ assert.deepEqual(readAudioPreferences(denied),DEFAULT_AUDIO_PREFERENCES);
+ assert.equal(writeAudioPreferences({back:5,forward:60},denied),false);
+});
+test('audio skip clamps to actual decoder duration without manufacturing unknown bounds',()=>{
+ assert.equal(skipTarget(2000,100000,15,'back'),0);
+ assert.equal(skipTarget(99000,100000,60,'forward'),100000);
+ assert.equal(skipTarget(30000,100000,5,'back'),25000);
+ assert.equal(skipTarget(30000,100000,30,'forward'),60000);
+ assert.equal(skipTarget(30000,null,15,'forward'),null);
+ assert.equal(skipTarget(NaN,100000,15,'back'),null);
+});
