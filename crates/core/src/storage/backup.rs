@@ -382,3 +382,68 @@ mod capture_fault_tests {
         assert!(lib.list().unwrap().is_empty());
     }
 }
+
+
+#[cfg(test)]
+mod portable_media_tests{
+ use super::*;
+ use crate::{Library,local_media::{MediaMetadata,EbookCheckpoint,PdfCheckpoint}};
+ #[test]
+ fn v2_round_trip_preserves_media_ids_metadata_and_all_local_coordinates(){
+  let dir=tempfile::tempdir().unwrap();
+  let root=dir.path().join("live");let snapshot=dir.path().join("snapshot");let restored=dir.path().join("restored");
+  let mut lib=Library::open(&root).unwrap();let identity=lib.identity().unwrap();
+  let mut files=Vec::new();
+  for (name,bytes) in [("01.mp3",b"chapter one".as_slice()),("02.mp3",b"chapter two"),("Book.fb2",b"<FictionBook/>"),("Book.pdf",b"%PDF-1.4 fixture")]{
+   let path=dir.path().join(name);fs::write(&path,bytes).unwrap();files.push(lib.import_local_media(&path).unwrap());
+  }
+  let txt=dir.path().join("Notes.txt");fs::write(&txt,b"hello world").unwrap();let txt=lib.import_txt(&txt).unwrap();
+  let txt_position=lib.save_checkpoint(&txt.edition_id,5,0).unwrap();
+  let audio=lib.save_audio_checkpoint(files[0].id,1234,0).unwrap();
+  let metadata=lib.save_local_media_metadata(files[0].id,MediaMetadata{title:"New title".into(),author:"Author".into(),description:"Description".into(),revision:0}).unwrap();
+  let ebook=lib.save_ebook_checkpoint(files[2].id,EbookCheckpoint{fingerprint:[42;32],text_len:100,byte_offset:20,revision:0}).unwrap();
+  let pdf=lib.save_pdf_checkpoint(files[3].id,PdfCheckpoint{page:3,pages:10,revision:0}).unwrap();
+  let group=lib.create_audiobook("Book".into(),vec![files[0].id,files[1].id]).unwrap();
+  let group=lib.select_audiobook_chapter(group.id,1,0).unwrap();
+  let report=lib.backup(&snapshot).unwrap();
+  assert_eq!(report.books,1);assert_eq!(Format::read(&snapshot).unwrap().header(),MEDIA_HEADER);
+  assert_eq!(Library::verify_backup(&snapshot).unwrap(),report);
+  assert!(Library::open(&snapshot).is_err());
+  lib.save_audio_checkpoint(audio.id,2345,audio.revision).unwrap();
+  Library::restore_backup(&snapshot,&restored).unwrap();
+  let copy=Library::open(&restored).unwrap();
+  assert_ne!(copy.identity().unwrap().origin_id,identity.origin_id);
+  assert_eq!(copy.resume(&txt.edition_id).unwrap(),txt_position);
+  assert_eq!(copy.local_audio_source(audio.id).unwrap().0.position_ms,audio.position_ms);
+  assert_eq!(copy.local_media_metadata(audio.id).unwrap(),metadata);
+  assert_eq!(copy.ebook_checkpoint(files[2].id,[42;32],100).unwrap(),ebook);
+  assert_eq!(copy.pdf_checkpoint(files[3].id,10).unwrap(),pdf);
+  assert_eq!(copy.audiobook(group.id).unwrap(),group);
+  for item in &files{
+   let h=item.hash.iter().map(|b|format!("{b:02x}")).collect::<String>();
+   assert_eq!(digest(&restored.join("media/objects").join(&h)).unwrap(),(item.bytes,h));
+  }
+  // Independent snapshot fails verification when a required object disappears.
+  let hash=files[1].hash.iter().map(|b|format!("{b:02x}")).collect::<String>();
+  fs::remove_file(snapshot.join("media/objects").join(hash)).unwrap();
+  assert!(Library::verify_backup(&snapshot).is_err());
+ }
+ #[test]
+ fn v2_refuses_missing_objects_shared_partials_and_unknown_sidecar(){
+  let dir=tempfile::tempdir().unwrap();let root=dir.path().join("live");
+  let mut lib=Library::open(&root).unwrap();
+  let source=dir.path().join("01.mp3");fs::write(&source,b"audio").unwrap();let item=lib.import_local_media(&source).unwrap();
+  let (_,object)=lib.local_audio_source(item.id).unwrap();
+  fs::write(root.join("media/partial/unfinished"),b"partial").unwrap();
+  assert!(lib.backup(dir.path().join("partial")).is_err());
+  fs::remove_file(root.join("media/partial/unfinished")).unwrap();
+  fs::remove_file(&object).unwrap();
+  let failed=dir.path().join("missing");assert!(lib.backup(&failed).is_err());
+  assert!(!failed.join(MANIFEST).exists());assert!(Library::open(&failed).is_err());
+  lib.import_local_media(&source).unwrap();
+  let c=rusqlite::Connection::open(root.join(backup_media::DB)).unwrap();
+  c.pragma_update(None,"user_version",6).unwrap();drop(c);
+  let failed=dir.path().join("unsupported");assert!(lib.backup(&failed).is_err());
+  assert!(!failed.join(MANIFEST).exists());
+ }
+}
