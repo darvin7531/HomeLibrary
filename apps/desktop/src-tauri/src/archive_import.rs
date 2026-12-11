@@ -166,6 +166,22 @@ mod tests{
   assert!(h.list_page(None,64).unwrap().wait().unwrap().books.is_empty());
   rt.shutdown().unwrap();
  }
+ #[test]fn corrupted_member_is_reported_without_discarding_success(){
+  let src=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();let cache=tempfile::tempdir().unwrap();
+  let path=src.path().join("Book.zip");
+  zip(&path,&[("a.txt",b"unique-corrupt-payload"),("b.txt",b"good")]);
+  let mut raw=std::fs::read(&path).unwrap();
+  let marker=b"unique-corrupt-payload";
+  let offset=raw.windows(marker.len()).position(|v|v==marker).unwrap();
+  raw[offset]^=1;std::fs::write(&path,raw).unwrap();
+  let rt=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=rt.handle();
+  let result=import(&h,&path,cache.path(),"Book".into()).unwrap();
+  assert_eq!(result.books.len(),1);assert_eq!(result.failures.len(),1);
+  assert_eq!(result.failures[0].filename,"a.txt");
+  assert_eq!(h.read_text(result.books[0].edition_id.clone()).unwrap().wait().unwrap(),"good");
+  assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(),0);
+  rt.shutdown().unwrap();
+ }
  #[test]fn rejects_forged_directory_count_and_truncation(){
   let src=tempfile::tempdir().unwrap();let path=src.path().join("Book.zip");
   zip(&path,&[("a.txt",b"a"),("b.txt",b"b")]);let mut data=std::fs::read(path).unwrap();let end=data.len()-22;
