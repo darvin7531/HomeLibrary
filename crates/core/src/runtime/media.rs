@@ -45,3 +45,13 @@ impl RuntimeHandle{
   self.submit(Lane::Bulk,move|lib|lib.attach_shared_media(anchor,id))
  }
 }
+
+impl RuntimeHandle{
+ pub fn publish_local_txt(&self,anchor:EnrollmentAnchor,device:DeviceId,seed:[u8;32],id:Uuid)->Result<Ticket<AssetManifest>>{
+  let key=SigningKey::from_bytes(&seed);
+  self.submit(Lane::Bulk,move|lib|lib.publish_local_txt(anchor,device,&key,id))
+ }
+ pub fn attach_manifest_txt(&self,anchor:EnrollmentAnchor,id:Uuid)->Result<Ticket<crate::Book>>{
+  self.submit(Lane::Bulk,move|lib|lib.attach_manifest_txt(anchor,id))
+ }
+}
