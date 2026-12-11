@@ -4,7 +4,7 @@
   import NetworkPanel from './NetworkPanel.svelte';
   import PairingPanel from './PairingPanel.svelte';
   import SharedCatalogPanel from './SharedCatalogPanel.svelte';
-  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioImportBatch,type ArchiveImport,type Audiobook,type AudioStatus,type EmbeddedChapters,type AudioAction,type Chapter,type PdfPage,type Metadata,type LocalIdentity,type PlatformCapabilities} from './client';
+  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioImportBatch,type ArchiveImport,type ArchivePreview,type Audiobook,type AudioStatus,type EmbeddedChapters,type AudioAction,type Chapter,type PdfPage,type Metadata,type LocalIdentity,type PlatformCapabilities} from './client';
   import {pageStarts,PAGE_CHARS,type PageStart} from './reader';
   import {readRecent,writeRecent,touchRecent,recentKey,type Recent} from './recent';
   import {DEFAULT_READER_SETTINGS,READER_FONTS,READER_WIDTHS,READER_SIZES,READER_SPACINGS,normalizeReaderSettings,readReaderSettings,writeReaderSettings,type ReaderSettings} from './reader-settings';
@@ -21,20 +21,52 @@
   let draftChapters=$state<MediaItem[]>([]);
   let audioBatch=$state<AudioImportBatch|null>(null);
   let archiveResult=$state<ArchiveImport|null>(null);
+  let archivePreview=$state<ArchivePreview|null>(null);
+  let archiveSelected=$state<number[]>([]);
+  let retainArchive=$state(false);
+  let archiveFolders=$derived(Array.from(new Set(archivePreview?.members.map(m=>m.folder)??[])));
+  let archiveSelectedBytes=$derived(archivePreview?.members.filter(m=>archiveSelected.includes(m.index)).reduce((sum,m)=>sum+m.bytes,0)??0);
   function importArchive(){void action(async()=>{
-    const result=await client.importZipArchive();
-    if(!result)return;
-    archiveResult=result;
+    // Native preview replaces the previous session even on picker cancel.
+    archivePreview=null;archiveSelected=[];archiveResult=null;retainArchive=false;
+    const preview=await client.previewZipArchive();
+    if(!preview)return;
+    archivePreview=preview;
+    // Explicit consent to import. Do not select README or mixed collections by default.
+    if(preview.members.length===1)archiveSelected=[preview.members[0].index];
+    notice='Выберите файлы, которые нужно добавить в библиотеку.';
+  });}
+  function selectArchiveMember(index:number,checked:boolean){
+    archiveSelected=checked?[...new Set([...archiveSelected,index])]:archiveSelected.filter(i=>i!==index);
+  }
+  function selectArchiveFolder(folder:string,checked:boolean){
+    const indices=archivePreview?.members.filter(m=>m.folder===folder).map(m=>m.index)??[];
+    archiveSelected=checked?[...new Set([...archiveSelected,...indices])]:archiveSelected.filter(i=>!indices.includes(i));
+  }
+  function cancelArchive(){void action(async()=>{
+    if(!archivePreview)return;
+    await client.cancelZipArchive(archivePreview.token);
+    archivePreview=null;archiveSelected=[];
+    notice='Импорт отменён. Библиотека не изменена.';
+  });}
+  function commitArchive(){void action(async()=>{
+    if(!archivePreview||!archiveSelected.length)return;
+    const result=await client.commitZipArchive(archivePreview.token,[...archiveSelected],retainArchive);
+    archivePreview=null;archiveSelected=[];archiveResult=result;
     await load(true);
     notice='Из ZIP доступно '+(result.books.length+result.media.length)+' книг и файлов; повторов '+result.duplicates+'; пропущено '+result.ignored+'; ошибок '+result.failures.length+'.';
   });}
-  function reviewArchiveAudio(){
+  function reviewArchiveAudio(folder?:string){
     if(!archiveResult||busy||audioBusy)return;
-    const files=archiveResult.media.filter(m=>m.audio);
+    const group=folder===undefined?undefined:archiveResult.audio_folders.find(g=>g.folder===folder);
+    if(folder!==undefined&&!group)return;
+    const audioFiles=archiveResult.media.filter(m=>m.audio);
+    // Folder order must be retained even if a duplicate appeared earlier in another folder.
+    const files=group?group.ids.map(id=>audioFiles.find(m=>m.id===id)).filter((m):m is MediaItem=>m!==undefined):audioFiles;
     const seen=new Set(draftChapters.map(c=>c.id));
     const added=files.filter(c=>{if(seen.has(c.id))return false;seen.add(c.id);return true;});
     if(draftChapters.length+added.length>512){notice='В аудиокниге может быть не более 512 глав. Освободите место в черновике.';return;}
-    if(!draftChapters.length&&!audiobookTitle.trim())audiobookTitle=archiveResult.title;
+    if(!draftChapters.length&&!audiobookTitle.trim())audiobookTitle=folder?.split('/').at(-1)||archiveResult.title;
     draftChapters=[...draftChapters,...added];
     showAudiobookEditor=true;filter='audio';
     notice='Проверьте состав и порядок файлов, затем сохраните аудиокнигу.';
@@ -408,7 +440,7 @@
     {:else}
       <section class="hero">
         <div><p class="eyebrow">{route==='home'?'В СВОЁМ ТЕМПЕ':'ВАШИ КНИГИ'}</p><h1>{route==='home'?'Время для чтения':'Библиотека'}</h1><p>Все ваши истории в одном месте, даже без интернета.</p></div>
-        <div class="import-actions"><button class="primary" disabled={busy} onclick={importBook}>＋ Импорт TXT</button><button class="secondary" disabled={busy||!platform} onclick={importMedia}>{'＋ Книга / аудио'}</button><button class="secondary" disabled={busy||audioBusy||!platform?.audio} onclick={importAudioBatch}>＋ Аудиофайлы (несколько)</button><button class="secondary" disabled={busy||!platform} onclick={importArchive}>＋ Импорт книг из ZIP</button></div>
+        <div class="import-actions"><button class="primary" disabled={busy} onclick={importBook}>＋ Импорт TXT</button><button class="secondary" disabled={busy||!platform} onclick={importMedia}>{'＋ Книга / аудио'}</button><button class="secondary" disabled={busy||audioBusy||!platform?.audio} onclick={importAudioBatch}>＋ Аудиофайлы (несколько)</button><button class="secondary" disabled={busy||!platform} onclick={importArchive}>＋ Открыть ZIP</button></div>
       </section>
       {#if platform?.android}<p class="platform-note">Android: локальное чтение и прослушивание. Синхронизация пока недоступна.</p>{/if}
       {#if route==='home'}
@@ -446,14 +478,56 @@
         <button class="secondary" disabled={busy} onclick={()=>void action(()=>load(true))}>Обновить</button>
       </div>
       <div class="filters"><button class:chosen={filter==='all'} onclick={()=>filter='all'}>Все</button><button class:chosen={filter==='text'} onclick={()=>filter='text'}>Книги</button><button class:chosen={filter==='audio'} onclick={()=>filter='audio'} disabled={!platform?.audio}>Аудиокниги</button></div>
+      {#if archivePreview}
+        <section class="details-panel archive-review">
+          <div class="section-title"><h2>Содержимое ZIP: {archivePreview.title}</h2><button class="secondary" disabled={busy} onclick={cancelArchive}>Отмена</button></div>
+          <p>Выбрано {archiveSelected.length} из {archivePreview.members.length} файлов · {size(archiveSelectedBytes)} после распаковки. До подтверждения книги не добавляются.</p>
+          <div class="import-actions">
+            <button class="secondary" disabled={busy||!archivePreview.members.length} onclick={()=>archiveSelected=archivePreview?.members.map(m=>m.index)??[]}>Выбрать всё</button>
+            <button class="secondary" disabled={busy||!archiveSelected.length} onclick={()=>archiveSelected=[]}>Снять выбор</button>
+            <button class="secondary" disabled={busy} onclick={()=>archiveSelected=archivePreview?.members.filter(m=>m.audio).map(m=>m.index)??[]}>Только аудио</button>
+            <button class="secondary" disabled={busy} onclick={()=>archiveSelected=archivePreview?.members.filter(m=>!m.audio).map(m=>m.index)??[]}>Только книги</button>
+          </div>
+          {#each archiveFolders as folder (folder)}
+            {@const members=archivePreview.members.filter(m=>m.folder===folder)}
+            {@const all=members.every(m=>archiveSelected.includes(m.index))}
+            <details open={archiveFolders.length<=3}>
+              <summary>{folder||'Корень архива'} · {members.length} файлов</summary>
+              <button class="secondary" disabled={busy} onclick={()=>selectArchiveFolder(folder,!all)}>{all?'Снять выбор папки':'Выбрать папку'}</button>
+              <div class="archive-members">
+                {#each members as member (member.index)}
+                  <label><input type="checkbox" checked={archiveSelected.includes(member.index)} disabled={busy} onchange={e=>selectArchiveMember(member.index,e.currentTarget.checked)}/>
+                    <span>{member.name.split('/').at(-1)}<small>{member.format.toUpperCase()} · {size(member.bytes)} (в архиве {size(member.compressed_bytes)})</small></span>
+                  </label>
+                {/each}
+              </div>
+            </details>
+          {/each}
+          {#if !archivePreview.members.length}<p>Поддерживаемых книг и аудиофайлов не найдено.</p>{/if}
+          {#if archivePreview.attachments.length}
+            <details><summary>Возможные обложки и описания ({archivePreview.attachments.length})</summary>
+              <p>Показаны только имена и размеры. Изображения и описания пока не присваиваются автоматически.</p>
+              <ul>{#each archivePreview.attachments as attachment}<li>{attachment.name} · {size(attachment.bytes)}</li>{/each}</ul>
+            </details>
+          {/if}
+          <p>Неподдерживаемых файлов: {archivePreview.ignored}. Исходный архив не изменится.</p>
+          <label><input type="checkbox" bind:checked={retainArchive} disabled={busy}/> Сохранить архив как дополнительный источник (займёт место сверх импортированных файлов)</label>
+          <button class="primary" disabled={busy||!archiveSelected.length} onclick={commitArchive}>Импортировать выбранное ({archiveSelected.length})</button>
+        </section>
+      {/if}
       {#if archiveResult}
         <section class="details-panel">
           <div class="section-title"><h2>Импорт ZIP: {archiveResult.title}</h2><button class="secondary" disabled={busy} onclick={()=>archiveResult=null}>Закрыть</button></div>
           <p>Книг и файлов: {archiveResult.books.length+archiveResult.media.length}; повторов: {archiveResult.duplicates}; пропущено: {archiveResult.ignored}; ошибок: {archiveResult.failures.length}.</p>
           {#if archiveResult.media.filter(m=>m.audio).length>=2}
-            <button class="secondary" disabled={busy||audioBusy} onclick={reviewArchiveAudio}>Собрать аудиокнигу из этих файлов</button>
+            <button class="secondary" disabled={busy||audioBusy} onclick={()=>reviewArchiveAudio()}>Собрать аудиокнигу из всех аудиофайлов</button>
+            {#each archiveResult.audio_folders.filter(g=>g.ids.length>=2) as group (group.folder)}
+              <button class="secondary" disabled={busy||audioBusy} onclick={()=>reviewArchiveAudio(group.folder)}>Собрать из папки: {group.folder||'Корень архива'} ({group.ids.length})</button>
+            {/each}
           {/if}
           {#if archiveResult.failures.length}<details><summary>Ошибки импорта</summary><ul>{#each archiveResult.failures as failure}<li>{failure.filename}: {failure.message}</li>{/each}</ul></details>{/if}
+          {#if archiveResult.archive_retained}<p>Архив сохранён как проверяемый дополнительный источник. Распакованные файлы сохранены.</p>{/if}
+          {#if archiveResult.retention_error}<p role="alert">Архив не сохранён: {archiveResult.retention_error}. Успешно импортированные книги остаются в библиотеке.</p>{/if}
           <p>Файлы уже добавлены в библиотеку. Исходный архив не изменён.</p>
         </section>
       {/if}
@@ -607,6 +681,13 @@
 </div>
 
 <style>
+  .archive-review{display:grid;gap:8px}
+  .archive-review details{border:1px solid var(--border);border-radius:8px;padding:8px;overflow-wrap:anywhere}
+  .archive-review summary{cursor:pointer;padding:6px 0}
+  .archive-members{display:grid;gap:3px;max-height:300px;overflow:auto;margin-top:8px}
+  .archive-members label{display:flex;align-items:center;gap:10px;padding:8px 4px;min-height:44px;overflow-wrap:anywhere}
+  .archive-members input{flex-shrink:0;width:20px;height:20px}
+  .archive-members small{display:block;color:var(--muted)}
   .audiobook-panel form{display:grid;gap:8px}
   .audiobook-panel label{display:grid;gap:4px}
   .audiobook-panel input,.audiobook-panel select,.audiobook-player select{font:inherit;background:var(--surface);color:inherit;border:1px solid var(--border);border-radius:6px;min-height:44px;min-width:0;max-width:100%;padding:6px}

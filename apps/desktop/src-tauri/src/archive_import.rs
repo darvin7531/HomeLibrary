@@ -1,12 +1,13 @@
 //! Shared native ZIP import adapter. No archive member becomes a filesystem
 //! path. The current slice imports canonical content into the existing core.
-use crate::{CommandResult,BookDto,MediaDto,err};
-use homelibrary_core::RuntimeHandle;
+use crate::{CommandResult,BookDto,MediaDto,err,mobile_import::Staged};
+use uuid::Uuid;
+use homelibrary_core::{RuntimeHandle,archive::ArchiveMember,media::MediaFormat};
 use serde::Serialize;
 use std::{io::{self,Read,Seek,SeekFrom},path::{Path,PathBuf},collections::HashSet};
 use zip::{ZipArchive,CompressionMethod};
 
-pub(super) const MAX_ARCHIVE:u64=4*1024*1024*1024-1;
+pub(super) const MAX_ARCHIVE:u64=homelibrary_core::archive::MAX_ARCHIVE_BYTES;
 const MAX_ENTRIES:usize=4096;
 const MAX_SELECTED:usize=512;
 const MAX_DIRECTORY:u64=16*1024*1024;
@@ -17,10 +18,68 @@ const MIB:u64=1024*1024;
 #[derive(Serialize)]
 pub(super) struct Failure{filename:String,message:String}
 #[derive(Serialize)]
+struct ImportedAudioFolder{folder:String,ids:Vec<String>}
+#[derive(Serialize)]
 pub(super) struct ArchiveImport{
- title:String,books:Vec<BookDto>,media:Vec<MediaDto>,failures:Vec<Failure>,duplicates:usize,ignored:usize
+ title:String,books:Vec<BookDto>,media:Vec<MediaDto>,audio_folders:Vec<ImportedAudioFolder>,failures:Vec<Failure>,duplicates:usize,ignored:usize,archive_retained:bool,retention_error:Option<String>
 }
-struct Member{index:usize,name:String,basename:String,size:u64,txt:bool}
+#[derive(Clone,Serialize)]
+struct PreviewMember{index:usize,name:String,folder:String,format:String,bytes:u64,compressed_bytes:u64,audio:bool}
+#[derive(Clone,Serialize)]
+struct Attachment{name:String,kind:&'static str,bytes:u64}
+#[derive(Serialize)]
+pub(super) struct ArchivePreview{token:String,title:String,members:Vec<PreviewMember>,attachments:Vec<Attachment>,ignored:usize}
+struct Member{index:usize,name:String,basename:String,size:u64,compressed:u64,txt:bool}
+impl Member{
+ fn preview(&self)->PreviewMember{
+  let format=Path::new(&self.basename).extension().and_then(|e|e.to_str()).unwrap_or_default().to_ascii_lowercase();
+  let audio=crate::audio_import::AUDIO_EXTENSIONS.contains(&format.as_str());
+  PreviewMember{index:self.index,name:self.name.clone(),folder:self.name.rsplit_once('/').map(|(dir,_)|dir.to_owned()).unwrap_or_default(),format,bytes:self.size,compressed_bytes:self.compressed,audio}
+ }
+}
+struct Inventory{members:Vec<Member>,ignored:usize,attachments:Vec<Attachment>}
+pub(super) struct Session{
+ token:String,title:String,zip:ZipArchive<std::fs::File>,inventory:Inventory,
+ // Declared after zip: file handle closes before temp directory is removed.
+ _staged:Staged
+}
+impl Session{
+ pub fn open(staged:Staged,title:String)->CommandResult<Self>{
+  let mut file=std::fs::File::open(&staged.path).map_err(err)?;
+  let expected=preflight(&mut file)?;
+  let mut zip=ZipArchive::new(file).map_err(err)?;
+  let inventory=inspect(&mut zip,expected)?;
+  Ok(Self{token:Uuid::new_v4().to_string(),title,zip,inventory,_staged:staged})
+ }
+ pub fn preview(&self)->ArchivePreview{
+  ArchivePreview{token:self.token.clone(),title:self.title.clone(),members:self.inventory.members.iter().map(Member::preview).collect(),attachments:self.inventory.attachments.clone(),ignored:self.inventory.ignored}
+ }
+ pub fn matches(&self,token:&str)->bool{self.token==token}
+ pub fn selection(&self,token:&str,indices:&[usize])->CommandResult<HashSet<usize>>{
+  if !self.matches(token){return Err(invalid("obsolete archive review"));}
+  if !(1..=MAX_SELECTED).contains(&indices.len()){return Err(invalid("select at least one supported member"));}
+  let selected:HashSet<_>=indices.iter().copied().collect();
+  if selected.len()!=indices.len()||selected.iter().any(|i|!self.inventory.members.iter().any(|m|m.index==*i)){
+   return Err(invalid("invalid or duplicate member selection"));
+  }
+  Ok(selected)
+ }
+ pub fn commit(mut self,h:&RuntimeHandle,parent:&Path,selected:HashSet<usize>,retain:bool)->CommandResult<ArchiveImport>{
+  let ignored=self.inventory.ignored+self.inventory.members.len()-selected.len();
+  let members=self.inventory.members.into_iter().filter(|m|selected.contains(&m.index)).collect();
+  let (mut result,links)=import_members(h,&mut self.zip,parent,self.title,members,ignored)?;
+  if retain{
+   if links.is_empty(){result.retention_error=Some("No successful member to retain as source".into());}
+   else{
+    match h.retain_archive(self._staged.path.clone(),links).and_then(|t|t.wait()){
+     Ok(_)=>result.archive_retained=true,
+     Err(e)=>result.retention_error=Some(e.to_string()),
+    }
+   }
+  }
+  Ok(result)
+ }
+}
 fn invalid(reason:&str)->String{format!("ZIP: {reason}")}
 
 // Preflight the classic EOCD before ZipArchive constructs the metadata index.
@@ -71,9 +130,9 @@ fn limit(name:&str)->Option<(u64,bool)>{
   "mp3"|"m4b"|"m4a"|"ogg"|"flac"|"wav"=>(2*1024*MIB,false),_=>return None
  })
 }
-fn inspect<R:Read+Seek>(zip:&mut ZipArchive<R>,expected:usize)->CommandResult<(Vec<Member>,usize)>{
+fn inspect<R:Read+Seek>(zip:&mut ZipArchive<R>,expected:usize)->CommandResult<Inventory>{
  if zip.len()!=expected{return Err(invalid("entry count mismatch"));}
- let mut names=HashSet::new();let mut members=Vec::new();let mut total=0u64;let mut ignored=0;
+ let mut names=HashSet::new();let mut members=Vec::new();let mut total=0u64;let mut ignored=0;let mut attachments=Vec::new();
  for index in 0..zip.len(){
   let f=zip.by_index_raw(index).map_err(err)?;
   let name=f.name();let basename=safe_name(name,f.is_dir())?;
@@ -82,6 +141,11 @@ fn inspect<R:Read+Seek>(zip:&mut ZipArchive<R>,expected:usize)->CommandResult<(V
   }
   if !names.insert(name.to_owned()){return Err(invalid("duplicate member path"));}
   if f.is_dir(){continue;}
+  let ext=Path::new(basename).extension().and_then(|e|e.to_str()).unwrap_or_default().to_ascii_lowercase();
+  let stem=Path::new(basename).file_stem().and_then(|s|s.to_str()).unwrap_or_default().to_ascii_lowercase();
+  let candidate=if matches!(ext.as_str(),"jpg"|"jpeg"|"png"|"webp"){Some("image")}
+   else if ext=="txt"&&matches!(stem.as_str(),"readme"|"description"|"info"|"about"|"описание"|"аннотация"){Some("description")}else{None};
+  if let Some(kind)=candidate{if attachments.len()<128{attachments.push(Attachment{name:name.to_owned(),kind,bytes:f.size()});}}
   let Some((cap,txt))=limit(basename)else{ignored+=1;continue;};
   if f.encrypted(){return Err(invalid("password-protected entries are not supported"));}
   if !matches!(f.compression(),CompressionMethod::Stored|CompressionMethod::Deflated){return Err(invalid("unsupported compression method"));}
@@ -89,10 +153,10 @@ fn inspect<R:Read+Seek>(zip:&mut ZipArchive<R>,expected:usize)->CommandResult<(V
   if size==0||size>cap||size>f.compressed_size().saturating_mul(MAX_RATIO){return Err(invalid("member size or expansion ratio limit"));}
   total=total.checked_add(size).filter(|n|*n<=MAX_TOTAL).ok_or_else(||invalid("total expanded size limit"))?;
   if members.len()>=MAX_SELECTED{return Err(invalid("too many supported members"));}
-  members.push(Member{index,name:name.to_owned(),basename:basename.to_owned(),size,txt});
+  members.push(Member{index,name:name.to_owned(),basename:basename.to_owned(),size,compressed:f.compressed_size(),txt});
  }
  members.sort_by(|a,b|crate::audio_import::natural(&a.name,&b.name));
- Ok((members,ignored))
+ Ok(Inventory{members,ignored,attachments})
 }
 fn extract<R:Read+Seek>(zip:&mut ZipArchive<R>,member:&Member,parent:&Path)->CommandResult<(tempfile::TempDir,PathBuf)>{
  let mut entry=zip.by_index(member.index).map_err(err)?;
@@ -106,30 +170,48 @@ fn extract<R:Read+Seek>(zip:&mut ZipArchive<R>,member:&Member,parent:&Path)->Com
  let mut extra=[0];if entry.read(&mut extra).map_err(err)?!=0{return Err(invalid("expanded length mismatch"));}
  out.sync_all().map_err(err)?;drop(out);Ok((dir,path))
 }
-pub(super) fn import(h:&RuntimeHandle,path:&Path,parent:&Path,title:String)->CommandResult<ArchiveImport>{
+#[cfg(test)]
+fn import(h:&RuntimeHandle,path:&Path,parent:&Path,title:String)->CommandResult<ArchiveImport>{
  let mut file=std::fs::File::open(path).map_err(err)?;
  if !file.metadata().map_err(err)?.is_file(){return Err(invalid("expected regular file"));}
  let expected=preflight(&mut file)?;
  let mut zip=ZipArchive::new(file).map_err(err)?;
- let (members,ignored)=inspect(&mut zip,expected)?;
+ let inventory=inspect(&mut zip,expected)?;
+ import_members(h,&mut zip,parent,title,inventory.members,inventory.ignored).map(|(r,_)|r)
+}
+fn decode_hash(value:&str)->CommandResult<[u8;32]>{
+ if value.len()!=64||!value.bytes().all(|b|b.is_ascii_hexdigit()){return Err("invalid canonical TXT hash".into());}
+ let mut hash=[0;32];for (i,b) in hash.iter_mut().enumerate(){*b=u8::from_str_radix(&value[2*i..2*i+2],16).map_err(err)?;}Ok(hash)
+}
+fn import_members<R:Read+Seek>(h:&RuntimeHandle,zip:&mut ZipArchive<R>,parent:&Path,title:String,members:Vec<Member>,ignored:usize)->CommandResult<(ArchiveImport,Vec<ArchiveMember>)>{
  std::fs::create_dir_all(parent).map_err(err)?;
- let mut result=ArchiveImport{title,books:Vec::new(),media:Vec::new(),failures:Vec::new(),duplicates:0,ignored};
+ let mut result=ArchiveImport{title,books:Vec::new(),media:Vec::new(),audio_folders:Vec::new(),failures:Vec::new(),duplicates:0,ignored,archive_retained:false,retention_error:None};
+ let mut links=Vec::new();
  let mut seen_books=HashSet::new();let mut seen_media=HashSet::new();
  for member in members{
   let status=(||->CommandResult<()>{
-   let (_guard,extracted)=extract(&mut zip,&member,parent)?;
+   let (_guard,extracted)=extract(zip,&member,parent)?;
    if member.txt{
     let b=h.import_txt(extracted).map_err(err)?.wait().map_err(err)?;
+    links.push(ArchiveMember{index:member.index as u32,name:member.name.clone(),edition:Uuid::parse_str(&b.edition_id).map_err(err)?,format:MediaFormat::Txt,hash:decode_hash(&b.hash)?,bytes:member.size});
     if seen_books.insert(b.edition_id.clone()){result.books.push(b.into());}else{result.duplicates+=1;}
    }else{
     let m=h.import_local_media(extracted).map_err(err)?.wait().map_err(err)?;
+    links.push(ArchiveMember{index:member.index as u32,name:member.name.clone(),edition:m.id,format:m.format,hash:m.hash,bytes:member.size});
+    if m.format.is_audio(){
+     let folder=member.name.rsplit_once('/').map(|(dir,_)|dir).unwrap_or_default();
+     if !result.audio_folders.iter().any(|g|g.folder==folder){result.audio_folders.push(ImportedAudioFolder{folder:folder.to_owned(),ids:Vec::new()});}
+     let group=result.audio_folders.iter_mut().find(|g|g.folder==folder).ok_or("audio folder missing")?;
+     let id=m.id.to_string();
+     if !group.ids.contains(&id){group.ids.push(id);}
+    }
     if seen_media.insert(m.id){result.media.push(m.into());}else{result.duplicates+=1;}
    }
    Ok(())
   })();
   if let Err(message)=status{result.failures.push(Failure{filename:member.name,message:message.chars().take(512).collect()});}
  }
- Ok(result)
+ Ok((result,links))
 }
 #[cfg(test)]
 mod tests{
@@ -179,6 +261,49 @@ mod tests{
   assert_eq!(result.books.len(),1);assert_eq!(result.failures.len(),1);
   assert_eq!(result.failures[0].filename,"a.txt");
   assert_eq!(h.read_text(result.books[0].edition_id.clone()).unwrap().wait().unwrap(),"good");
+  assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(),0);
+  rt.shutdown().unwrap();
+ }
+ #[test]fn preview_is_read_only_and_commit_uses_private_snapshot(){
+  let src=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();let cache=tempfile::tempdir().unwrap();
+  let path=src.path().join("Book.zip");
+  zip(&path,&[("one/2.mp3",b"chapter"),("one/10.mp3",b"chapter ten"),("two/1.mp3",b"another"),("Readme.txt",b"description"),("Book.fb2",b"<FictionBook/>"),("cover.jpg",b"image")]);
+  let rt=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=rt.handle();
+  let stage=||crate::mobile_import::stage_bounded(cache.path(),Path::new("archive.zip"),MAX_ARCHIVE,std::fs::File::open(&path).unwrap()).unwrap();
+  let first=Session::open(stage(),"Book".into()).unwrap();
+  let first_token=first.preview().token;
+  drop(first);
+  assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(),0);
+  let session=Session::open(stage(),"Book".into()).unwrap();let preview=session.preview();
+  assert_eq!(preview.members.len(),5);assert_eq!(preview.attachments.len(),2);
+  assert!(h.list_page(None,64).unwrap().wait().unwrap().books.is_empty());
+  assert!(h.local_media_page(Uuid::nil(),64).unwrap().wait().unwrap().items.is_empty());
+  let audio:Vec<_>=preview.members.iter().filter(|m|m.folder=="one").map(|m|m.index).collect();
+  assert_eq!(audio.len(),2);
+  assert!(session.selection(&first_token,&audio).is_err());
+  assert!(session.selection(&preview.token,&[]).is_err());
+  assert!(session.selection(&preview.token,&[audio[0],audio[0]]).is_err());
+  assert!(session.selection(&preview.token,&[9999]).is_err());
+  let selected=session.selection(&preview.token,&audio).unwrap();
+  // Replace source after preview. Native import still reads reviewed bytes.
+  zip(&path,&[("different.txt",b"replacement")]);
+  let result=session.commit(&h,cache.path(),selected,true).unwrap();
+  assert_eq!(result.media.iter().map(|m|m.title.as_str()).collect::<Vec<_>>(),vec!["2","10"]);
+  assert_eq!(result.audio_folders.len(),1);assert_eq!(result.audio_folders[0].folder,"one");assert_eq!(result.audio_folders[0].ids.len(),2);
+  assert!(result.archive_retained);assert!(result.retention_error.is_none());
+  let edition=Uuid::parse_str(&result.media[0].id).unwrap();
+  let (source,archive_path)=h.verified_archive_source(edition,MediaFormat::Mp3).unwrap().wait().unwrap().unwrap();
+  assert_eq!(source.member.name,"one/2.mp3");
+  let mut file=std::fs::File::open(&archive_path).unwrap();let count=preflight(&mut file).unwrap();
+  let mut zip=ZipArchive::new(file).unwrap();let inv=inspect(&mut zip,count).unwrap();
+  let member=inv.members.iter().find(|m|m.index==source.member.index as usize).unwrap();
+  let (_guard,extracted)=extract(&mut zip,member,cache.path()).unwrap();
+  let bytes=std::fs::read(extracted).unwrap();assert_eq!(bytes,b"chapter");
+  use sha2::{Digest,Sha256};
+  let hash:[u8;32]=Sha256::digest(&bytes).into();assert_eq!(hash,source.member.hash);assert_eq!(bytes.len() as u64,source.member.bytes);
+  drop(_guard);
+  assert!(h.verified_archive_source(edition,MediaFormat::M4b).unwrap().wait().unwrap().is_none());
+  assert!(result.books.is_empty());assert_eq!(result.ignored,4);assert!(result.failures.is_empty());
   assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(),0);
   rt.shutdown().unwrap();
  }
