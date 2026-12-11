@@ -15,8 +15,8 @@ main{padding:24px clamp(20px,4vw,48px) 48px;min-width:0}.topbar{display:flex;jus
 
 /* Phone composition: same reader and catalog, touch navigation and safe areas. */
 .platform-note{font-size:13px;color:var(--muted);margin:14px 0}
-.mobile.shell{display:block;min-height:100dvh}.mobile .sidebar{position:fixed;z-index:10;inset:auto 0 0;height:auto;border-right:0;border-top:1px solid var(--border);padding:6px 8px max(6px,env(safe-area-inset-bottom));display:block}
-.mobile .sidebar .brand,.mobile .nav-label,.mobile .sidebar-footer,.mobile nav button:disabled{display:none}
+.mobile.shell{display:block;min-height:100vh;min-height:100dvh}.mobile .sidebar{position:fixed;z-index:10;inset:auto 0 0;height:auto;border-right:0;border-top:1px solid var(--border);padding:6px 8px max(6px,env(safe-area-inset-bottom));display:block}
+.mobile .sidebar .brand,.mobile .nav-label,.mobile .sidebar-footer,.mobile nav button.planned{display:none}
 .mobile nav{grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}.mobile nav button{min-height:48px;display:grid;place-items:center;text-align:center;padding:8px 4px;font-size:13px}
 .mobile main{padding:max(16px,env(safe-area-inset-top)) 14px calc(88px + env(safe-area-inset-bottom))}
 .mobile .topbar{gap:8px;margin-bottom:16px}.mobile .hero{padding:18px;flex-direction:column;align-items:flex-start}.mobile .hero h1,.mobile .reader h1{font-size:28px;overflow-wrap:anywhere}
