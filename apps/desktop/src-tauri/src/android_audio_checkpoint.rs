@@ -1,9 +1,9 @@
 //! Platform-independent guard for native decoder checkpoint samples.
-use crate::{CommandResult,err};
+use crate::{CommandResult,err,audio_group::GroupCursor};
 use homelibrary_core::{RuntimeHandle,local_media::LocalMedia};
 
 pub(super) struct Active{
- pub token:String,pub item:LocalMedia,pub handle:RuntimeHandle,pub sequence:u64
+ pub token:String,pub item:LocalMedia,pub handle:RuntimeHandle,pub sequence:u64,pub group:Option<GroupCursor>
 }
 impl Active{
  pub fn apply(&mut self,token:&str,sequence:u64,position:u64,duration:u64)->CommandResult<()>{
@@ -29,7 +29,7 @@ mod tests{
   let root=tempfile::tempdir().unwrap();
   let runtime=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=runtime.handle();
   let item=h.import_local_media(path).unwrap().wait().unwrap();let id=item.id;
-  let mut a=Active{token:"current".into(),item,handle:h,sequence:0};
+  let mut a=Active{token:"current".into(),item,handle:h,sequence:0,group:None};
   a.apply("current",1,5000,10000).unwrap();
   a.apply("current",3,1000,10000).unwrap(); // intentional rewind
   a.apply("current",2,6000,10000).unwrap(); // late old sample
