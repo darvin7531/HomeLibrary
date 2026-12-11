@@ -1,0 +1,16 @@
+name: Diagnose desktop TLS lock
+on:
+  push:
+    branches: [diagnostics/desktop-tls-lock]
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: |
+          cargo +stable metadata --manifest-path apps/desktop/src-tauri/Cargo.toml --format-version 1 > /tmp/metadata.json
+          git diff -- apps/desktop/src-tauri/Cargo.lock
+          cargo +stable metadata --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --format-version 1 > /dev/null
