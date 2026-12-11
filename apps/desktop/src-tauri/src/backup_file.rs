@@ -30,13 +30,53 @@ pub(super) fn active_root(base:&Path)->CommandResult<PathBuf>{
    if !meta.is_file()||meta.len()>MAX_POINTER as u64{return Err("Invalid active library marker".into());}
    let mut name=String::new();File::open(&pointer).map_err(err)?.take(MAX_POINTER as u64+1).read_to_string(&mut name).map_err(err)?;
    if !valid_root_name(&name){return Err("Invalid active library name".into());}
-   let root=base.join(name);
-   if !fs::symlink_metadata(&root).map_err(err)?.is_dir()||!root.join(".initialized").is_file()||root.join(".restore-incomplete").exists(){
-    return Err("Restored library is missing or incomplete; previous library is preserved".into());
-   }
-   Ok(root)
+   completed_root(base,&name)
   }
  }
+}
+fn completed_root(base:&Path,name:&str)->CommandResult<PathBuf>{
+ if !valid_root_name(name){return Err("Invalid library name".into());}
+ let root=base.join(name);
+ if !fs::symlink_metadata(&root).map_err(err)?.is_dir()||
+    !fs::symlink_metadata(root.join(".initialized")).map_err(err)?.is_file()||
+    root.join(".restore-incomplete").try_exists().map_err(err)?{
+  return Err("Library is incomplete".into());
+ }
+ Ok(root)
+}
+#[cfg(not(target_os="android"))]
+pub(super) fn credential_root(app:&AppHandle)->CommandResult<PathBuf>{
+ let root=app.state::<Desktop>().root.clone();
+ if root.file_name().and_then(|n|n.to_str())==Some("library"){return app.path().app_data_dir().map_err(err);}
+ Ok(root)
+}
+#[derive(Serialize)]
+pub(super) struct Libraries{current:String,next:String,available:Vec<String>}
+#[tauri::command]
+pub(super) async fn backup_libraries(app:AppHandle)->CommandResult<Libraries>{
+ blocking(move||{
+  let state=app.state::<Desktop>();let _guard=state.backup.lock().map_err(|_|"Backup operation unavailable")?;
+  let base=app.path().app_data_dir().map_err(err)?;
+  let current=state.root.file_name().and_then(|n|n.to_str()).ok_or("Invalid running library name")?.to_owned();
+  let next=active_root(&base)?.file_name().and_then(|n|n.to_str()).ok_or("Invalid selected library name")?.to_owned();
+  let mut available=Vec::new();
+  for entry in fs::read_dir(&base).map_err(err)?{
+   let entry=entry.map_err(err)?;
+   let Ok(name)=entry.file_name().into_string()else{continue;};
+   if valid_root_name(&name)&&completed_root(&base,&name).is_ok(){available.push(name);}
+   if available.len()>128{return Err("Too many restored libraries; preserve existing roots and contact support".into());}
+  }
+  available.sort_unstable();Ok(Libraries{current,next,available})
+ }).await
+}
+#[tauri::command]
+pub(super) async fn backup_select_library(app:AppHandle,name:String)->CommandResult<()>{
+ blocking(move||{
+  let state=app.state::<Desktop>();let _guard=state.backup.lock().map_err(|_|"Backup operation unavailable")?;
+  let base=app.path().app_data_dir().map_err(err)?;
+  completed_root(&base,&name)?;
+  activate(&base,&name)
+ }).await
 }
 fn activate(base:&Path,name:&str)->CommandResult<()>{
  if !valid_root_name(name){return Err("Invalid library name".into());}
