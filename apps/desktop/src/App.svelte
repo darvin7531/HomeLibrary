@@ -51,8 +51,23 @@
   });}
   function commitArchive(){void action(async()=>{
     if(!archivePreview||!archiveSelected.length)return;
-    const result=await client.commitZipArchive(archivePreview.token,[...archiveSelected],archiveMode!=='copy',archiveMode==='archive');
-    archivePreview=null;archiveSelected=[];archiveResult=result;
+    const token=archivePreview.token;
+    const indices=[...archiveSelected];
+    const mode=archiveMode;
+    // Once submitted, a review may have been consumed even if the command
+    // returns an error (e.g. disk admission or lost response after a commit).
+    archivePreview=null;archiveSelected=[];archiveResult=null;
+    let result:ArchiveImport;
+    try{
+      result=await client.commitZipArchive(token,indices,mode!=='copy',mode==='archive');
+    }catch(cause){
+      // Token-scoped cancellation also releases a review if admission failed
+      // before it was consumed. Refresh durable successes before retrying.
+      try{await client.cancelZipArchive(token);}catch{/* do not hide the original error */}
+      try{await load(true);}catch{/* refresh can be retried from the library */}
+      throw new Error(String(cause)+' Возможны уже сохранённые файлы. Откройте ZIP заново для повторного импорта.');
+    }
+    archiveResult=result;
     await load(true);
     notice='Из ZIP доступно '+(result.books.length+result.media.length)+' книг и файлов; повторов '+result.duplicates+'; пропущено '+result.ignored+'; ошибок '+result.failures.length+'.';
   });}
