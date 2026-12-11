@@ -12,6 +12,7 @@ mod pdf;
 mod network;
 mod tls_provision;
 mod pairing;
+mod auto_progress;
 
 struct Desktop {
     owner: Mutex<Option<Runtime>>,
@@ -21,6 +22,7 @@ struct Desktop {
     pdf:Mutex<Option<pdf::Session>>,
     network:Mutex<network::Network>,
     pairing:Mutex<()>,
+    progress:auto_progress::AutoProgress,
 }
 #[derive(Serialize)]
 struct BookDto { edition_id:String,title:String,hash:String,bytes:i64 }
@@ -79,7 +81,11 @@ async fn open_txt(app:AppHandle,edition_id:String)->CommandResult<OpenBook>{
 async fn save_position(app:AppHandle,edition_id:String,byte_offset:i64,expected_revision:i64)->CommandResult<Position>{
     let h=handle(&app);
     blocking(move||{
-        Ok(h.save_checkpoint(edition_id,byte_offset,expected_revision).map_err(err)?.wait().map_err(err)?.into())
+        let saved=h.save_checkpoint(edition_id.clone(),byte_offset,expected_revision).map_err(err)?.wait().map_err(err)?;
+        if saved.revision!=expected_revision{
+            if let Ok(id)=uuid::Uuid::parse_str(&edition_id){app.state::<Desktop>().progress.enqueue(id,homelibrary_core::ProgressIntent::Txt{revision:saved.revision});}
+        }
+        Ok(saved.into())
     }).await
 }
 #[derive(Serialize)]
@@ -142,10 +148,11 @@ fn main(){
             let root=app.path().app_data_dir()?.join("library");
             let owner=Runtime::start(root,RuntimeConfig::default())?;
             let handle=owner.handle();
-            app.manage(Desktop{owner:Mutex::new(Some(owner)),handle,player:Mutex::new(None),ebook:Mutex::new(None),pdf:Mutex::new(None),network:Mutex::new(network::Network::default()),pairing:Mutex::new(())});
+            let progress=auto_progress::AutoProgress::start(handle.clone())?;
+            app.manage(Desktop{owner:Mutex::new(Some(owner)),handle,player:Mutex::new(None),ebook:Mutex::new(None),pdf:Mutex::new(None),network:Mutex::new(network::Network::default()),pairing:Mutex::new(()),progress});
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![catalog_page,import_txt,open_txt,save_position,media_page,import_media,audio::audio_open,audio::audio_control,audio::audio_close,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity,network::network_status,network::network_load,network::network_listen,network::network_sync,network::network_stop,network::network_tls_offer,network::network_listen_auto,network::network_sync_auto,pairing::pairing_status,pairing::pairing_owner,pairing::pairing_guest,pairing::pairing_approve,pairing::pairing_join,pairing::pairing_connect,pairing::shared_publish,pairing::shared_catalog,pairing::shared_attach,pairing::shared_publish_txt,pairing::shared_attach_txt,pairing::shared_txt_bookmarks,pairing::shared_publish_bookmark,pairing::shared_apply_bookmark,pairing::shared_media_review,pairing::shared_media_publish_bookmark,pairing::shared_media_apply_bookmark,pairing::shared_metadata_review,pairing::shared_metadata_save,pairing::shared_metadata_apply])
+        .invoke_handler(tauri::generate_handler![catalog_page,import_txt,open_txt,save_position,media_page,import_media,audio::audio_open,audio::audio_control,audio::audio_close,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity,network::network_status,network::network_load,network::network_listen,network::network_sync,network::network_stop,network::network_tls_offer,network::network_listen_auto,network::network_sync_auto,pairing::pairing_status,pairing::pairing_owner,pairing::pairing_guest,pairing::pairing_approve,pairing::pairing_join,pairing::pairing_connect,pairing::shared_publish,pairing::shared_catalog,pairing::shared_attach,pairing::shared_publish_txt,pairing::shared_attach_txt,pairing::shared_txt_bookmarks,pairing::shared_publish_bookmark,pairing::shared_apply_bookmark,pairing::shared_media_review,pairing::shared_media_publish_bookmark,pairing::shared_media_apply_bookmark,pairing::shared_metadata_review,pairing::shared_metadata_save,pairing::shared_metadata_apply,auto_progress::auto_progress_status,auto_progress::auto_progress_set])
         .build(tauri::generate_context!()).expect("HomeLibrary startup failed");
     app.run(|app,event|{
         if let tauri::RunEvent::Exit=event{
@@ -153,6 +160,7 @@ fn main(){
             if let Some(mut player)=state.player.lock().unwrap_or_else(|e|e.into_inner()).take(){
                 if let Err(e)=player.save(&state.handle){eprintln!("Audio checkpoint: {e}");}
             }
+            state.progress.shutdown();
             if let Err(e)=state.network.lock().unwrap_or_else(|e|e.into_inner()).shutdown(){eprintln!("LAN shutdown: {e}");}
             let owner=state.owner.lock().unwrap_or_else(|e|e.into_inner()).take();
             if let Some(owner)=owner{
