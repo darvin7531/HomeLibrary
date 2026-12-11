@@ -13,6 +13,7 @@ mod audio;
 mod audio;
 #[cfg(any(target_os="android",test))]
 mod android_audio_checkpoint;
+mod audio_controls;
 mod ebook;
 mod ebook_format;
 #[cfg(any(target_os="android",test))]
@@ -32,6 +33,8 @@ struct Desktop {
     handle: RuntimeHandle,
     #[cfg(not(target_os="android"))]
     player:Mutex<Option<audio::Player>>,
+    #[cfg(not(target_os="android"))]
+    audio_worker:Mutex<Option<audio::AudioWorker>>,
     ebook:Mutex<Option<ebook::Session>>,
     pdf:Mutex<Option<pdf::Session>>,
     #[cfg(not(target_os="android"))]
@@ -194,7 +197,9 @@ pub fn run(){
             let owner=Runtime::start(root,RuntimeConfig::default())?;
             let handle=owner.handle();
             let progress=auto_progress::AutoProgress::start(handle.clone())?;
-            app.manage(Desktop{owner:Mutex::new(Some(owner)),handle,player:Mutex::new(None),ebook:Mutex::new(None),pdf:Mutex::new(None),network:Mutex::new(network::Network::default()),pairing:Mutex::new(()),progress});
+            app.manage(Desktop{owner:Mutex::new(Some(owner)),handle,player:Mutex::new(None),audio_worker:Mutex::new(None),ebook:Mutex::new(None),pdf:Mutex::new(None),network:Mutex::new(network::Network::default()),pairing:Mutex::new(()),progress});
+            let worker=audio::AudioWorker::start(app.handle().clone()).map_err(std::io::Error::other)?;
+            *app.state::<Desktop>().audio_worker.lock().unwrap_or_else(|e|e.into_inner())=Some(worker);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,audio::audio_open,audio::audio_control,audio::audio_close,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity,network::network_status,network::network_load,network::network_listen,network::network_sync,network::network_stop,network::network_tls_offer,network::network_listen_auto,network::network_sync_auto,pairing::pairing_status,pairing::pairing_owner,pairing::pairing_guest,pairing::pairing_approve,pairing::pairing_join,pairing::pairing_connect,pairing::shared_publish,pairing::shared_catalog,pairing::shared_attach,pairing::shared_publish_txt,pairing::shared_attach_txt,pairing::shared_txt_bookmarks,pairing::shared_publish_bookmark,pairing::shared_apply_bookmark,pairing::shared_media_review,pairing::shared_media_publish_bookmark,pairing::shared_media_apply_bookmark,pairing::shared_metadata_review,pairing::shared_metadata_save,pairing::shared_metadata_apply,auto_progress::auto_progress_status,auto_progress::auto_progress_set])
@@ -202,6 +207,7 @@ pub fn run(){
     app.run(|app,event|{
         if let tauri::RunEvent::Exit=event{
             let state=app.state::<Desktop>();
+            if let Some(mut worker)=state.audio_worker.lock().unwrap_or_else(|e|e.into_inner()).take(){worker.shutdown();}
             if let Some(mut player)=state.player.lock().unwrap_or_else(|e|e.into_inner()).take(){
                 if let Err(e)=player.save(&state.handle){eprintln!("Audio checkpoint: {e}");}
             }
