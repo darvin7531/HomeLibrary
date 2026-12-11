@@ -1,0 +1,15 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "HomeLibrary",
+        "minWidth": 320,
+        "minHeight": 320
+      }
+    ]
+  },
+  "bundle": {
+    "active": true
+  }
+}

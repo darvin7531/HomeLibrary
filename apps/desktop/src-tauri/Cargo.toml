@@ -8,6 +8,10 @@ publish = false
 [workspace]
 resolver = "3"
 
+[lib]
+name = "homelibrary_app"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -17,8 +21,6 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 
-# Native Linux audio; WebView never receives a filesystem path.
-gstreamer = "=0.25.4"
 uuid = "1"
 
 # Plain-text EPUB/FB2 extraction, no HTML engine or external resource loader.
@@ -28,3 +30,11 @@ sha2 = "0.10"
 
 base64 = "0.22"
 tempfile = "3"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+# Native Linux audio only.
+gstreamer = "=0.25.4"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Already present in the locked dialog dependency graph; native SAF stream only.
+tauri-plugin-fs = "=2.8.0"

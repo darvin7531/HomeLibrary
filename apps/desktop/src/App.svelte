@@ -3,10 +3,11 @@
   import NetworkPanel from './NetworkPanel.svelte';
   import PairingPanel from './PairingPanel.svelte';
   import SharedCatalogPanel from './SharedCatalogPanel.svelte';
-  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioStatus,type AudioAction,type Chapter,type PdfPage,type Metadata,type LocalIdentity} from './client';
+  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioStatus,type AudioAction,type Chapter,type PdfPage,type Metadata,type LocalIdentity,type PlatformCapabilities} from './client';
   import {pageStarts,PAGE_CHARS,type PageStart} from './reader';
   import {readRecent,writeRecent,touchRecent,recentKey,type Recent} from './recent';
   type Reader={id:string;title:string;kind:'txt'|'ebook';bytes:number;chapters:Chapter[];text:string;pages:PageStart[];page:number;position:Position};
+  let platform=$state<PlatformCapabilities|null>(null);
   let books=$state<Book[]>([]);
   let cursor=$state<Cursor|null>(null);
   let media=$state<MediaItem[]>([]);
@@ -73,7 +74,7 @@
   }
   onMount(()=>{
     recents=readRecent();
-    void action(()=>load(true));
+    void action(async()=>{platform=await client.platformCapabilities();await load(true);});
     audioTimer=setInterval(()=>{if(audio&&!audioBusy)void audioCommand('status');},2500);
     return ()=>{if(audioTimer!==undefined)clearInterval(audioTimer);};
   });
@@ -87,6 +88,7 @@
   function closeAudio(){if(audioBusy)return;audioBusy=true;audioError='';
     void client.audioClose().then(()=>{audio=null;}).catch(e=>{audioError=String(e);}).finally(()=>{audioBusy=false;});}
   function openMedia(item:MediaItem){
+    if(!platform||(item.audio&&!platform.audio)||(item.format==='pdf'&&!platform.pdf)){notice='Этот формат пока не поддерживается на данной платформе.';return;}
     if(!item.audio){
       if(item.format==='epub'||item.format==='fb2'){
         void action(async()=>{
@@ -163,7 +165,7 @@
   function size(bytes:number){return bytes>=1048576?(bytes/1048576).toFixed(1)+' МиБ':Math.ceil(bytes/1024)+' КиБ';}
 </script>
 
-<div class="shell">
+<div class="shell" class:mobile={platform?.android===true}>
   <aside class="sidebar">
     <div class="brand"><div class="brand-icon">H</div><div>HomeLibrary<small>Личная библиотека</small></div></div>
     <div class="nav-label">БИБЛИОТЕКА</div>
@@ -174,7 +176,7 @@
       <button disabled title="В разработке">Загрузки <span>Скоро</span></button>
       <button class:chosen={route==='devices'&&!reader&&!pdf} disabled={busy} onclick={openDevices}>Устройства</button>
     </nav>
-    <div class="sidebar-footer"><span class="dot"></span> Локальная библиотека<br/><small>Предварительная версия · E4</small></div>
+    <div class="sidebar-footer"><span class="dot"></span> Локальная библиотека<br/><small>Предварительная версия · {platform?.android?'E5':'E4'}</small></div>
   </aside>
   <main>
     <header class="topbar"><div class="eyebrow">{reader||pdf?'ЧИТАЛКА':route==='home'?'ГЛАВНАЯ':route==='devices'?'УСТРОЙСТВА':'МОЯ КОЛЛЕКЦИЯ'}</div>
@@ -228,14 +230,17 @@
           <dl><dt>Библиотека</dt><dd>{identity.library_id}</dd><dt>Профиль</dt><dd>{identity.profile_id}</dd><dt>Локальный автор операций</dt><dd>{identity.origin_id}</dd></dl>
         </section>
       {/if}
+      {#if platform?.sharing}
       <PairingPanel onJoined={openDevices}/>
       <NetworkPanel {identity}/>
       <SharedCatalogPanel onAttached={(item)=>{if(!media.some(m=>m.id===item.id))media=[...media,item];}} onTxtAttached={(book)=>{if(!books.some(b=>b.edition_id===book.edition_id))books=[...books,book];}}/>
+      {:else}<section class="details-panel"><h2>Синхронизация</h2><p>На Android пока доступна локальная библиотека. Привязка устройств и LAN-обмен будут подключены следующим этапом.</p></section>{/if}
     {:else}
       <section class="hero">
         <div><p class="eyebrow">{route==='home'?'В СВОЁМ ТЕМПЕ':'ВАШИ КНИГИ'}</p><h1>{route==='home'?'Время для чтения':'Библиотека'}</h1><p>Все ваши истории в одном месте, даже без интернета.</p></div>
-        <div class="import-actions"><button class="primary" disabled={busy} onclick={importBook}>＋ Импорт TXT</button><button class="secondary" disabled={busy} onclick={importMedia}>＋ Книга / аудио</button></div>
+        <div class="import-actions"><button class="primary" disabled={busy} onclick={importBook}>＋ Импорт TXT</button><button class="secondary" disabled={busy||!platform} onclick={importMedia}>{platform?.android?'＋ EPUB / FB2':'＋ Книга / аудио'}</button></div>
       </section>
+      {#if platform?.android}<p class="platform-note">Android: локальное чтение TXT, EPUB и FB2. PDF, аудио и синхронизация пока недоступны.</p>{/if}
       {#if route==='home'}
         <section class="recent-section">
           <div class="section-title"><h2>Продолжить</h2><span>Недавно открытое</span></div>
@@ -270,7 +275,7 @@
         <label class="search"><span>⌕</span><input bind:value={query} placeholder="Поиск по загруженным книгам" aria-label="Поиск по загруженным книгам"/></label>
         <button class="secondary" disabled={busy} onclick={()=>void action(()=>load(true))}>Обновить</button>
       </div>
-      <div class="filters"><button class:chosen={filter==='all'} onclick={()=>filter='all'}>Все</button><button class:chosen={filter==='text'} onclick={()=>filter='text'}>Книги</button><button class:chosen={filter==='audio'} onclick={()=>filter='audio'}>Аудиокниги</button></div>
+      <div class="filters"><button class:chosen={filter==='all'} onclick={()=>filter='all'}>Все</button><button class:chosen={filter==='text'} onclick={()=>filter='text'}>Книги</button><button class:chosen={filter==='audio'} onclick={()=>filter='audio'} disabled={!platform?.audio}>Аудиокниги</button></div>
       <div class="section-title"><h2>Коллекция</h2><span>{visible.length+visibleMedia.length} показано</span></div>
       {#if !ready&&busy}<p role="status">Загрузка библиотеки…</p>
       {:else if !visible.length&&!visibleMedia.length}
@@ -285,7 +290,7 @@
           {/each}
           {#each visibleMedia as item (item.id)}
             <div class="media-card">
-            <button class="book" disabled={busy||audioBusy} onclick={()=>openMedia(item)}>
+            <button class="book" disabled={busy||audioBusy||!platform||item.audio&&!platform.audio||item.format==='pdf'&&!platform.pdf} onclick={()=>openMedia(item)}>
               <div class="cover" class:audio-cover={item.audio}><div class="cover-lines">{item.audio?'♫':'▤'}</div><span>{item.format.toUpperCase()}</span></div>
               <div class="book-title">{item.title}</div><div class="book-meta">{item.audio?'Аудио':'Файл'} · {size(item.bytes)}</div>
               {#if item.audio&&item.position_ms>0}<div class="book-meta">Позиция {time(item.position_ms)}</div>{/if}
