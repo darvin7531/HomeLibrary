@@ -8,7 +8,7 @@ export interface MediaItem {id:string;title:string;format:string;bytes:number;po
 export interface MediaPage {items:MediaItem[];next:string|null}
 export interface ArchiveMember {index:number;name:string;folder:string;format:string;bytes:number;compressed_bytes:number;audio:boolean}
 export interface ArchivePreview {token:string;title:string;members:ArchiveMember[];attachments:{name:string;kind:'image'|'description';bytes:number}[];ignored:number}
-export interface ArchiveImport {title:string;books:Book[];media:MediaItem[];audio_folders:{folder:string;ids:string[]}[];failures:{filename:string;message:string}[];duplicates:number;ignored:number;archive_retained:boolean;retention_error:string|null}
+export interface ArchiveImport {title:string;books:Book[];media:MediaItem[];audio_folders:{folder:string;ids:string[]}[];failures:{filename:string;message:string}[];duplicates:number;ignored:number;archive_retained:boolean;retention_error:string|null;deferred_count:number}
 export interface AudioImportBatch {items:MediaItem[];failures:{filename:string;message:string}[];duplicates:number;selected:number}
 export interface Audiobook {id:string;title:string;chapters:MediaItem[];current:number;revision:number}
 export interface AudiobookPage {items:Audiobook[];next:string|null}
@@ -38,7 +38,7 @@ export interface ClientPort {
   importMedia():Promise<MediaItem|null>;
   importAudioBatch():Promise<AudioImportBatch|null>;
   previewZipArchive():Promise<ArchivePreview|null>;
-  commitZipArchive(token:string,indices:number[],retain:boolean):Promise<ArchiveImport>;
+  commitZipArchive(token:string,indices:number[],retain:boolean,archiveOnly:boolean):Promise<ArchiveImport>;
   cancelZipArchive(token:string):Promise<void>;
   audiobookCreate(title:string,chapters:string[]):Promise<Audiobook>;
   audiobookPage(after:string|null):Promise<AudiobookPage>;
@@ -70,7 +70,7 @@ export const client:ClientPort={
   importMedia:()=>invoke('import_media'),
   importAudioBatch:()=>invoke('import_audio_batch'),
   previewZipArchive:()=>invoke('preview_zip_archive'),
-  commitZipArchive:(token,indices,retain)=>invoke('commit_zip_archive',{token,indices,retain}),
+  commitZipArchive:(token,indices,retain,archiveOnly)=>invoke('commit_zip_archive',{token,indices,retain,archiveOnly}),
   cancelZipArchive:token=>invoke('cancel_zip_archive',{token}),
   audiobookCreate:(title,chapters)=>invoke('audiobook_create',{title,chapters}),
   audiobookPage:after=>invoke('audiobook_page',{after}),
