@@ -77,7 +77,7 @@ class AudioPlugin(private val activity: Activity) : Plugin(activity) {
     fun availability(invoke: Invoke) {
         main.post {
             val result = JSObject()
-            result.put("available", PlaybackService.instance != null)
+            result.put("available", PlaybackService.instance?.hasSelection() == true)
             invoke.resolve(result)
         }
     }
