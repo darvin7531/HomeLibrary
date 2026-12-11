@@ -95,8 +95,8 @@ mod tests{
   let req=Request::new(offer,Uuid::parse_str(&j.origin_id).unwrap(),&guest_seed).unwrap();let candidate=pairing::commit_request(&h,&req,&authority).unwrap();
   let grant=pairing::grant(offer,&own_e,&candidate,&authority).unwrap();
   g.join_shared_library(anchor.clone(),pairing::read_grant(&grant,&req).unwrap()).unwrap().wait().unwrap();
-  let server=Arc::new(LanPeer::from_seed(h,anchor.clone(),own.context.device,&owner_seed).unwrap());
-  let client=LanPeer::from_seed(g,anchor,req.context.device,&guest_seed).unwrap();
+  let server=Arc::new(LanPeer::from_seed(h.clone(),anchor.clone(),own.context.device,&owner_seed).unwrap());
+  let client=Arc::new(LanPeer::from_seed(g.clone(),anchor.clone(),req.context.device,&guest_seed).unwrap());
   let creds=load_or_create(tls.path(),&server).unwrap();
   let reopened=load_or_create(tls.path(),&server).unwrap();assert_eq!(creds.offer,reopened.offer);
   assert_eq!(fs::metadata(bundle_path(tls.path(),&server)).unwrap().permissions().mode()&0o777,0o600);
@@ -106,6 +106,31 @@ mod tests{
   assert!(client.tls_root_from_offer(req.context.device,&creds.offer).is_err());
   let (trust,endpoint)=client.provisioned_endpoint(listener.local_addr(),own.context.device,&creds.offer).unwrap();
   client.sync_from(&trust,&endpoint).unwrap();
+  // Each enrolled device can now be an independently authenticated
+  // listener. Publish different books and pull both ways.
+  let source=tempfile::tempdir().unwrap();
+  let one=source.path().join("Host.mp3");fs::write(&one,b"host audio bytes").unwrap();
+  let two=source.path().join("Guest.mp3");fs::write(&two,b"guest audio bytes").unwrap();
+  let m=h.import_local_media(one).unwrap().wait().unwrap();
+  let n=g.import_local_media(two).unwrap().wait().unwrap();
+  let ma=h.publish_local_media(anchor.clone(),own.context.device,owner_seed,m.id).unwrap().wait().unwrap();
+  let na=g.publish_local_media(anchor.clone(),req.context.device,guest_seed,n.id).unwrap().wait().unwrap();
+  client.sync_both(&trust,&endpoint).unwrap();
+  client.download_asset(&trust,&endpoint,ma.edition).unwrap();
+  let attached=g.attach_shared_media(anchor.clone(),ma.edition).unwrap().wait().unwrap();
+  let (_,file)=g.local_audio_source(attached.id).unwrap().wait().unwrap();
+  assert_eq!(fs::read(file).unwrap(),b"host audio bytes");
+  let reverse=load_or_create(tls.path(),&client).unwrap();
+  assert_ne!(reverse.offer,creds.offer);
+  let reverse_listener=LanListener::start(client.clone(),reverse.server,"127.0.0.1:0".parse().unwrap()).unwrap();
+  assert!(server.provisioned_endpoint(reverse_listener.local_addr(),req.context.device,&creds.offer).is_err());
+  let (reverse_trust,reverse_endpoint)=server.provisioned_endpoint(reverse_listener.local_addr(),req.context.device,&reverse.offer).unwrap();
+  server.sync_both(&reverse_trust,&reverse_endpoint).unwrap();
+  server.download_asset(&reverse_trust,&reverse_endpoint,na.edition).unwrap();
+  let attached=h.attach_shared_media(anchor,na.edition).unwrap().wait().unwrap();
+  let (_,file)=h.local_audio_source(attached.id).unwrap().wait().unwrap();
+  assert_eq!(fs::read(file).unwrap(),b"guest audio bytes");
+  reverse_listener.shutdown().unwrap();
   listener.shutdown().unwrap();drop(server);drop(client);host.shutdown().unwrap();guest.shutdown().unwrap();
  }
 }
