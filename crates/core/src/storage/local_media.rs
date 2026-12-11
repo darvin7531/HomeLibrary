@@ -27,7 +27,7 @@ impl LocalIndex{
       position_ms INTEGER NOT NULL DEFAULT 0 CHECK(position_ms>=0),revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
       UNIQUE(hash,format)) STRICT, WITHOUT ROWID;
       PRAGMA user_version=1; COMMIT;")?,
-   1|2|3|4|5=>{},_=>return Err(Error::Schema("local media index version".into()))
+   1|2|3|4|5|6=>{},_=>return Err(Error::Schema("local media index version".into()))
   }
   if version<2{
    c.execute_batch("BEGIN IMMEDIATE;
@@ -58,6 +58,15 @@ impl LocalIndex{
       media_id BLOB NOT NULL REFERENCES local_media(id),
       PRIMARY KEY(book_id,ordinal),UNIQUE(book_id,media_id)) STRICT, WITHOUT ROWID;
       PRAGMA user_version=5; COMMIT;")?;
+  }
+  if version<6{
+   c.execute_batch("BEGIN IMMEDIATE;
+      CREATE TABLE archive_object(hash BLOB PRIMARY KEY CHECK(length(hash)=32),bytes INTEGER NOT NULL CHECK(bytes>=22 AND bytes<=4294967295)) STRICT, WITHOUT ROWID;
+      CREATE TABLE archive_member(archive_hash BLOB NOT NULL REFERENCES archive_object(hash),ordinal INTEGER NOT NULL CHECK(ordinal>=0 AND ordinal<=4095),
+      name TEXT NOT NULL,edition BLOB NOT NULL CHECK(length(edition)=16),format TEXT NOT NULL,hash BLOB NOT NULL CHECK(length(hash)=32),bytes INTEGER NOT NULL CHECK(bytes>0),
+      PRIMARY KEY(archive_hash,ordinal),UNIQUE(archive_hash,name)) STRICT, WITHOUT ROWID;
+      CREATE INDEX archive_member_edition ON archive_member(edition,format,archive_hash,ordinal);
+      PRAGMA user_version=6; COMMIT;")?;
   }
   c.pragma_update(None,"foreign_keys","ON")?;
   crate::storage::sync_dir(root)?;Ok(Self(c))
@@ -220,6 +229,36 @@ impl LocalIndex{
   if n!=1{return Err(Error::Integrity("audiobook cursor changed".into()));}
   self.audiobook(id)
  }
+ pub(crate) fn retain_archive(&mut self,object:crate::archive::ArchiveObject,members:&[crate::archive::ArchiveMember])->Result<()>{
+  use crate::archive;
+  object.check()?;archive::check_members(members)?;
+  let tx=self.0.transaction()?;
+  tx.execute("INSERT INTO archive_object(hash,bytes) VALUES(?1,?2) ON CONFLICT(hash) DO NOTHING",params![&object.hash[..],object.bytes as i64])?;
+  let size:i64=tx.query_row("SELECT bytes FROM archive_object WHERE hash=?1",[&object.hash[..]],|r|r.get(0))?;
+  if size!=object.bytes as i64{return Err(Error::Integrity("archive size changed".into()));}
+  for m in members{
+   let old=tx.query_row("SELECT name,edition,format,hash,bytes FROM archive_member WHERE archive_hash=?1 AND ordinal=?2",
+    params![&object.hash[..],m.index],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?,r.get::<_,String>(2)?,r.get::<_,Vec<u8>>(3)?,r.get::<_,i64>(4)?))).optional()?;
+   if let Some((name,edition,format,hash,bytes))=old{
+    if name!=m.name||edition.as_slice()!=m.edition.as_bytes()||format!=m.format.extension()||hash.as_slice()!=m.hash||bytes!=m.bytes as i64{return Err(Error::Integrity("conflicting archive member".into()));}
+   }else{
+    tx.execute("INSERT INTO archive_member(archive_hash,ordinal,name,edition,format,hash,bytes) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+     params![&object.hash[..],m.index,m.name,m.edition.as_bytes().as_slice(),m.format.extension(),&m.hash[..],m.bytes as i64])?;
+   }
+  }
+  tx.commit()?;Ok(())
+ }
+ pub(crate) fn archive_source(&self,edition:Uuid,format:MediaFormat)->Result<Option<crate::archive::ArchiveSource>>{
+  use crate::archive::{ArchiveSource,ArchiveObject,ArchiveMember};
+  let row=self.0.query_row("SELECT a.hash,a.bytes,m.ordinal,m.name,m.hash,m.bytes FROM archive_member m JOIN archive_object a ON a.hash=m.archive_hash WHERE m.edition=?1 AND m.format=?2 ORDER BY a.hash,m.ordinal LIMIT 1",
+    params![edition.as_bytes().as_slice(),format.extension()],|r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,u64>(1)?,r.get::<_,u32>(2)?,r.get::<_,String>(3)?,r.get::<_,Vec<u8>>(4)?,r.get::<_,u64>(5)?))).optional()?;
+  let Some((archive,archive_bytes,index,name,hash,bytes))=row else{return Ok(None);};
+  let bad=||Error::Integrity("invalid archive source hash".into());
+  let object=ArchiveObject{hash:archive.try_into().map_err(|_|bad())?,bytes:archive_bytes};
+  let member=ArchiveMember{index,name,edition,format,hash:hash.try_into().map_err(|_|bad())?,bytes};
+  object.check()?;member.check()?;Ok(Some(ArchiveSource{object,member}))
+ }
+
 }
 
 
@@ -229,13 +268,13 @@ mod audiobook_tests{
  #[test]fn ordered_manifest_migrates_v4_and_retains_chapter_checkpoints(){
   let root=tempfile::tempdir().unwrap();
   // Create a genuine old-format schema from the migration-created base,
-  // then remove only v5 tables to reproduce a v4 library with audio data.
+  // then remove later tables to reproduce a v4 library with audio data.
   let index=LocalIndex::open(root.path()).unwrap();
   let item=|title:&str,hash:u8,format|LocalMedia{id:Uuid::new_v4(),title:title.into(),format,hash:[hash;32],bytes:10,position_ms:0,revision:0};
   let a=item("01",1,MediaFormat::Mp3);let b=item("02",2,MediaFormat::M4b);let pdf=item("PDF",3,MediaFormat::Pdf);
   index.insert(&a).unwrap();index.insert(&b).unwrap();index.insert(&pdf).unwrap();
   let saved=index.checkpoint(b.id,3456,0).unwrap();
-  index.0.execute_batch("DROP TABLE audiobook_chapter; DROP TABLE audiobook; PRAGMA user_version=4;").unwrap();drop(index);
+  index.0.execute_batch("DROP TABLE archive_member; DROP TABLE archive_object; DROP TABLE audiobook_chapter; DROP TABLE audiobook; PRAGMA user_version=4;").unwrap();drop(index);
   let mut index=LocalIndex::open(root.path()).unwrap();
   assert_eq!(index.get(b.id).unwrap(),saved);
   assert!(index.create_audiobook("Book".into(),vec![a.id,a.id]).is_err());
