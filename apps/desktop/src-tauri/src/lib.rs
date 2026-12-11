@@ -11,6 +11,8 @@ mod audio;
 #[cfg(target_os="android")]
 #[path="android_audio.rs"]
 mod audio;
+#[cfg(any(target_os="android",test))]
+mod android_audio_checkpoint;
 mod ebook;
 mod ebook_format;
 #[cfg(any(target_os="android",test))]
