@@ -68,3 +68,27 @@ impl RuntimeHandle{
   self.submit(Lane::Bulk,move|lib|lib.apply_txt_bookmark(anchor,id,selected,expected_revision))
  }
 }
+
+use crate::media_bookmark::{MediaCoordinate,MediaPosition,MediaBookmark,BookmarkReceipt,BOOKMARK_PAGE_LIMIT};
+impl RuntimeHandle{
+ pub fn media_position(&self,anchor:EnrollmentAnchor,id:Uuid,space:MediaCoordinate)->Result<Ticket<MediaPosition>>{
+  self.submit(Lane::Bulk,move|lib|lib.media_position(anchor,id,space))
+ }
+ pub fn publish_media_bookmark(&self,anchor:EnrollmentAnchor,device:DeviceId,seed:[u8;32],id:Uuid,observed:MediaPosition)->Result<Ticket<MediaBookmark>>{
+  let key=SigningKey::from_bytes(&seed);
+  self.submit(Lane::Bulk,move|lib|lib.publish_media_bookmark(anchor,device,&key,id,observed))
+ }
+ pub fn receive_media_bookmarks(&self,anchor:EnrollmentAnchor,author:DeviceId,packets:Vec<MediaBookmark>)->Result<Ticket<BookmarkReceipt>>{
+  if packets.is_empty()||packets.len()>BOOKMARK_PAGE_LIMIT{return Err(Error::Invalid("bookmark batch limit".into()));}
+  self.submit(Lane::Bulk,move|lib|lib.receive_media_bookmarks(anchor,author,&packets))
+ }
+ pub fn media_bookmark_page(&self,anchor:EnrollmentAnchor,author:DeviceId,after:Uuid,limit:usize)->Result<Ticket<Vec<MediaBookmark>>>{
+  self.submit(Lane::Bulk,move|lib|lib.media_bookmark_page(anchor,author,after,limit))
+ }
+ pub fn media_bookmarks(&self,anchor:EnrollmentAnchor,id:Uuid,space:MediaCoordinate)->Result<Ticket<Vec<MediaBookmark>>>{
+  self.submit(Lane::Bulk,move|lib|lib.media_bookmarks(anchor,id,space))
+ }
+ pub fn apply_media_bookmark(&self,anchor:EnrollmentAnchor,id:Uuid,selected:MediaBookmark,observed:MediaPosition)->Result<Ticket<MediaPosition>>{
+  self.submit(Lane::Bulk,move|lib|lib.apply_media_bookmark(anchor,id,selected,observed))
+ }
+}

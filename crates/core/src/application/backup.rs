@@ -7,7 +7,7 @@ impl Library {
     // The portable snapshot format does not yet include generic media.
     // Refuse rather than silently produce an incomplete backup.
     fn guard_media_backup(&self)->Result<()> {
-        if self.root.join("local-media.db").try_exists()? {
+        if self.root.join("local-media.db").try_exists()? || self.root.join("media-bookmarks.db").try_exists()? {
             return Err(crate::Error::Invalid("local media backup not implemented; preserve complete root".into()));
         }
         for name in ["manifests","objects","partial"] {

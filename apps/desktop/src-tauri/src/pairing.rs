@@ -226,3 +226,114 @@ pub(super) async fn shared_apply_bookmark(app:AppHandle,id:String,bookmark:Bookm
   Ok(h.apply_txt_bookmark(l.request.offer.anchor().map_err(err)?,id,selected,expected_revision).map_err(err)?.wait().map_err(err)?.into())
  }).await
 }
+
+
+use homelibrary_core::{media::MediaFormat,media_bookmark::{MediaBookmark,MediaCoordinate,MediaPosition}};
+enum CheckedMedia{
+ Ebook(crate::ebook_format::Ebook),
+ Pdf(u32),
+ Audio(u64),
+}
+impl CheckedMedia{
+ fn space(&self)->MediaCoordinate{match self{
+  Self::Ebook(d)=>MediaCoordinate::Ebook{fingerprint:d.fingerprint,text_len:d.text.len() as u64,byte_offset:0},
+  Self::Pdf(pages)=>MediaCoordinate::Pdf{page:1,pages:*pages},
+  Self::Audio(_)=>MediaCoordinate::Audio{position_ms:0},
+ }}
+ fn validate(&self,c:MediaCoordinate)->bool{
+  if !self.space().same_space(c){return false;}
+  match(self,c){
+   (Self::Ebook(d),MediaCoordinate::Ebook{byte_offset,..})=>usize::try_from(byte_offset).is_ok_and(|o|d.text.is_char_boundary(o)),
+   (Self::Pdf(pages),MediaCoordinate::Pdf{page,..})=>(1..=*pages).contains(&page),
+   (Self::Audio(duration),MediaCoordinate::Audio{position_ms})=>position_ms<=*duration,
+   _=>false,
+  }
+ }
+}
+fn checked_media(h:&RuntimeHandle,id:Uuid,format:&str)->CommandResult<CheckedMedia>{
+ let f=MediaFormat::from_extension(format).map_err(err)?;
+ if f.is_ebook(){
+  let (m,path)=h.local_ebook_source(id).map_err(err)?.wait().map_err(err)?;
+  Ok(CheckedMedia::Ebook(crate::ebook_format::read(&path,m.format,m.hash)?))
+ }else if f==MediaFormat::Pdf{
+  let (_,path)=h.local_pdf_source(id).map_err(err)?.wait().map_err(err)?;
+  Ok(CheckedMedia::Pdf(crate::pdf::page_count(&path)?))
+ }else if f.is_audio(){
+  let (m,path)=h.local_audio_source(id).map_err(err)?.wait().map_err(err)?;
+  Ok(CheckedMedia::Audio(crate::audio::bookmark_duration(m,&path)?))
+ }else{Err("TXT uses its own bookmark path".into())}
+}
+#[derive(Serialize)]
+pub(super) struct MediaBookmarkDto{device:String,revision:String,position:u64}
+#[derive(Serialize)]
+pub(super) struct MediaReview{revision:String,position:u64,extent:Option<u64>,bookmarks:Vec<MediaBookmarkDto>}
+fn media_review(h:&RuntimeHandle,l:&Local,id:Uuid,checked:&CheckedMedia)->CommandResult<(MediaPosition,Vec<MediaBookmark>)>{
+ let anchor=l.request.offer.anchor().map_err(err)?;
+ let position=h.media_position(anchor.clone(),id,checked.space()).map_err(err)?.wait().map_err(err)?;
+ if !checked.validate(position.coordinate){return Err("Saved position does not match verified media".into());}
+ let bookmarks=h.media_bookmarks(anchor,id,checked.space()).map_err(err)?.wait().map_err(err)?;
+ Ok((position,bookmarks.into_iter().filter(|p|checked.validate(p.position.coordinate)).collect()))
+}
+fn review_dto(checked:&CheckedMedia,p:MediaPosition,bookmarks:Vec<MediaBookmark>)->MediaReview{
+ let extent=match checked{CheckedMedia::Ebook(d)=>Some(d.text.len() as u64),CheckedMedia::Pdf(n)=>Some(*n as u64),CheckedMedia::Audio(n)=>Some(*n)};
+ MediaReview{revision:p.revision.to_string(),position:p.coordinate.position(),extent,
+  bookmarks:bookmarks.into_iter().map(|b|MediaBookmarkDto{device:b.author.0.to_string(),revision:b.position.revision.to_string(),position:b.position.coordinate.position()}).collect()}
+}
+#[tauri::command]
+pub(super) async fn shared_media_review(app:AppHandle,id:String,format:String)->CommandResult<MediaReview>{
+ let h=handle(&app);blocking(move||{
+  let id=Uuid::parse_str(&id).map_err(err)?;let l=load(&path(&app)?)?.ok_or("register this device first")?;
+  let state=app.state::<Desktop>();let mut player=state.player.lock().map_err(|_|"audio state unavailable")?;
+  if let Some(p)=player.as_mut().filter(|p|p.edition()==id){p.save(&h)?;}
+  let checked=checked_media(&h,id,&format)?;let (p,heads)=media_review(&h,&l,id,&checked)?;
+  Ok(review_dto(&checked,p,heads))
+ }).await
+}
+#[tauri::command]
+pub(super) async fn shared_media_publish_bookmark(app:AppHandle,id:String,format:String)->CommandResult<MediaReview>{
+ let h=handle(&app);blocking(move||{
+  let id=Uuid::parse_str(&id).map_err(err)?;let l=load(&path(&app)?)?.ok_or("register this device first")?;
+  let state=app.state::<Desktop>();let mut player=state.player.lock().map_err(|_|"audio state unavailable")?;
+  if let Some(p)=player.as_mut().filter(|p|p.edition()==id){p.save(&h)?;}
+  let checked=checked_media(&h,id,&format)?;let (p,_)=media_review(&h,&l,id,&checked)?;
+  h.publish_media_bookmark(l.request.offer.anchor().map_err(err)?,l.request.context.device,l.seed,id,p).map_err(err)?.wait().map_err(err)?;
+  let (p,heads)=media_review(&h,&l,id,&checked)?;Ok(review_dto(&checked,p,heads))
+ }).await
+}
+#[derive(serde::Deserialize)]
+pub(super) struct MediaSelection{device:String,revision:String,position:u64,local_revision:String,local_position:u64}
+#[tauri::command]
+pub(super) async fn shared_media_apply_bookmark(app:AppHandle,id:String,format:String,selection:MediaSelection)->CommandResult<MediaReview>{
+ let h=handle(&app);blocking(move||{
+  let id=Uuid::parse_str(&id).map_err(err)?;let l=load(&path(&app)?)?.ok_or("register this device first")?;
+  let state=app.state::<Desktop>();let player=state.player.lock().map_err(|_|"audio state unavailable")?;
+  if player.as_ref().is_some_and(|p|p.edition()==id){return Err("Close the current audio player before applying a remote position".into());}
+  // The actual reader is closed before entering Devices. Native sessions
+  // are locked as well to prevent a simultaneous reader open/save.
+  let _ebook=state.ebook.lock().map_err(|_|"ebook state unavailable")?;
+  let _pdf=state.pdf.lock().map_err(|_|"PDF state unavailable")?;
+  let checked=checked_media(&h,id,&format)?;let (p,heads)=media_review(&h,&l,id,&checked)?;
+  let revision=selection.local_revision.parse::<u64>().map_err(err)?;
+  if p.revision!=revision||p.coordinate.position()!=selection.local_position{return Err("Local position changed; refresh bookmarks".into());}
+  let author=Uuid::parse_str(&selection.device).map_err(err)?;let rev=selection.revision.parse::<u64>().map_err(err)?;
+  let selected=heads.iter().find(|b|b.author.0==author&&b.position.revision==rev&&b.position.coordinate.position()==selection.position).ok_or("Bookmark changed; refresh")?;
+  let result=h.apply_media_bookmark(l.request.offer.anchor().map_err(err)?,id,*selected,p).map_err(err)?.wait().map_err(err)?;
+  Ok(review_dto(&checked,result,heads))
+ }).await
+}
+
+#[cfg(test)]
+mod media_bookmark_tests{
+ use super::*;
+ #[test]fn native_coordinate_validation_rejects_split_character_wrong_extraction_and_duration(){
+  let ebook=CheckedMedia::Ebook(crate::ebook_format::Ebook{text:"a🙂b".into(),chapters:Vec::new(),fingerprint:[9;32]});
+  assert!(ebook.validate(MediaCoordinate::Ebook{fingerprint:[9;32],text_len:6,byte_offset:5}));
+  assert!(!ebook.validate(MediaCoordinate::Ebook{fingerprint:[9;32],text_len:6,byte_offset:2}));
+  assert!(!ebook.validate(MediaCoordinate::Ebook{fingerprint:[8;32],text_len:6,byte_offset:5}));
+  assert!(CheckedMedia::Pdf(12).validate(MediaCoordinate::Pdf{page:4,pages:12}));
+  assert!(!CheckedMedia::Pdf(12).validate(MediaCoordinate::Pdf{page:4,pages:13}));
+  assert!(!CheckedMedia::Pdf(12).validate(MediaCoordinate::Pdf{page:13,pages:12}));
+  assert!(CheckedMedia::Audio(2000).validate(MediaCoordinate::Audio{position_ms:2000}));
+  assert!(!CheckedMedia::Audio(2000).validate(MediaCoordinate::Audio{position_ms:2001}));
+ }
+}

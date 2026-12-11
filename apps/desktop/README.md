@@ -40,3 +40,8 @@ Install OpenSSL (`/usr/bin/openssl`, Arch/Debian package `openssl`). After enrol
 ## E4.6c TXT files and bookmarks
 
 In Devices > Shared library, select a TXT book to publish, enable incoming file sync on the peer, refresh shared catalog, and attach the downloaded book. The original TXT reader and local checkpoints are reused. For an attached/published TXT, click Share position to publish the current local saved checkpoint; after LAN sync open Device bookmarks and explicitly apply the desired position. Local revision checks prevent applying a stale observation. This records a bookmark, not reading coverage. Other formats still have local-only positions. TXT bytes are retained in both generic transfer CAS and legacy reader CAS (bounded 16 MiB).
+
+
+## E4.6d media positions
+
+For EPUB, FB2, PDF and audio, enable the optional bookmark exchange in Devices > LAN sync on an updated peer. Share the saved position for an attached/published edition, allow a periodic exchange, then review Device bookmarks and explicitly apply one. The native shell checks the actual extracted-text fingerprint/UTF-8 boundary, PDF page count or decoded audio duration. Close the current audio player before applying its received position. This never automatically overwrites local progress or records reading coverage. Latest signed per-device heads are stored separately in media-bookmarks.db; portable backup is not supported for these roots. Both devices need this protocol version for the opt-in exchange. Local publication is still manual.

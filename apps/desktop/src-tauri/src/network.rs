@@ -18,12 +18,13 @@ pub(super) struct Network{
 #[derive(Deserialize)]
 pub(super) struct TrustInput{library:String,epoch:String,authority:String,authority_key:String,device:String}
 #[derive(Deserialize)]
-pub(super) struct EndpointInput{address:String,name:String,device:String,interval_seconds:u64,download_assets:bool}
+pub(super) struct EndpointInput{address:String,name:String,device:String,interval_seconds:u64,download_assets:bool,#[serde(default)] download_bookmarks:bool}
 #[derive(Serialize)]
 pub(super) struct NetworkStatus{
  configured:bool,device:Option<String>,members:Vec<String>,
  listening:bool,listen_address:Option<String>,handled:u64,listener_failed:u64,listener_error:Option<String>,
  running:bool,syncing:bool,successful_passes:u64,failed_passes:u64,sync_error:Option<String>,
+ bookmark_received:usize,bookmark_sent:usize,
  received:usize,sent:usize,downloaded:usize,already_present:usize,downloaded_bytes:u64,
  asset_failures:Vec<Failure>,active_asset:Option<Asset>,
 }
@@ -44,10 +45,11 @@ impl Network{
  fn status(&self)->NetworkStatus{
   let l=self.listener.as_ref().map(LanListener::status).unwrap_or_default();
   let s=self.task.as_ref().map(LanSyncTask::status).unwrap_or_default();
-  let e=s.last_report.unwrap_or_default();let a=s.last_asset_report.unwrap_or_default();
+  let e=s.last_report.unwrap_or_default();let a=s.last_asset_report.unwrap_or_default();let b=s.last_bookmark_report.unwrap_or_default();
   NetworkStatus{configured:self.peer.is_some(),device:self.device.clone(),members:self.members.clone(),
    listening:l.running,listen_address:self.listener.as_ref().map(|l|l.local_addr().to_string()),handled:l.handled,listener_failed:l.failed,listener_error:l.last_error,
    running:s.running,syncing:s.syncing,successful_passes:s.successful_passes,failed_passes:s.failed_passes,sync_error:s.last_error,
+   bookmark_received:b.received.updated,bookmark_sent:b.sent.updated,
    received:e.received.inserted,sent:e.sent.inserted,downloaded:a.downloaded,already_present:a.already_present,downloaded_bytes:a.downloaded_bytes,
    asset_failures:a.failed.into_iter().map(|f|Failure{edition:f.edition.to_string(),error:f.error}).collect(),
    active_asset:s.active_asset.map(|v|Asset{edition:v.edition.to_string(),received:v.received,total:v.total})}
@@ -133,7 +135,7 @@ pub(super) async fn network_sync(app:AppHandle,endpoint:EndpointInput)->CommandR
   let Some(ca)=choose(&app,"Independently trusted peer CA (DER)",false,65536)? else{return Ok(n.status());};
   let tls=LanClientTls::from_der(ca).map_err(err)?;
   let interval=Duration::from_secs(endpoint.interval_seconds);
-  n.task=Some(if endpoint.download_assets{LanSyncTask::start_with_assets(peer,tls,ep,interval)}else{LanSyncTask::start(peer,tls,ep,interval)}.map_err(err)?);
+  n.task=Some(if endpoint.download_bookmarks{LanSyncTask::start_with_bookmarks(peer,tls,ep,interval,endpoint.download_assets)}else if endpoint.download_assets{LanSyncTask::start_with_assets(peer,tls,ep,interval)}else{LanSyncTask::start(peer,tls,ep,interval)}.map_err(err)?);
   Ok(n.status())
  }).await
 }
@@ -191,7 +193,7 @@ pub(super) async fn network_listen_auto(app:AppHandle,bind:String)->CommandResul
  }).await
 }
 #[derive(Deserialize)]
-pub(super) struct AutoEndpoint{address:String,device:String,interval_seconds:u64,download_assets:bool,offer:String}
+pub(super) struct AutoEndpoint{address:String,device:String,interval_seconds:u64,download_assets:bool,offer:String,#[serde(default)] download_bookmarks:bool}
 #[tauri::command]
 pub(super) async fn network_sync_auto(app:AppHandle,endpoint:AutoEndpoint)->CommandResult<NetworkStatus>{
  use base64::{Engine,engine::general_purpose::URL_SAFE_NO_PAD};
@@ -207,7 +209,7 @@ pub(super) async fn network_sync_auto(app:AppHandle,endpoint:AutoEndpoint)->Comm
   let peer=n.peer()?;
   let (tls,ep)=peer.provisioned_endpoint(address,device,&offer).map_err(err)?;
   let interval=Duration::from_secs(endpoint.interval_seconds);
-  n.task=Some(if endpoint.download_assets{LanSyncTask::start_with_assets(peer,tls,ep,interval)}else{LanSyncTask::start(peer,tls,ep,interval)}.map_err(err)?);
+  n.task=Some(if endpoint.download_bookmarks{LanSyncTask::start_with_bookmarks(peer,tls,ep,interval,endpoint.download_assets)}else if endpoint.download_assets{LanSyncTask::start_with_assets(peer,tls,ep,interval)}else{LanSyncTask::start(peer,tls,ep,interval)}.map_err(err)?);
   Ok(n.status())
  }).await
 }

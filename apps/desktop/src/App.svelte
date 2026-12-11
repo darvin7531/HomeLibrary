@@ -84,6 +84,8 @@
     catch(e){audioError=String(e);if(command==='status'&&audioTimer!==undefined){clearInterval(audioTimer);audioTimer=undefined;}}
     finally{audioBusy=false;}
   }
+  function closeAudio(){if(audioBusy)return;audioBusy=true;audioError='';
+    void client.audioClose().then(()=>{audio=null;}).catch(e=>{audioError=String(e);}).finally(()=>{audioBusy=false;});}
   function openMedia(item:MediaItem){
     if(!item.audio){
       if(item.format==='epub'||item.format==='fb2'){
@@ -304,6 +306,7 @@
           <button class="secondary" disabled={audioBusy} onclick={()=>void audioCommand('seek',Math.max(0,(audio?.position_ms??0)-15000))}>−15 с</button>
           <button class="primary" disabled={audioBusy} onclick={()=>void audioCommand(audio?.playing?'pause':'play')}>{audio.playing?'Пауза':'Играть'}</button>
           <button class="secondary" disabled={audioBusy||audio.duration_ms===null} onclick={()=>void audioCommand('seek',Math.min(audio?.duration_ms??0,(audio?.position_ms??0)+15000))}>+15 с</button>
+          <button class="secondary" disabled={audioBusy} onclick={closeAudio}>Закрыть</button>
         </div>
         <input aria-label="Позиция аудио" type="range" min="0" max={audio.duration_ms??1} value={audio.position_ms} disabled={audioBusy||audio.duration_ms===null} onchange={(e)=>void audioCommand('seek',Number(e.currentTarget.value))}/>
       </section>

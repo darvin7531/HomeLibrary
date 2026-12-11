@@ -26,6 +26,7 @@ export interface ClientPort {
   media(after:string|null):Promise<MediaPage>;
   importMedia():Promise<MediaItem|null>;
   audioOpen(id:string):Promise<AudioStatus>;
+  audioClose():Promise<void>;
   audioControl(action:AudioAction,positionMs?:number):Promise<AudioStatus>;
   catalog(after:Cursor|null):Promise<Page>;
   importTxt():Promise<Book|null>;
@@ -45,6 +46,7 @@ export const client:ClientPort={
   media:after=>invoke('media_page',{after}),
   importMedia:()=>invoke('import_media'),
   audioOpen:id=>invoke('audio_open',{id}),
+  audioClose:()=>invoke('audio_close'),
   audioControl:(action,positionMs)=>invoke('audio_control',{action,positionMs:positionMs??null}),
   catalog:after=>invoke('catalog_page',{after}),
   importTxt:()=>invoke('import_txt'),

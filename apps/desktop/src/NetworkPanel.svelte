@@ -4,11 +4,11 @@
  import type {LocalIdentity} from './client';
  let {identity}:{identity:LocalIdentity|null}=$props();
  type Asset={edition:string;received:number;total:number};
- type Status={configured:boolean;device:string|null;members:string[];listening:boolean;listen_address:string|null;handled:number;listener_failed:number;listener_error:string|null;running:boolean;syncing:boolean;successful_passes:number;failed_passes:number;sync_error:string|null;received:number;sent:number;downloaded:number;already_present:number;downloaded_bytes:number;asset_failures:{edition:string;error:string}[];active_asset:Asset|null};
+ type Status={configured:boolean;device:string|null;members:string[];listening:boolean;listen_address:string|null;handled:number;listener_failed:number;listener_error:string|null;running:boolean;syncing:boolean;successful_passes:number;failed_passes:number;sync_error:string|null;received:number;sent:number;bookmark_received:number;bookmark_sent:number;downloaded:number;already_present:number;downloaded_bytes:number;asset_failures:{edition:string;error:string}[];active_asset:Asset|null};
  let status=$state<Status|null>(null);
  let trust=$state({library:'',epoch:'',authority:'',authority_key:'',device:''});
  let bind=$state('127.0.0.1:41230');
- let endpoint=$state({address:'127.0.0.1:41230',name:'localhost',device:'',interval_seconds:60,download_assets:false});
+ let endpoint=$state({address:'127.0.0.1:41230',name:'localhost',device:'',interval_seconds:60,download_assets:false,download_bookmarks:false});
  let busy=$state(false);
  let polling=false;
  let error=$state('');
@@ -86,6 +86,7 @@
      <label>Доверенное устройство<select required bind:value={endpoint.device} disabled={busy||status.running}><option value="">Выбрать</option>{#each status.members.filter(id=>id!==status?.device) as id}<option value={id}>{id}</option>{/each}</select></label>
      <label>Интервал (сек.)<input type="number" min="5" max="86400" required bind:value={endpoint.interval_seconds} disabled={busy||status.running}/></label>
      <label class="network-check"><input type="checkbox" bind:checked={endpoint.download_assets} disabled={busy||status.running}/> Скачивать также файлы книг и аудио</label>
+     <label class="network-check"><input type="checkbox" bind:checked={endpoint.download_bookmarks} disabled={busy||status.running}/> Обмениваться закладками EPUB, FB2, PDF и аудио (оба устройства должны быть обновлены)</label>
      <button class="primary" disabled={busy||status.running||!endpoint.device||(!manualTls&&!remoteOffer.trim())}>{manualTls?'Выбрать доверенный CA и запустить':'Проверить код и запустить обмен'}</button>
     </form>
     <p>{status.syncing?'Идёт обмен':status.running?'Ожидание следующего прохода':'Не запущен'}</p>
@@ -94,6 +95,7 @@
   </div>
   <h3>Последний проход</h3>
   <p>Успешных: {status.successful_passes} · ошибок: {status.failed_passes} · получено операций: {status.received} · отправлено: {status.sent}</p>
+  <p>Обновлено закладок: получено {status.bookmark_received}, отправлено {status.bookmark_sent}</p>
   {#if status.sync_error}<div class="message error" role="alert">{status.sync_error}</div>{/if}
   <h3>Загрузки</h3>
   {#if status.active_asset}

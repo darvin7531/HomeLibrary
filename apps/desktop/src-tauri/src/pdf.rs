@@ -28,7 +28,7 @@ fn run(mut command:Command,dir:&Path,watched:Option<&Path>)->CommandResult<Vec<u
  if fs::metadata(&stdout).map_err(err)?.len()>MAX_INFO{return Err("PDF information limit".into());}
  fs::read(stdout).map_err(err)
 }
-fn page_count(path:&Path)->CommandResult<u32>{
+pub(super) fn page_count(path:&Path)->CommandResult<u32>{
  let dir=tempfile::tempdir().map_err(err)?;
  let mut cmd=Command::new("/usr/bin/pdfinfo");cmd.arg(path);
  let out=run(cmd,dir.path(),None)?;

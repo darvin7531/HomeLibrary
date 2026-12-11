@@ -29,6 +29,10 @@ const ASSET_RANGE:u8=9;
 const ASSET_DATA:u8=10;
 const ASSET_LIST:u8=11;
 const ASSET_PAGE:u8=12;
+const BOOKMARK_LIST:u8=13;
+const BOOKMARK_PAGE:u8=14;
+const BOOKMARK_PUSH:u8=15;
+const BOOKMARK_STORED:u8=16;
 
 fn invalid(message: &str) -> Error { Error::Invalid(message.into()) }
 fn tls_error(error: impl std::fmt::Display) -> Error { Error::Invalid(format!("LAN TLS: {error}")) }
@@ -238,6 +242,20 @@ impl LanPeer {
                 crate::media::range(offset,len,m.size)?;
                 let data=self.runtime.asset_range(self.anchor.clone(),edition,offset,len)?.wait()?;
                 let mut reply=vec![ASSET_DATA];reply.extend_from_slice(&offset.to_be_bytes());reply.extend(data);
+                write_frame(&mut stream,&reply)?;
+            }
+            Some(&BOOKMARK_LIST) if request.len()==19=>{
+                let after=Uuid::from_slice(&request[1..17]).map_err(tls_error)?;
+                let limit=u16::from_be_bytes([request[17],request[18]]) as usize;
+                let page=self.runtime.media_bookmark_page(self.anchor.clone(),self.device,after,limit)?.wait()?;
+                write_frame(&mut stream,&bookmark::encode(BOOKMARK_PAGE,&page)?)?;
+            }
+            Some(&BOOKMARK_PUSH)=>{
+                let page=bookmark::decode(&request,BOOKMARK_PUSH,crate::media_bookmark::BOOKMARK_PAGE_LIMIT,remote,Uuid::nil())?;
+                let receipt=self.runtime.receive_media_bookmarks(self.anchor.clone(),remote,page)?.wait()?;
+                let mut reply=vec![BOOKMARK_STORED];
+                reply.extend_from_slice(&(receipt.updated as u16).to_be_bytes());
+                reply.extend_from_slice(&(receipt.unchanged as u16).to_be_bytes());
                 write_frame(&mut stream,&reply)?;
             }
             Some(&PUSH) => {
@@ -480,3 +498,6 @@ impl LanPeer{
         Ok((LanClientTls::from_der(ca)?,LanEndpoint::explicit(address,device_tls_name(expected),expected)?))
     }
 }
+
+mod bookmark;
+pub use bookmark::BookmarkSyncReport;
