@@ -49,6 +49,7 @@ fn status(h:&RuntimeHandle,local:&Local)->CommandResult<PairingStatus>{
  Ok(PairingStatus{role:if local.owner.is_some(){"owner"}else{"guest"}.into(),ready,offer:encode(&offer),offer_fingerprint:pairing::fingerprint(&offer),request:encode(&request),request_fingerprint:pairing::fingerprint(&request)})
 }
 fn require_idle(app:&AppHandle)->CommandResult<()>{
+ if app.state::<Desktop>().progress.active(){return Err("Disable automatic progress publication before changing pairing".into());}
  let state=app.state::<Desktop>();let n=state.network.lock().map_err(|_|"network state unavailable")?;
  if n.configured(){return Err("Stop network services before changing pairing".into());}Ok(())
 }
@@ -372,4 +373,13 @@ pub(super) async fn shared_metadata_apply(app:AppHandle,id:String,token:String,l
   let id=Uuid::parse_str(&id).map_err(err)?;let l=load(&path(&app)?)?.ok_or("register this device first")?;
   Ok(h.apply_shared_metadata(l.request.offer.anchor().map_err(err)?,id,metadata_token(&token)?,local_revision).map_err(err)?.wait().map_err(err)?.into())
  }).await
+}
+
+
+/// Load and verify the existing private pairing, never exposing the seed to IPC.
+pub(super) fn progress_credentials(app:&AppHandle,h:&RuntimeHandle)->CommandResult<crate::auto_progress::Credentials>{
+ let l=load(&path(app)?)?.ok_or("register this device first")?;
+ let anchor=l.request.offer.anchor().map_err(err)?;let device=l.request.context.device;
+ homelibrary_core::lan::LanPeer::from_seed(h.clone(),anchor.clone(),device,&l.seed).map_err(err)?;
+ Ok(crate::auto_progress::Credentials{anchor,device,seed:l.seed})
 }
