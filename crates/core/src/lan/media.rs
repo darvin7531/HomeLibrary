@@ -6,7 +6,7 @@ pub struct ActiveAsset {pub edition:Uuid,pub received:u64,pub total:u64}
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct AssetFailure {pub edition:Uuid,pub error:String}
 #[derive(Debug,Clone,Default,PartialEq,Eq)]
-pub struct AssetSyncReport {pub downloaded:usize,pub already_present:usize,pub failed:Vec<AssetFailure>,pub downloaded_bytes:u64}
+pub struct AssetSyncReport {pub downloaded:usize,pub attached:usize,pub already_present:usize,pub failed:Vec<AssetFailure>,pub downloaded_bytes:u64}
 
 impl LanPeer{
  pub fn fetch_asset_page(&self,tls:&LanClientTls,endpoint:&LanEndpoint,after:Uuid,limit:usize)->Result<AssetPage>{
@@ -29,10 +29,10 @@ impl LanPeer{
  /// Pull missing files from one explicitly trusted endpoint. A failed
  /// individual asset does not block unrelated assets in this pass.
  pub fn sync_assets(&self,tls:&LanClientTls,endpoint:&LanEndpoint)->Result<AssetSyncReport>{
-  self.sync_assets_until(tls,endpoint,&||false,&mut |_|{})
+  self.sync_assets_until(tls,endpoint,&||false,&mut |_|{},false)
  }
  pub(super) fn sync_assets_until(&self,tls:&LanClientTls,endpoint:&LanEndpoint,stop:&impl Fn()->bool,
-  active:&mut impl FnMut(Option<ActiveAsset>))->Result<AssetSyncReport>{
+  active:&mut impl FnMut(Option<ActiveAsset>),attach:bool)->Result<AssetSyncReport>{
   let mut report=AssetSyncReport::default();let mut cursor=Uuid::nil();let mut seen=0;
   loop{
    if stop(){return Err(invalid("asset synchronization cancelled"));}
@@ -61,8 +61,15 @@ impl LanPeer{
     active(None);
     if stop(){return Err(invalid("asset synchronization cancelled"));}
     match result{
-     Ok((true,_))=>report.already_present+=1,
-     Ok((false,bytes))=>{report.downloaded+=1;report.downloaded_bytes+=bytes;},
+     Ok((present,bytes))=>{
+      if present{report.already_present+=1;}else{report.downloaded+=1;report.downloaded_bytes+=bytes;}
+      if attach{
+       match self.runtime.auto_attach_asset(self.anchor.clone(),m.edition).and_then(|ticket|ticket.wait()){
+        Ok(true)=>report.attached+=1,Ok(false)=>{},
+        Err(e)=>report.failed.push(AssetFailure{edition:m.edition,error:format!("attach: {e}")}),
+       }
+      }
+     },
      Err(e)=>report.failed.push(AssetFailure{edition:m.edition,error:e.to_string()}),
     }
    }

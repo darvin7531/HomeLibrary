@@ -622,3 +622,103 @@ fn typed_media_bookmarks_exchange_all_formats_without_overwriting_local_position
         let list=guest.media_bookmarks(anchor.clone(),m.id,head.position.coordinate).unwrap();assert_eq!(list.len(),2);
     }
 }
+
+
+#[test]
+fn shared_metadata_concurrent_edits_resolve_and_auto_attach_preserves_progress() {
+    use homelibrary_core::media::MEDIA_CHUNK;
+    let a=tempfile::tempdir().unwrap();let b=tempfile::tempdir().unwrap();let certs=tempfile::tempdir().unwrap();
+    let source=tempfile::tempdir().unwrap();let path=source.path().join("audio.mp3");
+    // Opaque binary fixture, not a playable MP3; transport does not parse media.
+    let bytes:Vec<u8>=(0..MEDIA_CHUNK*3+17).map(|i|(i%251) as u8).collect();
+    std::fs::write(&path,&bytes).unwrap();
+    let mut host=Library::open(a.path()).unwrap();let mut guest=Library::open(b.path()).unwrap();
+    let scope=host.init_history().unwrap();
+    let profile=Uuid::parse_str(&host.identity().unwrap().profile_id).unwrap();
+    let oa=Uuid::parse_str(&host.identity().unwrap().origin_id).unwrap();
+    let ob=Uuid::parse_str(&guest.identity().unwrap().origin_id).unwrap();
+    let owner=SigningKey::from_bytes(&[6;32]);let ka=SigningKey::from_bytes(&[7;32]);let kb=SigningKey::from_bytes(&[8;32]);
+    let anchor=EnrollmentAnchor::new(scope,AuthorityId(u(10)),owner.verifying_key().to_bytes()).unwrap();
+    let ea=approve(&anchor,&owner,&ka,oa,11);let eb=approve(&anchor,&owner,&kb,ob,13);
+    host.initialize_enrollment(anchor.clone()).unwrap();
+    for e in [ea,eb] {
+        host.begin_enrollment(anchor.clone(),e.context,300).unwrap();
+        host.commit_enrollment(anchor.clone(),e.context,e).unwrap();
+    }
+    let plan=SharedLibraryJoin{profile,local:eb.context,members:host.enrollment_members(anchor.clone()).unwrap()};
+    guest.join_shared_library(anchor.clone(),&plan).unwrap();
+    let txt_path=source.path().join("auto.txt");std::fs::write(&txt_path,"automatic TXT attachment").unwrap();
+    let txt=host.import_txt(txt_path).unwrap();let txt_id=Uuid::parse_str(&txt.edition_id).unwrap();
+    host.publish_local_txt(anchor.clone(),ea.context.device,&ka,txt_id).unwrap();
+    let local=host.import_local_media(&path).unwrap();
+    let edition=local.id;
+    let metadata=host.local_media_metadata(edition).unwrap();
+    host.save_local_media_metadata(edition,homelibrary_core::local_media::MediaMetadata{author:"Test author".into(),description:"Test description".into(),..metadata}).unwrap();
+    let manifest=host.publish_local_media(anchor.clone(),ea.context.device,&ka,edition).unwrap();
+    assert_eq!(manifest.hash,local.hash);
+    assert_eq!(host.publish_local_media(anchor.clone(),ea.context.device,&ka,edition).unwrap(),manifest);
+    let list=host.shared_media_page(anchor.clone(),Uuid::nil(),32).unwrap();
+    assert_eq!(list.items.len(),2);assert!(list.items.iter().all(|i|i.local));
+    drop(host);drop(guest);
+    let host=Runtime::start(a.path(),RuntimeConfig::default()).unwrap();
+    let guest=Runtime::start(b.path(),RuntimeConfig::default()).unwrap();
+    let server_peer=LanPeer::new(host.handle(),anchor.clone(),ea.context.device,ka).unwrap();
+    let client=std::sync::Arc::new(LanPeer::new(guest.handle(),anchor.clone(),eb.context.device,kb).unwrap());
+    let (client_tls,server_tls)=tls(certs.path());
+    let listener=LanListener::start(std::sync::Arc::new(server_peer),server_tls,"127.0.0.1:0".parse().unwrap()).unwrap();
+    let endpoint=LanEndpoint{address:listener.local_addr(),name:ServerName::try_from("localhost").unwrap(),device:ea.context.device};
+    assert_eq!(client.sync_from(&client_tls,&endpoint).unwrap().inserted,4);
+    let before=guest.handle().shared_media_page(anchor.clone(),Uuid::nil(),32).unwrap().wait().unwrap();
+    assert_eq!(before.items.len(),2);assert!(before.items.iter().all(|i|!i.available));
+    assert!(guest.handle().attach_shared_media(anchor.clone(),edition).unwrap().wait().is_err());
+    let h=host.handle();let g=guest.handle();
+    let a0=h.shared_metadata(anchor.clone(),edition).unwrap().wait().unwrap();
+    let b0=g.shared_metadata(anchor.clone(),edition).unwrap().wait().unwrap();
+    assert_eq!(a0,b0);assert!(!a0.conflicted());
+    let a1=h.patch_shared_metadata(anchor.clone(),ea.context.device,[7;32],edition,a0.token,
+        homelibrary_core::local_media::MediaMetadata{title:"Host title".into(),..a0.values(0).unwrap()}).unwrap().wait().unwrap();
+    let b1=g.patch_shared_metadata(anchor.clone(),eb.context.device,[8;32],edition,b0.token,
+        homelibrary_core::local_media::MediaMetadata{title:"Guest title".into(),..b0.values(0).unwrap()}).unwrap().wait().unwrap();
+    assert!(!a1.conflicted()&&!b1.conflicted());
+    assert!(g.patch_shared_metadata(anchor.clone(),eb.context.device,[8;32],edition,b0.token,b0.values(0).unwrap()).unwrap().wait().is_err());
+    client.sync_both(&client_tls,&endpoint).unwrap();
+    let conflict=h.shared_metadata(anchor.clone(),edition).unwrap().wait().unwrap();
+    assert_eq!(conflict,g.shared_metadata(anchor.clone(),edition).unwrap().wait().unwrap());
+    assert!(conflict.conflicted());assert_eq!(conflict.titles,vec!["Guest title","Host title"]);
+    let list=g.shared_media_page(anchor.clone(),Uuid::nil(),32).unwrap().wait().unwrap();
+    assert!(list.items.iter().find(|i|i.edition==edition).unwrap().metadata_conflict);
+    // Resolve only after reviewing both alternatives; the new signed patch
+    // observes both competing field heads.
+    let resolved=g.patch_shared_metadata(anchor.clone(),eb.context.device,[8;32],edition,conflict.token,
+        homelibrary_core::local_media::MediaMetadata{title:"Resolved title".into(),author:"Final author".into(),description:String::new(),revision:0}).unwrap().wait().unwrap();
+    assert!(!resolved.conflicted());assert_eq!(resolved.titles,vec!["Resolved title"]);
+    let task=LanSyncTask::start_with_attachment(client.clone(),client_tls.clone(),endpoint.clone(),std::time::Duration::from_secs(60),false).unwrap();
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    let report=loop {
+        let status=task.status();if status.successful_passes>0{break status.last_asset_report.unwrap();}
+        assert_eq!(status.failed_passes,0,"{:?}",status.last_error);
+        assert!(std::time::Instant::now()<deadline);thread::sleep(std::time::Duration::from_millis(20));
+    };
+    task.shutdown().unwrap();
+    assert_eq!(report.downloaded,2);assert_eq!(report.attached,2);
+    assert_eq!(g.read_text(txt.edition_id.clone()).unwrap().wait().unwrap(),"automatic TXT attachment");
+    assert!(!g.auto_attach_asset(anchor.clone(),txt_id).unwrap().wait().unwrap());
+    let list=g.shared_media_page(anchor.clone(),Uuid::nil(),32).unwrap().wait().unwrap();
+    assert!(list.items.iter().all(|i|i.local&&!i.metadata_conflict));
+    let received=g.local_media_metadata(edition).unwrap().wait().unwrap();
+    assert_eq!(received.title,"Resolved title");assert_eq!(received.author,"Final author");assert!(received.description.is_empty());
+    assert_eq!(h.shared_metadata(anchor.clone(),edition).unwrap().wait().unwrap(),resolved);
+    // Remote changes do not touch the host's local metadata or playback.
+    let old=h.local_media_metadata(edition).unwrap().wait().unwrap();assert_eq!(old.author,"Test author");
+    let p=h.save_audio_checkpoint(edition,1234,0).unwrap().wait().unwrap();
+    assert!(h.apply_shared_metadata(anchor.clone(),edition,conflict.token,old.revision).unwrap().wait().is_err());
+    let updated=h.apply_shared_metadata(anchor.clone(),edition,resolved.token,old.revision).unwrap().wait().unwrap();
+    assert_eq!(updated.title,"Resolved title");
+    assert!(h.apply_shared_metadata(anchor.clone(),edition,resolved.token,old.revision).unwrap().wait().is_err());
+    let (after,_)=h.local_audio_source(edition).unwrap().wait().unwrap();
+    assert_eq!(after.position_ms,p.position_ms);assert_eq!(after.revision,p.revision);assert_eq!(after.hash,local.hash);
+    let guest_position=g.save_audio_checkpoint(edition,777,0).unwrap().wait().unwrap();
+    assert!(!g.auto_attach_asset(anchor.clone(),edition).unwrap().wait().unwrap());
+    assert_eq!(g.local_audio_source(edition).unwrap().wait().unwrap().0,guest_position);
+    drop(client);listener.shutdown().unwrap();host.shutdown().unwrap();guest.shutdown().unwrap();
+}

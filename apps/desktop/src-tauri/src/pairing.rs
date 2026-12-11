@@ -148,7 +148,7 @@ mod tests{
 
 
 #[derive(Serialize)]
-pub(super) struct SharedEntry{edition:String,title:String,author:String,format:Option<String>,bytes:Option<u64>,available:bool,local:bool}
+pub(super) struct SharedEntry{edition:String,title:String,author:String,format:Option<String>,bytes:Option<u64>,available:bool,local:bool,metadata_conflict:bool}
 #[derive(Serialize)]
 pub(super) struct SharedPage{items:Vec<SharedEntry>,next:Option<String>}
 #[tauri::command]
@@ -166,7 +166,7 @@ pub(super) async fn shared_catalog(app:AppHandle,after:Option<String>)->CommandR
   let l=load(&path(&app)?)?.ok_or("register this device first")?;
   let after=after.map(|s|Uuid::parse_str(&s).map_err(err)).transpose()?.unwrap_or(Uuid::nil());
   let p=h.shared_media_page(l.request.offer.anchor().map_err(err)?,after,32).map_err(err)?.wait().map_err(err)?;
-  Ok(SharedPage{items:p.items.into_iter().map(|m|SharedEntry{edition:m.edition.to_string(),title:m.title,author:m.author,format:m.format.map(|f|f.extension().to_owned()),bytes:m.bytes,available:m.available,local:m.local}).collect(),next:p.next.map(|id|id.to_string())})
+  Ok(SharedPage{items:p.items.into_iter().map(|m|SharedEntry{edition:m.edition.to_string(),title:m.title,author:m.author,format:m.format.map(|f|f.extension().to_owned()),bytes:m.bytes,available:m.available,local:m.local,metadata_conflict:m.metadata_conflict}).collect(),next:p.next.map(|id|id.to_string())})
  }).await
 }
 #[tauri::command]
@@ -336,4 +336,40 @@ mod media_bookmark_tests{
   assert!(CheckedMedia::Audio(2000).validate(MediaCoordinate::Audio{position_ms:2000}));
   assert!(!CheckedMedia::Audio(2000).validate(MediaCoordinate::Audio{position_ms:2001}));
  }
+}
+
+
+#[derive(Serialize)]
+pub(super) struct SharedMetadataDto{token:String,titles:Vec<String>,authors:Vec<String>,descriptions:Vec<String>,conflicted:bool}
+impl From<homelibrary_core::SharedMetadata> for SharedMetadataDto{
+ fn from(m:homelibrary_core::SharedMetadata)->Self{
+  let conflicted=m.conflicted();
+  Self{token:encode(&m.token),titles:m.titles,authors:m.authors,descriptions:m.descriptions,conflicted}
+ }
+}
+fn metadata_token(s:&str)->CommandResult<[u8;32]>{decode(s,32)?.try_into().map_err(|_|"Invalid metadata review token".into())}
+#[tauri::command]
+pub(super) async fn shared_metadata_review(app:AppHandle,id:String)->CommandResult<SharedMetadataDto>{
+ let h=handle(&app);blocking(move||{
+  let id=Uuid::parse_str(&id).map_err(err)?;let l=load(&path(&app)?)?.ok_or("register this device first")?;
+  Ok(h.shared_metadata(l.request.offer.anchor().map_err(err)?,id).map_err(err)?.wait().map_err(err)?.into())
+ }).await
+}
+#[derive(serde::Deserialize)]
+pub(super) struct SharedMetadataEdit{token:String,title:String,author:String,description:String}
+#[tauri::command]
+pub(super) async fn shared_metadata_save(app:AppHandle,id:String,edit:SharedMetadataEdit)->CommandResult<SharedMetadataDto>{
+ let h=handle(&app);blocking(move||{
+  let id=Uuid::parse_str(&id).map_err(err)?;let l=load(&path(&app)?)?.ok_or("register this device first")?;
+  let token=metadata_token(&edit.token)?;
+  let desired=homelibrary_core::local_media::MediaMetadata{title:edit.title,author:edit.author,description:edit.description,revision:0};
+  Ok(h.patch_shared_metadata(l.request.offer.anchor().map_err(err)?,l.request.context.device,l.seed,id,token,desired).map_err(err)?.wait().map_err(err)?.into())
+ }).await
+}
+#[tauri::command]
+pub(super) async fn shared_metadata_apply(app:AppHandle,id:String,token:String,local_revision:u64)->CommandResult<super::MetadataDto>{
+ let h=handle(&app);blocking(move||{
+  let id=Uuid::parse_str(&id).map_err(err)?;let l=load(&path(&app)?)?.ok_or("register this device first")?;
+  Ok(h.apply_shared_metadata(l.request.offer.anchor().map_err(err)?,id,metadata_token(&token)?,local_revision).map_err(err)?.wait().map_err(err)?.into())
+ }).await
 }

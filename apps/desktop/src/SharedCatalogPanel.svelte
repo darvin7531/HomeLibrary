@@ -1,7 +1,7 @@
 <script lang="ts">
  import {invoke} from '@tauri-apps/api/core';
- import {client,type MediaItem,type Book,type Cursor,type Position} from './client';
- type Entry={edition:string;title:string;author:string;format:string|null;bytes:number|null;available:boolean;local:boolean};
+ import {client,type MediaItem,type Book,type Cursor,type Position,type Metadata} from './client';
+ type Entry={edition:string;title:string;author:string;format:string|null;bytes:number|null;available:boolean;local:boolean;metadata_conflict:boolean};
  type Page={items:Entry[];next:string|null};
  let {onAttached,onTxtAttached}:{onAttached:(item:MediaItem)=>void;onTxtAttached:(item:Book)=>void}=$props();
  let items=$state<Entry[]>([]);let next=$state<string|null>(null);
@@ -29,6 +29,26 @@
   const selection={...head,local_revision:data.revision,local_position:data.position};
   const result=await invoke<MediaReview>('shared_media_apply_bookmark',{id,format,selection});
   mediaReview={id,format,data:result};notice='Выбранная позиция сохранена. Откройте издание для продолжения.';
+ });}
+ type SharedMetadata={token:string;titles:string[];authors:string[];descriptions:string[];conflicted:boolean};
+ let metadata=$state<{id:string;data:SharedMetadata;title:string;author:string;description:string;local:Metadata|null;confirmed:boolean}|null>(null);
+ async function loadMetadata(item:Entry){
+  const data=await invoke<SharedMetadata>('shared_metadata_review',{id:item.edition});
+  const local=item.local&&item.format!=='txt'?await client.mediaMetadata(item.edition):null;
+  metadata={id:item.edition,data,title:data.titles.length===1?data.titles[0]:'',author:data.authors.length===1?data.authors[0]:'',description:data.descriptions.length===1?data.descriptions[0]:'',local,confirmed:false};
+ }
+ function editShared(item:Entry){void run(()=>loadMetadata(item));}
+ function saveShared(item:Entry){void run(async()=>{
+  if(!metadata||metadata.id!==item.edition||!metadata.title.trim()||metadata.data.conflicted&&!metadata.confirmed)return;
+  const {data,title,author,description}=metadata;
+  await invoke<SharedMetadata>('shared_metadata_save',{id:item.edition,edit:{token:data.token,title,author,description}});
+  await fetchShared(true);await loadMetadata(item);notice='Общие сведения обновлены; изменения передаст сетевой обмен.';
+ });}
+ function applyShared(item:Entry){void run(async()=>{
+  if(!metadata?.local||metadata.id!==item.edition||metadata.data.conflicted)return;
+  const local=await invoke<Metadata>('shared_metadata_apply',{id:item.edition,token:metadata.data.token,localRevision:metadata.local.revision});
+  metadata.local=local;
+  notice='Общие сведения скопированы в локальную коллекцию.';
  });}
  let busy=$state(false);let ready=$state(false);let error=$state('');let notice=$state('');
  async function run(task:()=>Promise<void>){if(busy)return;busy=true;error='';notice='';try{await task();}catch(e){error=String(e);}finally{busy=false;}}
@@ -85,12 +105,32 @@
    <select bind:value={selected} disabled={busy}><option value="">Выберите книгу или аудио</option>{#each local as item (item.id)}<option value={'media:'+item.id}>{item.title} · {item.format.toUpperCase()}</option>{/each}{#each txt as book (book.edition_id)}<option value={'txt:'+book.edition_id}>{book.title} · TXT</option>{/each}</select>
   </label>
   <div class="import-actions"><button class="primary" disabled={busy||!selected} onclick={publish}>Опубликовать выбранное</button>{#if localNext}<button class="secondary" disabled={busy} onclick={()=>void run(()=>fetchLocal(false))}>Ещё локальные файлы</button>{/if}{#if txtNext}<button class="secondary" disabled={busy} onclick={()=>void run(()=>fetchTxt(false))}>Ещё TXT</button>{/if}</div>
-  <p>Название, автор и описание публикуются как первоначальные сведения. Последующие локальные правки не изменяют общую запись.</p>
+  <p>Общие сведения редактируются отдельно. Конфликтующие версии можно просмотреть и разрешить явно, локальные изменения не перезаписываются автоматически.</p>
   {#if !items.length}<p>Общий каталог пока пуст.</p>{/if}
   {#each items as item (item.edition)}
    <div class="shared-item"><div><strong>{item.title}</strong><small>{item.author||'Автор не указан'} · {item.format?.toUpperCase()??'Формат пока неизвестен'} · {item.bytes===null?'':(item.bytes/1048576).toFixed(1)+' МиБ'}</small><small>{item.local?'В локальной коллекции':item.available?'Файл скачан':'Ожидает загрузки'}</small></div>
+   <button class="secondary" disabled={busy} onclick={()=>editShared(item)}>Общие сведения</button>
+   {#if item.metadata_conflict}<small>Есть конфликт метаданных или несовместимые значения</small>{/if}
    {#if item.available&&!item.local}<button class="secondary" disabled={busy} onclick={()=>attach(item)}>Добавить в коллекцию</button>{/if}
    {#if item.local&&item.format==='txt'}<div class="import-actions"><button class="secondary" disabled={busy} onclick={()=>reviewBookmarks(item.edition)}>Закладки устройств</button><button class="secondary" disabled={busy} onclick={()=>publishBookmark(item.edition)}>Поделиться позицией</button></div>{:else if item.local&&item.format}<div class="import-actions"><button class="secondary" disabled={busy} onclick={()=>reviewMedia(item,false)}>Закладки устройств</button><button class="secondary" disabled={busy} onclick={()=>reviewMedia(item,true)}>Поделиться позицией</button></div>{/if}</div>
+   {#if metadata?.id===item.edition}
+    <form class="details-panel" onsubmit={e=>{e.preventDefault();saveShared(item);}}>
+     <h3>Общие сведения</h3>
+     {#if metadata.data.conflicted}<p role="alert">Есть разные версии. Проверьте варианты и заполните итоговые значения.</p>{/if}
+     {#if metadata.data.titles.length>1}<p>Варианты названия: {metadata.data.titles.map(v=>v||'(пусто)').join(' / ')}</p>{/if}
+     <label>Название<input required maxlength="1024" bind:value={metadata.title} disabled={busy}/></label>
+     {#if metadata.data.authors.length>1}<p>Варианты автора: {metadata.data.authors.map(v=>v||'(пусто)').join(' / ')}</p>{/if}
+     <label>Автор<input maxlength="1024" bind:value={metadata.author} disabled={busy}/></label>
+     {#if metadata.data.descriptions.length>1}<p>Варианты описания: {metadata.data.descriptions.map(v=>v||'(пусто)').join(' / ')}</p>{/if}
+     <label>Описание<textarea rows="5" maxlength="4096" bind:value={metadata.description} disabled={busy}></textarea></label>
+     {#if metadata.data.conflicted}<label><input type="checkbox" bind:checked={metadata.confirmed}/> Я проверил варианты и выбрал итоговые значения.</label>{/if}
+     <div class="import-actions"><button class="primary" type="submit" disabled={busy||!metadata.title.trim()||metadata.data.conflicted&&!metadata.confirmed}>Сохранить общие сведения</button><button type="button" class="secondary" disabled={busy} onclick={()=>editShared(item)}>Обновить</button><button type="button" class="secondary" disabled={busy} onclick={()=>metadata=null}>Закрыть</button></div>
+     {#if metadata.local}
+      <p>Локальные сведения: {metadata.local.title} · {metadata.local.author||'Автор не указан'}. Применение заменит локальные название, автора и описание на сохранённые общие значения.</p>
+      <button type="button" class="secondary" disabled={busy||metadata.data.conflicted} onclick={()=>applyShared(item)}>Скопировать общие сведения в локальную коллекцию</button>
+     {:else if item.format==='txt'}<p>Для TXT общие сведения отображаются здесь; физический локальный каталог пока сохраняет исходное название.</p>{/if}
+    </form>
+   {/if}
    {#if mediaReview?.id===item.edition}
      <div class="details-panel"><p>Текущая позиция: {showPosition(mediaReview.format,mediaReview.data.position,mediaReview.data.extent)}. Перед применением закладки закройте текущую аудиокнигу в плеере.</p>
      {#if !mediaReview.data.bookmarks.length}<p>Совместимых опубликованных позиций пока нет.</p>{/if}
@@ -114,7 +154,7 @@
 </section>
 <style>
  label{display:grid;gap:6px;color:var(--muted);font-size:13px;margin:12px 0}
- select{width:100%;min-width:0;background:#141b19;color:#e8ebe4;border:1px solid var(--border);border-radius:8px;padding:9px}
+ select,input:not([type=checkbox]),textarea{width:100%;min-width:0;background:#141b19;color:#e8ebe4;border:1px solid var(--border);border-radius:8px;padding:9px}
  .shared-item{display:flex;justify-content:space-between;align-items:center;gap:10px;border-top:1px solid var(--border);padding:12px 0;overflow-wrap:anywhere}
  .shared-item small{display:block;color:var(--muted);font-size:12px}
 </style>

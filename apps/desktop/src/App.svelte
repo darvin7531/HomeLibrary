@@ -152,7 +152,7 @@
   function closeReader(next?:'home'|'library'){void action(async()=>{
     if(reader?.kind==='ebook')await client.closeEbook(reader.id);
     if(pdf)await client.closePdf(pdf.id);
-    reader=null;pdf=null;edit=null;if(next)route=next;
+    reader=null;pdf=null;edit=null;if(next){route=next;await load(true);}
   });}
   function navigate(next:'home'|'library'){closeReader(next);}
   function chapterJump(event:Event){

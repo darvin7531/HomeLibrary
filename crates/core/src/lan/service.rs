@@ -130,17 +130,21 @@ pub struct LanSyncTask {
 }
 impl LanSyncTask {
     pub fn start(peer:Arc<LanPeer>,tls:LanClientTls,endpoint:LanEndpoint,interval:Duration)->Result<Self> {
-        Self::start_inner(peer,tls,endpoint,interval,false,false)
+        Self::start_inner(peer,tls,endpoint,interval,false,false,false)
     }
     /// Explicit opt-in; metadata sync alone remains the default.
     pub fn start_with_assets(peer:Arc<LanPeer>,tls:LanClientTls,endpoint:LanEndpoint,interval:Duration)->Result<Self>{
-        Self::start_inner(peer,tls,endpoint,interval,true,false)
+        Self::start_inner(peer,tls,endpoint,interval,true,false,false)
     }
     /// Explicit opt-in; both peers must support typed bookmark exchange.
     pub fn start_with_bookmarks(peer:Arc<LanPeer>,tls:LanClientTls,endpoint:LanEndpoint,interval:Duration,assets:bool)->Result<Self>{
-        Self::start_inner(peer,tls,endpoint,interval,assets,true)
+        Self::start_inner(peer,tls,endpoint,interval,assets,true,false)
     }
-    fn start_inner(peer:Arc<LanPeer>,tls:LanClientTls,endpoint:LanEndpoint,interval:Duration,assets:bool,bookmarks:bool)->Result<Self>{
+    /// Optional automatic attachment only after verified asset download.
+    pub fn start_with_attachment(peer:Arc<LanPeer>,tls:LanClientTls,endpoint:LanEndpoint,interval:Duration,bookmarks:bool)->Result<Self>{
+        Self::start_inner(peer,tls,endpoint,interval,true,bookmarks,true)
+    }
+    fn start_inner(peer:Arc<LanPeer>,tls:LanClientTls,endpoint:LanEndpoint,interval:Duration,assets:bool,bookmarks:bool,attach:bool)->Result<Self>{
         if interval<Duration::from_secs(5)||interval>Duration::from_secs(86400) {
             return Err(invalid("LAN sync interval must be 5..=86400 seconds"));
         }
@@ -160,7 +164,7 @@ impl LanSyncTask {
                 let result=result.and_then(|report|{
                     lock(&shared.status).last_report=Some(report);
                     if assets{
-                        let files=peer.sync_assets_until(&tls,&endpoint,&stopped,&mut |value|lock(&shared.status).active_asset=value)?;
+                        let files=peer.sync_assets_until(&tls,&endpoint,&stopped,&mut |value|lock(&shared.status).active_asset=value,attach)?;
                         let failed=files.failed.len();
                         lock(&shared.status).last_asset_report=Some(files);
                         if failed>0{return Err(invalid("one or more asset downloads failed; see last_asset_report"));}

@@ -42,3 +42,5 @@ pub mod pairing;
 pub use application::TxtBookmark;
 
 pub mod media_bookmark;
+
+pub use application::SharedMetadata;
