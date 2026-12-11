@@ -16,7 +16,7 @@ pub(super) async fn open_ebook(app:AppHandle,id:String)->CommandResult<OpenEbook
  blocking(move||{
   let id=Uuid::parse_str(&id).map_err(err)?;
   let state=app.state::<Desktop>();let mut slot=state.ebook.lock().map_err(|_|"ebook session unavailable")?;
-  let (m,path)=h.local_ebook_source(id).map_err(err)?.wait().map_err(err)?;
+  let (m,path)=crate::archive_import::ebook_source(&h,id)?;
   let doc=ebook_format::read(&path,m.format,m.hash)?;
   let p=h.ebook_checkpoint(id,doc.fingerprint,doc.text.len() as u64).map_err(err)?.wait().map_err(err)?;
   if !doc.text.is_char_boundary(p.byte_offset as usize){return Err("saved ebook coordinate is not a UTF-8 boundary".into());}
