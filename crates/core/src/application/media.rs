@@ -254,14 +254,16 @@ impl Library{
  pub fn auto_attach_asset(&mut self,anchor:EnrollmentAnchor,id:Uuid)->Result<bool>{
   let m=self.asset_manifest(anchor.clone(),id)?;
   if m.format==MediaFormat::Txt{
-   if self.db.manifest_txt_present(id,m.size as i64,&hash_string(&m.hash))?{return Ok(false);}
+   if self.db.manifest_txt_present(id,m.size as i64,&hash_string(&m.hash))?{
+    self.cas.read_text(&hash_string(&m.hash),m.size as i64)?;return Ok(false);
+   }
    self.attach_manifest_txt(anchor,id)?;return Ok(true);
   }
   if self.root.join("local-media.db").try_exists()?{
    let index=LocalIndex::open(&self.root)?;
    if let Some(old)=index.by_hash(&m.hash,m.format)?{
     if old.id!=id||old.bytes!=m.size{return Err(Error::Invalid("same content already imported with another local ID".into()));}
-    return Ok(false);
+    self.media_store()?.verified_local(&m.hash,m.size)?;return Ok(false);
    }
   }
   self.attach_shared_media(anchor,id)?;Ok(true)
