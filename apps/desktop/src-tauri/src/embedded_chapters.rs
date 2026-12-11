@@ -80,6 +80,7 @@ fn scan(r:&mut (impl Read+Seek),start:u64,end:u64,level:u8,budget:&mut usize,fou
 }
 pub(super) fn read_chapters(r:&mut (impl Read+Seek))->CommandResult<EmbeddedChapters>{
  let end=r.seek(SeekFrom::End(0)).map_err(err)?;
+ if end<8{return Err("truncated MP4 file".into());}
  let mut found=None;let mut budget=MAX_BOXES;scan(r,0,end,0,&mut budget,&mut found)?;
  Ok(match found{
   Some(chapters)=>EmbeddedChapters{kind:"nero",chapters},
@@ -121,6 +122,9 @@ mod tests{
   let valid=chpl(1,&[(0,"One"),(10_000,"Two")]);
   for n in 0..valid.len(){assert!(read_chapters(&mut Cursor::new(wrap(&valid[..n]))).is_err());}
   assert!(read_chapters(&mut Cursor::new(wrap(&chpl(1,&[(20_000,"A"),(10_000,"B")])))).is_err());
+  assert!(read_chapters(&mut Cursor::new(wrap(&chpl(1,&[(0,"A"),(9999,"B")])))).is_err());
+  assert!(read_chapters(&mut Cursor::new(wrap(&chpl(1,&[(u64::MAX,"A")])))).is_err());
+  assert!(read_chapters(&mut Cursor::new(wrap(&chpl(2,&[])))).is_err());
   let mut duplicate=wrap(&valid);duplicate.extend(wrap(&valid));assert!(read_chapters(&mut Cursor::new(duplicate)).is_err());
   let mut out=wrap(&valid);out[..4].copy_from_slice(&u32::MAX.to_be_bytes());assert!(read_chapters(&mut Cursor::new(out)).is_err());
   assert_eq!(read_chapters(&mut Cursor::new(bx(b"mdat",&valid))).unwrap().kind,"no_supported_chapters");
@@ -131,6 +135,7 @@ mod tests{
   assert_eq!(read_chapters(&mut Cursor::new(v)).unwrap().chapters.len(),1);
   let mut v=0u32.to_be_bytes().to_vec();v.extend(b"moov");v.extend(bx(b"udta",&bx(b"chpl",&chpl(0,&[(0,"A")]))));
   assert_eq!(read_chapters(&mut Cursor::new(v)).unwrap().chapters.len(),1);
+  assert!(read_chapters(&mut Cursor::new(vec![0;7])).is_err());
   let many=bx(b"free",&[]).repeat(MAX_BOXES+1);
   assert!(read_chapters(&mut Cursor::new(many)).is_err());
  }
