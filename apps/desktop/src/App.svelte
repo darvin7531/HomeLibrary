@@ -196,7 +196,7 @@
     const id=edit.id;const data=await client.saveMediaMetadata(id,$state.snapshot(edit.data));
     media=media.map(m=>m.id===id?{...m,title:data.title}:m);
     recents=recents.map(r=>r.kind==='media'&&r.item.id===id?{kind:'media',item:{...r.item,title:data.title}}:r);
-    writeRecent(recents);edit=null;notice='Метаданные сохранены.';
+    writeRecent(recents,recentScope);edit=null;notice='Метаданные сохранены.';
   });}
   let backupLibraries=$state<BackupLibraries|null>(null);
   let backupReport=$state<BackupReport|null>(null);
@@ -234,9 +234,10 @@
   });}
 
   let recents=$state<Recent[]>([]);
-  function remember(entry:Recent){recents=touchRecent(recents,entry);writeRecent(recents);}
+  let recentScope='library';
+  function remember(entry:Recent){recents=touchRecent(recents,entry);writeRecent(recents,recentScope);}
   function resumeRecent(entry:Recent){if(entry.kind==='txt')openBook(entry.book);else openMedia(entry.item);}
-  function forgetRecent(entry:Recent){recents=recents.filter(r=>recentKey(r)!==recentKey(entry));writeRecent(recents);}
+  function forgetRecent(entry:Recent){recents=recents.filter(r=>recentKey(r)!==recentKey(entry));writeRecent(recents,recentScope);}
   function goPdf(page:number){void action(async()=>{
     if(!pdf||!Number.isInteger(page)||page<1||page>pdf.data.pages)throw new Error('Неверный номер страницы');
     const data=await client.pdfPage(pdf.id,page,pdf.data.revision);
@@ -266,10 +267,9 @@
     try{await run();}catch(e){showError(e);}finally{busy=false;}
   }
   onMount(()=>{
-    recents=readRecent();
     readerSettings=readReaderSettings();
     audioPreferences=readAudioPreferences();
-    void action(async()=>{platform=await client.platformCapabilities();await load(true);if(platform.audio){const current=await client.audioCurrent();if(current)await updateAudioStatus(current);}});
+    void action(async()=>{platform=await client.platformCapabilities();const libraries=await client.backupLibraries();recentScope=libraries.current;recents=readRecent(recentScope);await load(true);if(platform.audio){const current=await client.audioCurrent();if(current)await updateAudioStatus(current);}});
     audioTimer=setInterval(()=>{if(audio&&!audioBusy)void audioCommand('status');},2500);
     return ()=>{if(audioTimer!==undefined)clearInterval(audioTimer);};
   });
