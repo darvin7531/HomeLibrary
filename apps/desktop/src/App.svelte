@@ -23,11 +23,12 @@
   let archiveResult=$state<ArchiveImport|null>(null);
   let archivePreview=$state<ArchivePreview|null>(null);
   let archiveSelected=$state<number[]>([]);
+  let retainArchive=$state(false);
   let archiveFolders=$derived(Array.from(new Set(archivePreview?.members.map(m=>m.folder)??[])));
   let archiveSelectedBytes=$derived(archivePreview?.members.filter(m=>archiveSelected.includes(m.index)).reduce((sum,m)=>sum+m.bytes,0)??0);
   function importArchive(){void action(async()=>{
     // Native preview replaces the previous session even on picker cancel.
-    archivePreview=null;archiveSelected=[];archiveResult=null;
+    archivePreview=null;archiveSelected=[];archiveResult=null;retainArchive=false;
     const preview=await client.previewZipArchive();
     if(!preview)return;
     archivePreview=preview;
@@ -50,7 +51,7 @@
   });}
   function commitArchive(){void action(async()=>{
     if(!archivePreview||!archiveSelected.length)return;
-    const result=await client.commitZipArchive(archivePreview.token,[...archiveSelected]);
+    const result=await client.commitZipArchive(archivePreview.token,[...archiveSelected],retainArchive);
     archivePreview=null;archiveSelected=[];archiveResult=result;
     await load(true);
     notice='Из ZIP доступно '+(result.books.length+result.media.length)+' книг и файлов; повторов '+result.duplicates+'; пропущено '+result.ignored+'; ошибок '+result.failures.length+'.';
@@ -510,6 +511,7 @@
             </details>
           {/if}
           <p>Неподдерживаемых файлов: {archivePreview.ignored}. Исходный архив не изменится.</p>
+          <label><input type="checkbox" bind:checked={retainArchive} disabled={busy}/> Сохранить архив как дополнительный источник (займёт место сверх импортированных файлов)</label>
           <button class="primary" disabled={busy||!archiveSelected.length} onclick={commitArchive}>Импортировать выбранное ({archiveSelected.length})</button>
         </section>
       {/if}
@@ -524,6 +526,8 @@
             {/each}
           {/if}
           {#if archiveResult.failures.length}<details><summary>Ошибки импорта</summary><ul>{#each archiveResult.failures as failure}<li>{failure.filename}: {failure.message}</li>{/each}</ul></details>{/if}
+          {#if archiveResult.archive_retained}<p>Архив сохранён как проверяемый дополнительный источник. Распакованные файлы сохранены.</p>{/if}
+          {#if archiveResult.retention_error}<p role="alert">Архив не сохранён: {archiveResult.retention_error}. Успешно импортированные книги остаются в библиотеке.</p>{/if}
           <p>Файлы уже добавлены в библиотеку. Исходный архив не изменён.</p>
         </section>
       {/if}

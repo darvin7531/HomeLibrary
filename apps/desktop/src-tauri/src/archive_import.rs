@@ -2,12 +2,12 @@
 //! path. The current slice imports canonical content into the existing core.
 use crate::{CommandResult,BookDto,MediaDto,err,mobile_import::Staged};
 use uuid::Uuid;
-use homelibrary_core::RuntimeHandle;
+use homelibrary_core::{RuntimeHandle,archive::ArchiveMember,media::MediaFormat};
 use serde::Serialize;
 use std::{io::{self,Read,Seek,SeekFrom},path::{Path,PathBuf},collections::HashSet};
 use zip::{ZipArchive,CompressionMethod};
 
-pub(super) const MAX_ARCHIVE:u64=4*1024*1024*1024-1;
+pub(super) const MAX_ARCHIVE:u64=homelibrary_core::archive::MAX_ARCHIVE_BYTES;
 const MAX_ENTRIES:usize=4096;
 const MAX_SELECTED:usize=512;
 const MAX_DIRECTORY:u64=16*1024*1024;
@@ -21,7 +21,7 @@ pub(super) struct Failure{filename:String,message:String}
 struct ImportedAudioFolder{folder:String,ids:Vec<String>}
 #[derive(Serialize)]
 pub(super) struct ArchiveImport{
- title:String,books:Vec<BookDto>,media:Vec<MediaDto>,audio_folders:Vec<ImportedAudioFolder>,failures:Vec<Failure>,duplicates:usize,ignored:usize
+ title:String,books:Vec<BookDto>,media:Vec<MediaDto>,audio_folders:Vec<ImportedAudioFolder>,failures:Vec<Failure>,duplicates:usize,ignored:usize,archive_retained:bool,retention_error:Option<String>
 }
 #[derive(Clone,Serialize)]
 struct PreviewMember{index:usize,name:String,folder:String,format:String,bytes:u64,compressed_bytes:u64,audio:bool}
@@ -64,10 +64,20 @@ impl Session{
   }
   Ok(selected)
  }
- pub fn commit(mut self,h:&RuntimeHandle,parent:&Path,selected:HashSet<usize>)->CommandResult<ArchiveImport>{
+ pub fn commit(mut self,h:&RuntimeHandle,parent:&Path,selected:HashSet<usize>,retain:bool)->CommandResult<ArchiveImport>{
   let ignored=self.inventory.ignored+self.inventory.members.len()-selected.len();
   let members=self.inventory.members.into_iter().filter(|m|selected.contains(&m.index)).collect();
-  import_members(h,&mut self.zip,parent,self.title,members,ignored)
+  let (mut result,links)=import_members(h,&mut self.zip,parent,self.title,members,ignored)?;
+  if retain{
+   if links.is_empty(){result.retention_error=Some("No successful member to retain as source".into());}
+   else{
+    match h.retain_archive(self._staged.path.clone(),links).and_then(|t|t.wait()){
+     Ok(_)=>result.archive_retained=true,
+     Err(e)=>result.retention_error=Some(e.to_string()),
+    }
+   }
+  }
+  Ok(result)
  }
 }
 fn invalid(reason:&str)->String{format!("ZIP: {reason}")}
@@ -167,20 +177,27 @@ fn import(h:&RuntimeHandle,path:&Path,parent:&Path,title:String)->CommandResult<
  let expected=preflight(&mut file)?;
  let mut zip=ZipArchive::new(file).map_err(err)?;
  let inventory=inspect(&mut zip,expected)?;
- import_members(h,&mut zip,parent,title,inventory.members,inventory.ignored)
+ import_members(h,&mut zip,parent,title,inventory.members,inventory.ignored).map(|(r,_)|r)
 }
-fn import_members<R:Read+Seek>(h:&RuntimeHandle,zip:&mut ZipArchive<R>,parent:&Path,title:String,members:Vec<Member>,ignored:usize)->CommandResult<ArchiveImport>{
+fn decode_hash(value:&str)->CommandResult<[u8;32]>{
+ if value.len()!=64||!value.bytes().all(|b|b.is_ascii_hexdigit()){return Err("invalid canonical TXT hash".into());}
+ let mut hash=[0;32];for (i,b) in hash.iter_mut().enumerate(){*b=u8::from_str_radix(&value[2*i..2*i+2],16).map_err(err)?;}Ok(hash)
+}
+fn import_members<R:Read+Seek>(h:&RuntimeHandle,zip:&mut ZipArchive<R>,parent:&Path,title:String,members:Vec<Member>,ignored:usize)->CommandResult<(ArchiveImport,Vec<ArchiveMember>)>{
  std::fs::create_dir_all(parent).map_err(err)?;
- let mut result=ArchiveImport{title,books:Vec::new(),media:Vec::new(),audio_folders:Vec::new(),failures:Vec::new(),duplicates:0,ignored};
+ let mut result=ArchiveImport{title,books:Vec::new(),media:Vec::new(),audio_folders:Vec::new(),failures:Vec::new(),duplicates:0,ignored,archive_retained:false,retention_error:None};
+ let mut links=Vec::new();
  let mut seen_books=HashSet::new();let mut seen_media=HashSet::new();
  for member in members{
   let status=(||->CommandResult<()>{
    let (_guard,extracted)=extract(zip,&member,parent)?;
    if member.txt{
     let b=h.import_txt(extracted).map_err(err)?.wait().map_err(err)?;
+    links.push(ArchiveMember{index:member.index as u32,name:member.name.clone(),edition:Uuid::parse_str(&b.edition_id).map_err(err)?,format:MediaFormat::Txt,hash:decode_hash(&b.hash)?,bytes:member.size});
     if seen_books.insert(b.edition_id.clone()){result.books.push(b.into());}else{result.duplicates+=1;}
    }else{
     let m=h.import_local_media(extracted).map_err(err)?.wait().map_err(err)?;
+    links.push(ArchiveMember{index:member.index as u32,name:member.name.clone(),edition:m.id,format:m.format,hash:m.hash,bytes:member.size});
     if m.format.is_audio(){
      let folder=member.name.rsplit_once('/').map(|(dir,_)|dir).unwrap_or_default();
      if !result.audio_folders.iter().any(|g|g.folder==folder){result.audio_folders.push(ImportedAudioFolder{folder:folder.to_owned(),ids:Vec::new()});}
@@ -194,7 +211,7 @@ fn import_members<R:Read+Seek>(h:&RuntimeHandle,zip:&mut ZipArchive<R>,parent:&P
   })();
   if let Err(message)=status{result.failures.push(Failure{filename:member.name,message:message.chars().take(512).collect()});}
  }
- Ok(result)
+ Ok((result,links))
 }
 #[cfg(test)]
 mod tests{
@@ -270,9 +287,22 @@ mod tests{
   let selected=session.selection(&preview.token,&audio).unwrap();
   // Replace source after preview. Native import still reads reviewed bytes.
   zip(&path,&[("different.txt",b"replacement")]);
-  let result=session.commit(&h,cache.path(),selected).unwrap();
+  let result=session.commit(&h,cache.path(),selected,true).unwrap();
   assert_eq!(result.media.iter().map(|m|m.title.as_str()).collect::<Vec<_>>(),vec!["2","10"]);
   assert_eq!(result.audio_folders.len(),1);assert_eq!(result.audio_folders[0].folder,"one");assert_eq!(result.audio_folders[0].ids.len(),2);
+  assert!(result.archive_retained);assert!(result.retention_error.is_none());
+  let edition=Uuid::parse_str(&result.media[0].id).unwrap();
+  let (source,archive_path)=h.verified_archive_source(edition,MediaFormat::Mp3).unwrap().wait().unwrap().unwrap();
+  assert_eq!(source.member.name,"one/2.mp3");
+  let mut file=std::fs::File::open(&archive_path).unwrap();let count=preflight(&mut file).unwrap();
+  let mut zip=ZipArchive::new(file).unwrap();let inv=inspect(&mut zip,count).unwrap();
+  let member=inv.members.iter().find(|m|m.index==source.member.index as usize).unwrap();
+  let (_guard,extracted)=extract(&mut zip,member,cache.path()).unwrap();
+  let bytes=std::fs::read(extracted).unwrap();assert_eq!(bytes,b"chapter");
+  use sha2::{Digest,Sha256};
+  let hash:[u8;32]=Sha256::digest(&bytes).into();assert_eq!(hash,source.member.hash);assert_eq!(bytes.len() as u64,source.member.bytes);
+  drop(_guard);
+  assert!(h.verified_archive_source(edition,MediaFormat::M4b).unwrap().wait().unwrap().is_none());
   assert!(result.books.is_empty());assert_eq!(result.ignored,4);assert!(result.failures.is_empty());
   assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(),0);
   rt.shutdown().unwrap();

@@ -35,6 +35,7 @@ pub mod transfer;
 pub mod media;
 
 pub mod local_media;
+pub mod archive;
 
 /// Explicitly reviewed offline two-device bootstrap.
 pub mod pairing;

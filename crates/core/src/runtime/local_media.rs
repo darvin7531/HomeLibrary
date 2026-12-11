@@ -31,4 +31,12 @@ impl RuntimeHandle{
  pub fn select_audiobook_chapter(&self,id:Uuid,current:u32,expected:u64)->Result<Ticket<crate::local_media::Audiobook>>{
   self.submit(Lane::Control,move|lib|lib.select_audiobook_chapter(id,current,expected))
  }
+
+ pub fn retain_archive(&self,path:PathBuf,members:Vec<crate::archive::ArchiveMember>)->Result<Ticket<crate::archive::ArchiveObject>>{
+  crate::archive::check_members(&members)?;
+  self.submit(Lane::Bulk,move|lib|lib.retain_archive(&path,members))
+ }
+ pub fn verified_archive_source(&self,edition:Uuid,format:crate::media::MediaFormat)->Result<Ticket<Option<(crate::archive::ArchiveSource,PathBuf)>>>{
+  self.submit(Lane::Bulk,move|lib|lib.verified_archive_source(edition,format))
+ }
 }
