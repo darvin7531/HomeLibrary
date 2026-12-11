@@ -57,7 +57,7 @@
  <div class="section-title"><h2>LAN-синхронизация</h2><span>{status?.configured?'Ключ загружен':'Не настроена'}</span></div>
  <div class="details-panel">
   <h3>Автоматическая публикация прогресса</h3>
-  <p>После включения изменения сохранённых позиций уже опубликованных книг будут подписываться примерно раз в минуту. {android?'Позиции аудио пока публикуются вручную.':'Позиции аудио тоже публикуются автоматически.'} Личные неопубликованные книги не публикуются. Передача происходит при обычной LAN-синхронизации, а для EPUB, FB2, PDF и аудио нужен включённый обмен закладками.</p>
+  <p>После включения изменения сохранённых позиций уже опубликованных книг и аудио будут подписываться примерно раз в минуту. Синхронизация выполняется, пока работает процесс приложения. Личные неопубликованные книги не публикуются. Передача происходит при обычной LAN-синхронизации, а для EPUB, FB2, PDF и аудио нужен включённый обмен закладками.</p>
   {#if progressStatus}
    <label class="network-check"><input type="checkbox" checked={progressStatus.enabled} disabled={progressBusy||progressStatus.in_flight&&!progressStatus.enabled} onchange={(e)=>void setProgress(e.currentTarget.checked)}/> Автоматически делиться сохранённым прогрессом в этом сеансе</label>
    <p>Ожидает: {progressStatus.pending} · обработано: {progressStatus.published} · пропущено: {progressStatus.skipped} · ошибок: {progressStatus.failed} · очередь переполнена: {progressStatus.dropped}</p>
