@@ -23,7 +23,14 @@ export interface PdfPage {page:number;pages:number;revision:number;png:string}
 export interface Metadata {title:string;author:string;description:string;revision:number}
 export interface LocalIdentity {library_id:string;profile_id:string;origin_id:string}
 export interface PlatformCapabilities {android:boolean;audio:boolean;pdf:boolean;sharing:boolean}
+export interface BackupReport {txt_books:number;files:number;bytes:number;unfinished_imports:number;quarantined_drafts:number;quarantined_producers:number}
+export interface RestoreReport {report:BackupReport;library:string}
+export interface BackupLibraries {current:string;next:string;available:string[]}
 export interface ClientPort {
+  backupExport():Promise<BackupReport|null>;
+  backupRestore():Promise<RestoreReport|null>;
+  backupLibraries():Promise<BackupLibraries>;
+  backupSelectLibrary(name:string):Promise<void>;
   platformCapabilities():Promise<PlatformCapabilities>;
   mediaMetadata(id:string):Promise<Metadata>;
   saveMediaMetadata(id:string,metadata:Metadata):Promise<Metadata>;
@@ -56,6 +63,10 @@ export interface ClientPort {
   savePosition(editionId:string,byteOffset:number,expectedRevision:number):Promise<Position>;
 }
 export const client:ClientPort={
+  backupExport:()=>invoke('backup_export'),
+  backupRestore:()=>invoke('backup_restore'),
+  backupLibraries:()=>invoke('backup_libraries'),
+  backupSelectLibrary:name=>invoke('backup_select_library',{name}),
   platformCapabilities:()=>invoke('platform_capabilities'),
   mediaMetadata:id=>invoke('media_metadata',{id}),
   saveMediaMetadata:(id,metadata)=>invoke('save_media_metadata',{id,metadata}),

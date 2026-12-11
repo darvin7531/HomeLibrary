@@ -11,7 +11,7 @@ struct Local{owner:Option<[u8;32]>,seed:[u8;32],request:Request}
 impl Drop for Local{fn drop(&mut self){self.seed.fill(0);if let Some(seed)=&mut self.owner{seed.fill(0);}}}
 #[derive(Serialize)]
 pub(super) struct PairingStatus{role:String,ready:bool,offer:String,offer_fingerprint:String,request:String,request_fingerprint:String}
-fn path(app:&AppHandle)->CommandResult<PathBuf>{Ok(app.path().app_data_dir().map_err(err)?.join("pairing-v1.private"))}
+fn path(app:&AppHandle)->CommandResult<PathBuf>{Ok(crate::backup_file::credential_root(app)?.join("pairing-v1.private"))}
 fn encode(b:&[u8])->String{URL_SAFE_NO_PAD.encode(b)}
 fn decode(s:&str,max:usize)->CommandResult<Vec<u8>>{
  if s.len()>max*2{return Err("pairing code too large".into());}

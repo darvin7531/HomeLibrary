@@ -22,5 +22,6 @@ export function parseRecent(raw:string|null):Recent[]{
  const result:Recent[]=[];for(const entry of parsed){if(valid(entry)&&!result.some(r=>recentKey(r)===recentKey(entry)))result.push(entry);if(result.length===RECENT_LIMIT)break;}return result;
  }catch{return [];}
 }
-export function readRecent():Recent[]{try{return parseRecent(localStorage.getItem(KEY));}catch{return [];}}
-export function writeRecent(list:Recent[]):void{try{localStorage.setItem(KEY,JSON.stringify(list.slice(0,RECENT_LIMIT)));}catch{/* optional local navigation history */}}
+function storageKey(scope:string){return scope==='library'?KEY:KEY+'.'+scope;}
+export function readRecent(scope='library'):Recent[]{try{return parseRecent(localStorage.getItem(storageKey(scope)));}catch{return [];}}
+export function writeRecent(list:Recent[],scope='library'):void{try{localStorage.setItem(storageKey(scope),JSON.stringify(list.slice(0,RECENT_LIMIT)));}catch{/* optional local navigation history */}}

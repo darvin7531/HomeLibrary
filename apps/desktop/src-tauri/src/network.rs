@@ -177,7 +177,7 @@ pub(super) async fn network_tls_offer(app:AppHandle)->CommandResult<String>{
  blocking(move||{
   let state=app.state::<Desktop>();let n=state.network.lock().map_err(|_|"network state unavailable")?;
   let peer=n.peer()?;
-  let creds=crate::tls_provision::load_or_create(&app.path().app_data_dir().map_err(err)?,&peer)?;
+  let creds=crate::tls_provision::load_or_create(&crate::backup_file::credential_root(&app)?,&peer)?;
   Ok(URL_SAFE_NO_PAD.encode(creds.offer))
  }).await
 }
@@ -189,7 +189,7 @@ pub(super) async fn network_listen_auto(app:AppHandle,bind:String)->CommandResul
   let state=app.state::<Desktop>();let mut n=state.network.lock().map_err(|_|"network state unavailable")?;
   if n.listener.is_some(){return Err("Stop existing listener first".into());}
   let peer=n.peer()?;
-  let creds=crate::tls_provision::load_or_create(&app.path().app_data_dir().map_err(err)?,&peer)?;
+  let creds=crate::tls_provision::load_or_create(&crate::backup_file::credential_root(&app)?,&peer)?;
   n.listener=Some(LanListener::start(peer,creds.server,address).map_err(err)?);Ok(n.status())
  }).await
 }
