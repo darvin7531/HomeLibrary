@@ -3,6 +3,7 @@ use homelibrary_core::{Runtime,RuntimeConfig,RuntimeHandle};
 use serde::{Deserialize,Serialize};
 use std::sync::Mutex;
 use tauri::{AppHandle,Manager};
+#[cfg(not(target_os="android"))]
 use tauri_plugin_dialog::DialogExt;
 
 #[cfg(not(target_os="android"))]
