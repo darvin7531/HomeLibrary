@@ -57,7 +57,7 @@ fn native_control(app:&AppHandle,action:&str,position:u64)->CommandResult<Native
 #[derive(Deserialize)]
 struct Availability{available:bool}
 fn available(app:&AppHandle)->CommandResult<bool>{
- let value:Availability=app.state::<AndroidAudio>().0.run_mobile_plugin("availability",()).map_err(err)?;
+ let value:Availability=app.state::<AndroidAudio>().0.run_mobile_plugin("availability",Control{action:"status",position:0}).map_err(err)?;
  Ok(value.available)
 }
 fn clear_if_service_gone(app:&AppHandle)->CommandResult<bool>{
