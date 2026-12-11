@@ -1,8 +1,9 @@
 //! Portable local-media snapshot validation. No live database migration,
-//! trust-state restoration or archive-backed recovery is implicit here.
+//! trust-state restoration or materialization into a live root is implicit here.
 use crate::{Error,Result,local_media::{LocalMedia,MediaMetadata,EbookCheckpoint,PdfCheckpoint,validate_item,check_ebook,check_pdf,check_audiobook},media::MediaFormat};
 use rusqlite::{Connection,OpenFlags};
-use std::{path::Path,collections::BTreeMap};
+use std::{path::Path,collections::{BTreeMap,HashSet},fs::File};
+use crate::{Book,archive::{ArchiveObject,ArchiveMember,MAX_ARCHIVE_MEMBERS},archive_zip::VerifiedZip};
 use uuid::Uuid;
 
 pub(super) const DB:&str="local-media.db";
@@ -17,15 +18,20 @@ fn connect(path:&Path)->Result<Connection>{
  let c=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
  c.pragma_update(None,"trusted_schema","OFF")?;
  let v:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
- // v5 is the pre-archive local index. v6 is compatible only when no
- // retained archive provenance is present; never silently drop links.
  if !matches!(v,5|6){return Err(Error::Schema("portable media backup requires local index v5 or v6".into()));}
- if v==6{
-  let count:i64=c.query_row("SELECT (SELECT count(*) FROM archive_object)+(SELECT count(*) FROM archive_member)",[],|r|r.get(0))?;
-  if count!=0{return Err(Error::Invalid("retained archive backup not implemented; preserve complete root".into()));}
- }
  Ok(c)
 }
+fn has_archives(c:&Connection)->Result<bool>{
+ let v:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
+ if v==5{
+  let extra:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name IN ('archive_object','archive_member')",[],|r|r.get(0))?;
+  if extra!=0{return Err(bad("archive tables in legacy sidecar"));}
+  return Ok(false);
+ }
+ let count:i64=c.query_row("SELECT (SELECT count(*) FROM archive_object)+(SELECT count(*) FROM archive_member)",[],|r|r.get(0))?;
+ Ok(count!=0)
+}
+pub(super) fn contains_archives(path:&Path)->Result<bool>{has_archives(&connect(path)?)}
 pub(super) fn estimate(path:&Path)->Result<u64>{
  let c=connect(path)?;
  let count=number(c.pragma_query_value(None,"page_count",|r|r.get(0))?)?;
@@ -43,7 +49,7 @@ pub(super) fn capture(source:&Path,target:&Path)->Result<()>{
 fn bounded(count:&mut usize)->Result<()>{
  *count+=1;if *count>MAX_ROWS{return Err(bad("validation row limit"));}Ok(())
 }
-pub(super) fn validate(path:&Path,entries:&Inventory)->Result<()>{
+pub(super) fn validate(path:&Path,entries:&Inventory,books:&[Book],allow_archives:bool)->Result<()>{
  let c=connect(path)?;
  let mode:String=c.pragma_query_value(None,"journal_mode",|r|r.get(0))?;
  if !mode.eq_ignore_ascii_case("delete"){return Err(bad("snapshot must be standalone"));}
@@ -57,6 +63,9 @@ pub(super) fn validate(path:&Path,entries:&Inventory)->Result<()>{
    if h.len()!=64||h!=digest||*bytes==0||*bytes>crate::media::MAX_MEDIA_BYTES{return Err(bad("invalid CAS object"));}
   }
  }
+ let archived=has_archives(&c)?;
+ if archived&&!allow_archives{return Err(bad("archive links require snapshot v3"));}
+ let mut missing=HashSet::new();
  let mut count=0;
  {
   let mut q=c.prepare("SELECT id,title,format,hash,bytes,position_ms,revision FROM local_media")?;
@@ -70,7 +79,11 @@ pub(super) fn validate(path:&Path,entries:&Inventory)->Result<()>{
    validate_item(&m)?;
    if !m.format.is_audio()&&(m.position_ms!=0||m.revision!=0){return Err(bad("non-audio checkpoint in media record"));}
    let h=m.hash.iter().map(|b|format!("{b:02x}")).collect::<String>();
-   if entries.get(&format!("media/objects/{h}"))!=Some(&(m.bytes,h.clone())){return Err(bad("missing or damaged media object"));}
+   match entries.get(&format!("media/objects/{h}")){
+    Some(value) if value==&(m.bytes,h.clone())=>{},
+    None if allow_archives=>{missing.insert(m.id);},
+    _=>return Err(bad("missing or damaged media object")),
+   }
   }
  }
  {
@@ -119,6 +132,54 @@ pub(super) fn validate(path:&Path,entries:&Inventory)->Result<()>{
    if current>=ids.len() as u64{return Err(bad("audiobook cursor out of bounds"));}
   }
  }
+ if archived{
+  validate_archives(path,&c,entries,books,&mut missing,&mut count)?;
+ }
+ if !missing.is_empty(){return Err(bad("missing canonical media without verified archive link"));}
+ Ok(())
+}
+
+/// Verify every retained source and every link, including materialized
+/// editions. An archive hash alone is insufficient proof of recoverability.
+/// Read each ZIP once and stream each selected member to a hash-only sink.
+fn validate_archives(path:&Path,c:&Connection,entries:&Inventory,books:&[Book],missing:&mut HashSet<Uuid>,count:&mut usize)->Result<()>{
+ let root=path.parent().ok_or_else(||bad("snapshot root missing"))?;
+ let txt:BTreeMap<_,_>=books.iter().map(|b|(b.edition_id.as_str(),b)).collect();
+ let mut objects=c.prepare("SELECT hash,bytes FROM archive_object ORDER BY hash")?;
+ let mut links=c.prepare("SELECT ordinal,name,edition,format,hash,bytes FROM archive_member WHERE archive_hash=?1 ORDER BY ordinal")?;
+ let mut media=c.prepare("SELECT format,hash,bytes FROM local_media WHERE id=?1")?;
+ let mut rows=objects.query([])?;
+ while let Some(r)=rows.next()?{
+  bounded(count)?;
+  let object=ArchiveObject{hash:hash(r.get(0)?)?,bytes:number(r.get(1)?)?};
+  object.check()?;
+  let hex=object.hash.iter().map(|b|format!("{b:02x}")).collect::<String>();
+  let name=format!("media/objects/{hex}");
+  if entries.get(&name)!=Some(&(object.bytes,hex)){return Err(bad("missing or damaged retained archive"));}
+  let file=File::open(root.join(&name))?;
+  let mut zip=VerifiedZip::open(file)?;
+  let mut lr=links.query([&object.hash[..]])?;
+  let mut members=Vec::new();
+  while let Some(r)=lr.next()?{
+   bounded(count)?;
+   if members.len()>=MAX_ARCHIVE_MEMBERS{return Err(bad("archive member count limit"));}
+   let member=ArchiveMember{index:r.get(0)?,name:r.get(1)?,edition:id(r.get(2)?)?,format:MediaFormat::from_extension(&r.get::<_,String>(3)?)?,hash:hash(r.get(4)?)?,bytes:number(r.get(5)?)?};
+   member.check()?;
+   if member.format==MediaFormat::Txt{
+    let key=member.edition.to_string();
+    let b=txt.get(key.as_str()).ok_or_else(||bad("archive TXT edition missing"))?;
+    let hex=member.hash.iter().map(|b|format!("{b:02x}")).collect::<String>();
+    if b.hash!=hex||number(b.bytes)?!=member.bytes{return Err(bad("archive TXT identity mismatch"));}
+   }else{
+    let (format,h,size):(String,Vec<u8>,i64)=media.query_row([member.edition.as_bytes().as_slice()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    if MediaFormat::from_extension(&format)?!=member.format||hash(h)?!=member.hash||number(size)?!=member.bytes{return Err(bad("archive media identity mismatch"));}
+   }
+   zip.verify_member(&member)?;
+   if member.format!=MediaFormat::Txt{missing.remove(&member.edition);}
+   members.push(member);
+  }
+  crate::archive::check_members(&members)?;
+ }
  Ok(())
 }
 
@@ -140,8 +201,8 @@ mod tests{
    let h=m.hash.iter().map(|b|format!("{b:02x}")).collect::<String>();
    (format!("media/objects/{h}"),(m.bytes,h))
   }).collect();
-  validate(&out,&entries).unwrap();
-  assert!(validate(&out,&Inventory::new()).is_err());
+  validate(&out,&entries,&[],false).unwrap();
+  assert!(validate(&out,&Inventory::new(),&[],false).is_err());
   let c=connect(&out).unwrap();
   assert_eq!(c.query_row("SELECT current FROM audiobook",[],|r|r.get::<_,i64>(0)).unwrap(),1);
  }

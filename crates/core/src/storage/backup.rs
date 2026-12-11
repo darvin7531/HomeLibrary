@@ -7,21 +7,25 @@ use std::{collections::BTreeMap, fs::{self, File, OpenOptions}, io::{Read, Write
 
 const HEADER: &str = "HomeLibrary-E0-backup-v1";
 const MEDIA_HEADER: &str = "HomeLibrary-local-media-backup-v2";
+const ARCHIVE_HEADER: &str = "HomeLibrary-archive-media-backup-v3";
 use super::backup_media;
 
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Format{E0,Media}
+enum Format{E0,Media,Archive}
 impl Format{
- fn header(self)->&'static str{match self{Self::E0=>HEADER,Self::Media=>MEDIA_HEADER}}
+ fn header(self)->&'static str{match self{Self::E0=>HEADER,Self::Media=>MEDIA_HEADER,Self::Archive=>ARCHIVE_HEADER}}
+ fn has_media(self)->bool{self!=Self::E0}
  fn read(root:&Path)->Result<Self>{
   let path=root.join(BACKUP_MARKER);regular(&path)?;
   let mut raw=Vec::new();File::open(path)?.take(128).read_to_end(&mut raw)?;
-  if raw==HEADER.as_bytes(){Ok(Self::E0)}else if raw==MEDIA_HEADER.as_bytes(){Ok(Self::Media)}else{Err(Error::Integrity("invalid snapshot directory marker".into()))}
+  if raw==HEADER.as_bytes(){Ok(Self::E0)}else if raw==MEDIA_HEADER.as_bytes(){Ok(Self::Media)}else if raw==ARCHIVE_HEADER.as_bytes(){Ok(Self::Archive)}else{Err(Error::Integrity("invalid snapshot directory marker".into()))}
  }
  fn for_source(root:&Path)->Result<Self>{
-  if root.join(backup_media::DB).try_exists()?{Ok(Self::Media)}else{Ok(Self::E0)}
+  let db=root.join(backup_media::DB);
+  if !db.try_exists()?{return Ok(Self::E0);}
+  if backup_media::contains_archives(&db)?{Ok(Self::Archive)}else{Ok(Self::Media)}
  }
- fn dirs(self)->&'static [&'static str]{match self{Self::E0=>&["objects","staging"],Self::Media=>&["objects","staging","media","media/objects"]}}
+ fn dirs(self)->&'static [&'static str]{match self{Self::E0=>&["objects","staging"],Self::Media|Self::Archive=>&["objects","staging","media","media/objects"]}}
 }
 
 const MANIFEST: &str = "manifest.tsv";
@@ -66,7 +70,7 @@ fn data_paths(root: &Path,format:Format) -> Result<Vec<String>> {
     directory(root)?;
     regular(&root.join("library.db"))?;
     let mut paths = vec!["library.db".to_owned()];
-    if format==Format::Media{
+    if format.has_media(){
         regular(&root.join(backup_media::DB))?;paths.push(backup_media::DB.to_owned());
         directory(&root.join("media"))?;
     }
@@ -97,18 +101,18 @@ fn validate_contents(root: &Path, entries: &Inventory,format:Format) -> Result<B
     for entry in fs::read_dir(root)? {
         let name = entry?.file_name();
         let allowed=["library.db","objects","staging",MANIFEST,BACKUP_MARKER].iter().any(|n|name==std::ffi::OsStr::new(n))
-          ||format==Format::Media&&(name==backup_media::DB||name=="media");
+          ||format.has_media()&&(name==backup_media::DB||name=="media");
         if !allowed {
             return Err(Error::Integrity("unexpected snapshot entry".into()));
         }
     }
-    if format==Format::Media{
+    if format.has_media(){
         for entry in fs::read_dir(root.join("media"))?{
             if entry?.file_name()!="objects"{return Err(Error::Integrity("unexpected media snapshot entry".into()));}
         }
-        backup_media::validate(&root.join(backup_media::DB),entries)?;
     }
     let snapshot = Db::inspect_snapshot(&root.join("library.db"))?;
+    if format.has_media(){backup_media::validate(&root.join(backup_media::DB),entries,&snapshot.books,format==Format::Archive)?;}
     for book in &snapshot.books {
         if book.hash.len() != 64 || !book.hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
             return Err(Error::Integrity("invalid catalog hash".into()));
@@ -261,7 +265,7 @@ pub(crate) fn before_migration(db: &impl SnapshotSource, source: &Path, from: i6
 fn create_at(db: &impl SnapshotSource, source: &Path, target: &Path, policy: DiskPolicy) -> Result<BackupReport> {
     // Migration snapshots must not silently omit generic media. Until the
     // main-schema migration path can validate media/archives, refuse instead.
-    if Format::for_source(source)?==Format::Media{return Err(Error::Invalid("complete media migration backup required".into()));}
+    if Format::for_source(source)?.has_media(){return Err(Error::Invalid("complete media migration backup required".into()));}
     capture(db, source, target, policy,Format::E0)?;
     finish_at(source, target, policy,Format::E0)
 }
@@ -276,13 +280,13 @@ fn capture(db: &impl SnapshotSource, source: &Path, target: &Path, policy: DiskP
     // page_count includes freelist; a conservative estimate, not a bound
     // on all SQLite temporary storage.
     let mut estimate=add_size(db.size_estimate()?,CopyPlan::collect(source,false,format)?.bytes)?;
-    if format==Format::Media{estimate=add_size(estimate,backup_media::estimate(&source.join(backup_media::DB))?)?;}
+    if format.has_media(){estimate=add_size(estimate,backup_media::estimate(&source.join(backup_media::DB))?)?;}
     policy.check_limit(estimate)?;
     policy.check_space(target, estimate)?;
     db.capture_database(&target.join("library.db"))?;
     // Both SQLite captures happen on the Runtime owner before dispatching
     // the immutable file-copy phase. No control mutation between captures.
-    if format==Format::Media{backup_media::capture(&source.join(backup_media::DB),&target.join(backup_media::DB))?;}
+    if format.has_media(){backup_media::capture(&source.join(backup_media::DB),&target.join(backup_media::DB))?;}
     super::sync_dir(target)
 }
 
@@ -291,7 +295,7 @@ fn finish_at(source: &Path, target: &Path, policy: DiskPolicy,format:Format) -> 
     // Live checkpoint writes cannot alter the captured standalone database.
     let plan = CopyPlan::collect(source,false,format)?;
     let mut total=add_size(fs::metadata(target.join("library.db"))?.len(),plan.bytes)?;
-    if format==Format::Media{total=add_size(total,fs::metadata(target.join(backup_media::DB))?.len())?;}
+    if format.has_media(){total=add_size(total,fs::metadata(target.join(backup_media::DB))?.len())?;}
     policy.check_limit(total)?;
     plan.copy(source, target, policy)?;
     let entries = inventory(target,format)?;
@@ -342,8 +346,8 @@ pub(crate) fn restore(source: &Path, target: &Path, policy: DiskPolicy) -> Resul
     if actual != expected.as_bytes() {
         return Err(Error::Integrity("restored bytes do not match snapshot".into()));
     }
-    Db::inspect_snapshot(&target.join("library.db"))?;
-    if format==Format::Media{backup_media::validate(&target.join(backup_media::DB),&entries)?;}
+    let snapshot=Db::inspect_snapshot(&target.join("library.db"))?;
+    if format.has_media(){backup_media::validate(&target.join(backup_media::DB),&entries,&snapshot.books,format==Format::Archive)?;}
     policy.check_space(&target, 0)?;
     Db::reset_snapshot_identity(&target.join("library.db"))?;
     File::create(target.join(".initialized"))?.sync_all()?;
@@ -429,7 +433,90 @@ mod portable_media_tests{
   assert!(Library::verify_backup(&snapshot).is_err());
  }
  #[test]
- fn v2_refuses_retained_archive_provenance_without_claiming_success(){
+ fn v3_round_trip_preserves_deferred_media_and_verified_archive_links(){
+  use crate::{archive::{ArchiveMember,ArchiveReadKind},archive_zip::VerifiedZip,media::MediaFormat};
+  let dir=tempfile::tempdir().unwrap();
+  let root=dir.path().join("live");let snapshot=dir.path().join("snapshot");let restored=dir.path().join("restored");
+  let mut lib=Library::open(&root).unwrap();let identity=lib.identity().unwrap();
+  let archive=dir.path().join("Book.zip");
+  let mut writer=zip::ZipWriter::new(File::create(&archive).unwrap());
+  for (name,bytes) in [("disc/01.mp3",b"chapter one".as_slice()),("disc/02.mp3",b"chapter two"),("Book.txt",b"hello world"),("Book.fb2",b"<FictionBook/>")]{
+   writer.start_file(name,zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();
+   writer.write_all(bytes).unwrap();
+  }
+  writer.finish().unwrap().sync_all().unwrap();
+  let prepared=lib.prepare_archive(&archive).unwrap();
+  let src=dir.path().join("01.mp3");fs::write(&src,b"chapter one").unwrap();
+  let first=lib.import_local_media(&src).unwrap();
+  let src2=dir.path().join("02.mp3");fs::write(&src2,b"chapter two").unwrap();
+  let (second,deferred)=lib.import_archive_media(&prepared,1,"disc/02.mp3".into(),&src2).unwrap();assert!(deferred);
+  let src3=dir.path().join("Book.fb2");fs::write(&src3,b"<FictionBook/>").unwrap();
+  let (ebook,deferred)=lib.import_archive_media(&prepared,3,"Book.fb2".into(),&src3).unwrap();assert!(deferred);
+  let txt=dir.path().join("Book.txt");fs::write(&txt,b"hello world").unwrap();let txt=lib.import_txt(&txt).unwrap();
+  let links=vec![
+   ArchiveMember{index:0,name:"disc/01.mp3".into(),edition:first.id,format:first.format,hash:first.hash,bytes:first.bytes},
+   ArchiveMember{index:2,name:"Book.txt".into(),edition:uuid::Uuid::parse_str(&txt.edition_id).unwrap(),format:MediaFormat::Txt,hash:Sha256::digest(b"hello world").into(),bytes:11}
+  ];
+  lib.link_prepared_archive(&prepared,links).unwrap();
+  let saved=lib.save_audio_checkpoint(second.id,1234,0).unwrap();
+  let bookmark=lib.save_ebook_checkpoint(ebook.id,EbookCheckpoint{fingerprint:[42;32],text_len:100,byte_offset:20,revision:0}).unwrap();
+  let group=lib.create_audiobook("Book".into(),vec![first.id,second.id]).unwrap();
+  let group=lib.select_audiobook_chapter(group.id,1,0).unwrap();
+  let txt_checkpoint=lib.save_checkpoint(&txt.edition_id,5,0).unwrap();
+  let object_name=|h:&[u8;32]|h.iter().map(|b|format!("{b:02x}")).collect::<String>();
+  let absent=root.join("media/objects").join(object_name(&second.hash));
+  assert!(!absent.exists());
+  let report=lib.backup(&snapshot).unwrap();
+  assert!(Format::read(&snapshot).unwrap()==Format::Archive);
+  assert_eq!(Library::verify_backup(&snapshot).unwrap(),report);
+  assert!(!absent.exists()); // verification did not materialize live content
+  assert!(!snapshot.join("media/objects").join(object_name(&second.hash)).exists());
+  assert!(snapshot.join("media/objects").join(object_name(&prepared.object().hash)).is_file());
+  fs::remove_file(archive).unwrap();fs::remove_file(src2).unwrap();fs::remove_file(src3).unwrap();
+  Library::restore_backup(&snapshot,&restored).unwrap();
+  let copy=Library::open(&restored).unwrap();
+  assert_ne!(copy.identity().unwrap().origin_id,identity.origin_id);
+  assert_eq!(copy.audiobook(group.id).unwrap(),group);
+  assert_eq!(copy.resume(&txt.edition_id).unwrap(),txt_checkpoint);
+  assert_eq!(copy.ebook_checkpoint(ebook.id,[42;32],100).unwrap(),bookmark);
+  assert!(copy.local_audio_source(second.id).is_err());
+  for (id,kind,expected) in [(second.id,ArchiveReadKind::Audio,b"chapter two".as_slice()),(ebook.id,ArchiveReadKind::Ebook,b"<FictionBook/>")]{
+   let job=copy.archive_recovery(id,kind).unwrap().unwrap();
+   let mut z=VerifiedZip::open(File::open(&job.archive_path).unwrap()).unwrap();
+   let mut out=tempfile::NamedTempFile::new_in(&job.staging_dir).unwrap();
+   assert_eq!(z.copy_member(job.source.member.index as usize,out.as_file_mut()).unwrap(),job.source.member.hash);
+   copy.restore_archive_member(job.source,out.path()).unwrap();
+   let path=if kind==ArchiveReadKind::Audio{copy.local_audio_source(id).unwrap().1}else{copy.local_ebook_source(id).unwrap().1};
+   assert_eq!(fs::read(path).unwrap(),expected);
+  }
+  assert_eq!(copy.local_audio_source(second.id).unwrap().0,saved);
+  // A v2 marker cannot be used to bypass v3's archive validation.
+  fs::write(snapshot.join(BACKUP_MARKER),MEDIA_HEADER).unwrap();
+  let entries=inventory(&snapshot,Format::Media).unwrap();
+  fs::write(snapshot.join(MANIFEST),manifest(&entries,Format::Media)).unwrap();
+  assert!(Library::verify_backup(&snapshot).is_err());
+  fs::write(snapshot.join(BACKUP_MARKER),ARCHIVE_HEADER).unwrap();
+  fs::write(snapshot.join(MANIFEST),manifest(&entries,Format::Archive)).unwrap();
+  // Even with a regenerated manifest, a missing retained object is fatal.
+  let retained=snapshot.join("media/objects").join(object_name(&prepared.object().hash));
+  let raw=fs::read(&retained).unwrap();fs::remove_file(&retained).unwrap();
+  let entries=inventory(&snapshot,Format::Archive).unwrap();
+  fs::write(snapshot.join(MANIFEST),manifest(&entries,Format::Archive)).unwrap();
+  assert!(Library::verify_backup(&snapshot).is_err());
+  fs::write(&retained,raw).unwrap();
+  // A recomputed manifest cannot hide a forged provenance link.
+  let db=snapshot.join(backup_media::DB);
+  let c=rusqlite::Connection::open(&db).unwrap();
+  c.execute("UPDATE archive_member SET name='wrong/02.mp3' WHERE ordinal=1",[]).unwrap();drop(c);
+  let entries=inventory(&snapshot,Format::Archive).unwrap();
+  fs::write(snapshot.join(MANIFEST),manifest(&entries,Format::Archive)).unwrap();
+  assert!(Library::verify_backup(&snapshot).is_err());
+  let invalid=dir.path().join("invalid-restore");
+  assert!(Library::restore_backup(&snapshot,&invalid).is_err());
+  assert!(!invalid.exists());
+ }
+ #[test]
+ fn v3_refuses_invalid_retained_zip_without_claiming_success(){
   let dir=tempfile::tempdir().unwrap();let root=dir.path().join("live");
   let mut lib=Library::open(&root).unwrap();
   let source=dir.path().join("01.mp3");fs::write(&source,b"audio").unwrap();
