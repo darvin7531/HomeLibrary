@@ -17,9 +17,13 @@ fn connect(path:&Path)->Result<Connection>{
  let c=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
  c.pragma_update(None,"trusted_schema","OFF")?;
  let v:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
- // Refuse unknown or archive-bearing versions until their source contracts
- // can be verified without materializing content into the live library.
- if v!=5{return Err(Error::Schema("portable media backup requires local index v5; archive sources not supported yet".into()));}
+ // v5 is the pre-archive local index. v6 is compatible only when no
+ // retained archive provenance is present; never silently drop links.
+ if !matches!(v,5|6){return Err(Error::Schema("portable media backup requires local index v5 or v6".into()));}
+ if v==6{
+  let count:i64=c.query_row("SELECT (SELECT count(*) FROM archive_object)+(SELECT count(*) FROM archive_member)",[],|r|r.get(0))?;
+  if count!=0{return Err(Error::Invalid("retained archive backup not implemented; preserve complete root".into()));}
+ }
  Ok(c)
 }
 pub(super) fn estimate(path:&Path)->Result<u64>{
@@ -64,6 +68,7 @@ pub(super) fn validate(path:&Path,entries:&Inventory)->Result<()>{
    if format==MediaFormat::Txt{return Err(bad("TXT must use the main catalog"));}
    let m=LocalMedia{id:id(r.get(0)?)?,title:r.get(1)?,format,hash:hash(r.get(3)?)?,bytes:number(r.get(4)?)?,position_ms:number(r.get(5)?)?,revision:number(r.get(6)?)?};
    validate_item(&m)?;
+   if !m.format.is_audio()&&(m.position_ms!=0||m.revision!=0){return Err(bad("non-audio checkpoint in media record"));}
    let h=m.hash.iter().map(|b|format!("{b:02x}")).collect::<String>();
    if entries.get(&format!("media/objects/{h}"))!=Some(&(m.bytes,h.clone())){return Err(bad("missing or damaged media object"));}
   }
@@ -103,7 +108,7 @@ pub(super) fn validate(path:&Path,entries:&Inventory)->Result<()>{
   let mut rows=q.query([])?;
   while let Some(r)=rows.next()?{
    bounded(&mut count)?;
-   let book=id(r.get(0)?)?;let title:String=r.get(1)?;let current=number(r.get(2)?)?;number(r.get(3)?)?;
+   let book=id(r.get(0)?)?;let title:String=r.get(1)?;let current=number(r.get(2)?)?;if number(r.get(3)?)?>=i64::MAX as u64{return Err(bad("audiobook revision exhausted"));}
    let mut ids=Vec::new();let mut cr=chapters.query([book.as_bytes().as_slice()])?;
    while let Some(x)=cr.next()?{
     bounded(&mut count)?;
