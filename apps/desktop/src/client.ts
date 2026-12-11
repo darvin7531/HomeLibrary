@@ -8,7 +8,7 @@ export interface MediaItem {id:string;title:string;format:string;bytes:number;po
 export interface MediaPage {items:MediaItem[];next:string|null}
 export interface ArchiveMember {index:number;name:string;folder:string;format:string;bytes:number;compressed_bytes:number;audio:boolean}
 export interface ArchivePreview {token:string;title:string;members:ArchiveMember[];attachments:{name:string;kind:'image'|'description';bytes:number}[];ignored:number}
-export interface ArchiveImport {title:string;books:Book[];media:MediaItem[];failures:{filename:string;message:string}[];duplicates:number;ignored:number}
+export interface ArchiveImport {title:string;books:Book[];media:MediaItem[];audio_folders:{folder:string;ids:string[]}[];failures:{filename:string;message:string}[];duplicates:number;ignored:number}
 export interface AudioImportBatch {items:MediaItem[];failures:{filename:string;message:string}[];duplicates:number;selected:number}
 export interface Audiobook {id:string;title:string;chapters:MediaItem[];current:number;revision:number}
 export interface AudiobookPage {items:Audiobook[];next:string|null}
