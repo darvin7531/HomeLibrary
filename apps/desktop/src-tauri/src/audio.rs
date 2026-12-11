@@ -12,6 +12,7 @@ impl Drop for Player{fn drop(&mut self){let _=self.pipeline.set_state(gst::State
 #[derive(Serialize)]
 pub(super) struct AudioStatus{id:String,title:String,position_ms:u64,duration_ms:Option<u64>,playing:bool,ended:bool}
 impl Player{
+ pub(super) fn edition(&self)->Uuid{self.item.id}
  fn open(item:LocalMedia,path:&std::path::Path)->CommandResult<Self>{
   Self::open_pipeline(item,path,"filesrc name=source ! decodebin ! audioconvert ! audioresample ! autoaudiosink")
  }
@@ -93,6 +94,21 @@ pub(super) async fn audio_control(app:AppHandle,action:String,position_ms:Option
   }
   Ok(p.status())
  })).await
+}
+
+/// Probe the exact verified file without using the sound output device.
+pub(super) fn bookmark_duration(mut item:LocalMedia,path:&std::path::Path)->CommandResult<u64>{
+ item.position_ms=0;
+ let p=Player::open_pipeline(item,path,"filesrc name=source ! decodebin ! audioconvert ! audioresample ! fakesink sync=true")?;
+ p.duration().ok_or_else(||"Audio duration unavailable; cannot validate bookmark".into())
+}
+#[tauri::command]
+pub(super) async fn audio_close(app:AppHandle)->CommandResult<()>{
+ let h=handle(&app);blocking(move||{
+  let state=app.state::<Desktop>();let mut slot=state.player.lock().map_err(|_|"audio state unavailable")?;
+  if let Some(p)=slot.as_mut(){p.pipeline.set_state(gst::State::Paused).map_err(err)?;p.playing=false;p.save(&h)?;}
+  slot.take();Ok(())
+ }).await
 }
 
 // Decode an actual PCM WAV through the same file pipeline, but no CI sound device.
