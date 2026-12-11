@@ -14,6 +14,7 @@ mod shared_library;
 mod transfer;
 mod media;
 mod shared_progress;
+mod media_bookmark;
 pub use shared_progress::TxtBookmark;
 mod local_media;
 pub(crate) mod catalog_reading;
