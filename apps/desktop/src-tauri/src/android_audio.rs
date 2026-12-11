@@ -159,9 +159,14 @@ pub(super) async fn audio_open_group(app:AppHandle,id:String,target:Option<u32>,
  }).await
 }
 #[tauri::command]
-pub(super) async fn audio_control(app:AppHandle,action:String,position_ms:Option<u64>,value:Option<u64>)->CommandResult<AudioStatus>{
+pub(super) async fn audio_control(app:AppHandle,action:String,position_ms:Option<u64>,value:Option<u64>,expected_id:Option<String>)->CommandResult<AudioStatus>{
  blocking(move||{
   let _serial=COMMAND.lock().map_err(|_|"audio command state unavailable")?;
+  if let Some(id)=expected_id.as_deref(){
+   let id=Uuid::parse_str(id).map_err(err)?;
+   let slot=ACTIVE.lock().map_err(|_|"audio state unavailable")?;
+   if slot.as_ref().map(|a|a.item.id)!=Some(id){return Err("audio edition changed; retry with current selection".into());}
+  }
   let position=match action.as_str(){
    "seek"=>position_ms.filter(|p|*p<=i64::MAX as u64).ok_or("invalid seek position")?,
    "speed"=>audio_controls::speed(value)?,

@@ -168,9 +168,10 @@ pub(super) async fn audio_current(app:AppHandle)->CommandResult<Option<AudioStat
  }).await
 }
 #[tauri::command]
-pub(super) async fn audio_control(app:AppHandle,action:String,position_ms:Option<u64>,value:Option<u64>)->CommandResult<AudioStatus>{
+pub(super) async fn audio_control(app:AppHandle,action:String,position_ms:Option<u64>,value:Option<u64>,expected_id:Option<String>)->CommandResult<AudioStatus>{
  blocking(move||with_player(&app,|slot,h,progress|{
   let p=slot.as_mut().ok_or("no audio selected")?;
+  if let Some(id)=expected_id.as_deref(){if Uuid::parse_str(id).map_err(err)?!=p.item.id{return Err("audio edition changed; retry with current selection".into());}}
   p.observe()?;
   p.expire_sleep(h,progress)?;
   if action=="status"{if let Some(e)=p.advance_error.take(){return Err(e);}}
