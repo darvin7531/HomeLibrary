@@ -1,6 +1,6 @@
 //! Managed listener and optional periodic synchronization worker.
 //! No default listening address or automatic endpoint trust.
-use super::{LanClientTls,LanEndpoint,LanPeer,LanServerTls,LanSyncReport,ActiveAsset,AssetSyncReport,invalid};
+use super::{LanClientTls,LanEndpoint,LanPeer,LanServerTls,LanSyncReport,ActiveAsset,AssetSyncReport,BookmarkSyncReport,invalid};
 use crate::{Error,Result};
 use std::{io::ErrorKind,net::{Shutdown,SocketAddr,TcpListener,TcpStream},
     sync::{Arc,Mutex,MutexGuard,atomic::{AtomicBool,Ordering}},
@@ -29,6 +29,7 @@ pub struct LanSyncStatus {
     pub last_report: Option<LanExchangeReport>,
     pub active_asset: Option<ActiveAsset>,
     pub last_asset_report: Option<AssetSyncReport>,
+    pub last_bookmark_report: Option<BookmarkSyncReport>,
     pub last_error: Option<String>,
 }
 
@@ -129,13 +130,17 @@ pub struct LanSyncTask {
 }
 impl LanSyncTask {
     pub fn start(peer:Arc<LanPeer>,tls:LanClientTls,endpoint:LanEndpoint,interval:Duration)->Result<Self> {
-        Self::start_inner(peer,tls,endpoint,interval,false)
+        Self::start_inner(peer,tls,endpoint,interval,false,false)
     }
     /// Explicit opt-in; metadata sync alone remains the default.
     pub fn start_with_assets(peer:Arc<LanPeer>,tls:LanClientTls,endpoint:LanEndpoint,interval:Duration)->Result<Self>{
-        Self::start_inner(peer,tls,endpoint,interval,true)
+        Self::start_inner(peer,tls,endpoint,interval,true,false)
     }
-    fn start_inner(peer:Arc<LanPeer>,tls:LanClientTls,endpoint:LanEndpoint,interval:Duration,assets:bool)->Result<Self>{
+    /// Explicit opt-in; both peers must support typed bookmark exchange.
+    pub fn start_with_bookmarks(peer:Arc<LanPeer>,tls:LanClientTls,endpoint:LanEndpoint,interval:Duration,assets:bool)->Result<Self>{
+        Self::start_inner(peer,tls,endpoint,interval,assets,true)
+    }
+    fn start_inner(peer:Arc<LanPeer>,tls:LanClientTls,endpoint:LanEndpoint,interval:Duration,assets:bool,bookmarks:bool)->Result<Self>{
         if interval<Duration::from_secs(5)||interval>Duration::from_secs(86400) {
             return Err(invalid("LAN sync interval must be 5..=86400 seconds"));
         }
@@ -159,6 +164,10 @@ impl LanSyncTask {
                         let failed=files.failed.len();
                         lock(&shared.status).last_asset_report=Some(files);
                         if failed>0{return Err(invalid("one or more asset downloads failed; see last_asset_report"));}
+                    }
+                    if bookmarks{
+                        let report=peer.sync_bookmarks_until(&tls,&endpoint,&stopped)?;
+                        lock(&shared.status).last_bookmark_report=Some(report);
                     }
                     Ok(report)
                 });
