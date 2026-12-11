@@ -35,3 +35,8 @@ On the main device, open Devices and create owner keys. On an empty second libra
 ## E4.6b automatic TLS
 
 Install OpenSSL (`/usr/bin/openssl`, Arch/Debian package `openssl`). After enrollment, load saved device keys, generate/show the public TLS code and start the listener on an explicit local IP:port. On the other device, select the enrolled peer and paste its public TLS code; enter IP:port and start synchronization. The code is signed by the enrolled device, and Rust verifies its scope, member key and expected peer before establishing TLS. The certificate name is derived from the UUID, so changing the LAN IP does not require a certificate change. Private leaf key is stored in a native mode-0600 bundle; CA key is temporary. Leaf validity is 365 days; renewal/rotation is not implemented. Manual DER mode remains available. No discovery, background startup or peer-code persistence yet.
+
+
+## E4.6c TXT files and bookmarks
+
+In Devices > Shared library, select a TXT book to publish, enable incoming file sync on the peer, refresh shared catalog, and attach the downloaded book. The original TXT reader and local checkpoints are reused. For an attached/published TXT, click Share position to publish the current local saved checkpoint; after LAN sync open Device bookmarks and explicitly apply the desired position. Local revision checks prevent applying a stale observation. This records a bookmark, not reading coverage. Other formats still have local-only positions. TXT bytes are retained in both generic transfer CAS and legacy reader CAS (bounded 16 MiB).
