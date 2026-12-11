@@ -6,7 +6,7 @@ use std::path::Path;
 use uuid::Uuid;
 impl Library{
  fn media_store(&self)->Result<MediaStore>{MediaStore::open(&self.root,self.disk_policy)}
- fn asset_creation(&self,anchor:&EnrollmentAnchor,edition:Uuid)->Result<(OpId,DeviceId,[u8;32])>{
+ pub(super) fn asset_creation(&self,anchor:&EnrollmentAnchor,edition:Uuid)->Result<(OpId,DeviceId,[u8;32])>{
   let scope=anchor.scope();let ledger=self.enrollment_ledger(anchor.clone())?;let state=self.mixed_replay(scope)?;
   let view=state.catalog().ok_or_else(||Error::Invalid("catalog incomplete".into()))?;
   let entity=EntityId{kind:EntityKind::Edition,id:edition};
