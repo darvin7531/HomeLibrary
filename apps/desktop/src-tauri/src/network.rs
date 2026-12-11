@@ -142,7 +142,8 @@ pub(super) async fn network_sync(app:AppHandle,endpoint:EndpointInput)->CommandR
 #[tauri::command]
 pub(super) async fn network_stop(app:AppHandle,service:String)->CommandResult<NetworkStatus>{
  blocking(move||{
-  let state=app.state::<Desktop>();let mut n=state.network.lock().map_err(|_|"network state unavailable")?;
+  let state=app.state::<Desktop>();let _pairing=state.pairing.lock().map_err(|_|"pairing unavailable")?;
+  let mut n=state.network.lock().map_err(|_|"network state unavailable")?;
   match service.as_str(){
    "sync"=>{if let Some(task)=n.task.take(){task.shutdown().map_err(err)?;}},
    "listener"=>{if let Some(l)=n.listener.take(){l.shutdown().map_err(err)?;}},
