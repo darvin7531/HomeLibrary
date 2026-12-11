@@ -128,11 +128,17 @@ impl Library{
  pub fn verified_archive_source(&self,edition:Uuid,format:MediaFormat)->Result<Option<(crate::archive::ArchiveSource,PathBuf)>>{
   if !self.root.join("local-media.db").try_exists()?{return Ok(None);}
   let index=LocalIndex::open(&self.root)?;
-  let Some(source)=index.archive_source(edition,format)?else{return Ok(None);};
-  self.check_archive_identity(&index,&source.member)?;
+  let candidates=index.archive_sources(edition,format)?;
+  if candidates.is_empty(){return Ok(None);}
   let store=MediaStore::open(&self.root,self.disk_policy)?;
-  let path=store.verified_local(&source.object.hash,source.object.bytes)?;
-  Ok(Some((source,path)))
+  let mut last=None;
+  for source in candidates{
+   match self.check_archive_identity(&index,&source.member).and_then(|_|store.verified_local(&source.object.hash,source.object.bytes)){
+    Ok(path)=>return Ok(Some((source,path))),
+    Err(e)=>last=Some(e),
+   }
+  }
+  Err(last.unwrap_or_else(||Error::Integrity("no verified archive source".into())))
  }
  /// Store and verify the source once before creating any deferred edition.
  pub fn prepare_archive(&self,path:&Path)->Result<crate::archive::PreparedArchive>{
@@ -187,24 +193,41 @@ impl Library{
  /// Returns a recovery ticket only for an absent object. A present but corrupt
  /// object is never replaced or removed by this path.
  pub fn archive_recovery(&self,edition:Uuid,kind:crate::archive::ArchiveReadKind)->Result<Option<crate::archive::ArchiveRecovery>>{
+  self.archive_recovery_after(edition,kind,None)
+ }
+ /// Continue after a failed candidate without rehashing earlier archives.
+ /// Only the first MAX_RECOVERY_SOURCES links in stable order are attempted.
+ pub fn archive_recovery_after(&self,edition:Uuid,kind:crate::archive::ArchiveReadKind,after:Option<([u8;32],u32)>)->Result<Option<crate::archive::ArchiveRecovery>>{
   use crate::archive::{ArchiveReadKind,ArchiveRecovery};
   if !self.root.join("local-media.db").try_exists()?{return Ok(None);}
   let index=LocalIndex::open(&self.root)?;
   let format=if kind==ArchiveReadKind::Txt{MediaFormat::Txt}else{index.get(edition)?.format};
   if !kind.accepts(format){return Ok(None);}
-  let Some(source)=index.archive_source(edition,format)?else{return Ok(None);};
-  self.check_archive_identity(&index,&source.member)?;
+  let candidates=index.archive_sources(edition,format)?;
+  if candidates.is_empty(){return Ok(None);}
   let store=MediaStore::open(&self.root,self.disk_policy)?;
   let missing=if format==MediaFormat::Txt{
    let b=self.db.get(&edition.to_string())?;
    match self.cas.stamp(&b.hash,b.bytes){Ok(_)=>false,Err(Error::Io(e)) if e.kind()==std::io::ErrorKind::NotFound=>true,Err(e)=>return Err(e)}
-  }else{store.local_missing(&source.member.hash)?};
+  }else{store.local_missing(&index.get(edition)?.hash)?};
   if !missing{return Ok(None);}
-  let archive_path=store.verified_local(&source.object.hash,source.object.bytes)?;
   let staging_dir=self.root.join("media").join("partial");
-  self.disk_policy.check_limit(source.member.bytes)?;
-  self.disk_policy.check_space(&staging_dir,source.member.bytes)?;
-  Ok(Some(ArchiveRecovery{source,archive_path,staging_dir}))
+  let mut last=None;
+  for source in candidates{
+   let key=(source.object.hash,source.member.index);
+   if after.is_some_and(|cursor|key<=cursor){continue;}
+   let verified=self.check_archive_identity(&index,&source.member).and_then(|_|store.verified_local(&source.object.hash,source.object.bytes));
+   match verified{
+    Ok(archive_path)=>{
+     self.disk_policy.check_limit(source.member.bytes)?;
+     self.disk_policy.check_space(&staging_dir,source.member.bytes)?;
+     return Ok(Some(ArchiveRecovery{source,archive_path,staging_dir}));
+    }
+    Err(e)=>last=Some(e),
+   }
+  }
+  if let Some(e)=last{return Err(e);}
+  Ok(None)
  }
  /// Publish exact recovered content only; no import, edition creation or
  /// progress update. Reject stale or fabricated links, and never overwrite
@@ -213,7 +236,7 @@ impl Library{
   let index=LocalIndex::open(&self.root)?;
   let m=&source.member;
   self.check_archive_identity(&index,m)?;
-  if index.archive_source(m.edition,m.format)?.as_ref()!=Some(&source){
+  if !index.has_archive_source(&source)?{
    return Err(Error::Integrity("archive recovery source changed".into()));
   }
   let store=MediaStore::open(&self.root,self.disk_policy)?;
