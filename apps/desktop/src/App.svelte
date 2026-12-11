@@ -4,7 +4,7 @@
   import NetworkPanel from './NetworkPanel.svelte';
   import PairingPanel from './PairingPanel.svelte';
   import SharedCatalogPanel from './SharedCatalogPanel.svelte';
-  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioImportBatch,type Audiobook,type AudioStatus,type EmbeddedChapters,type AudioAction,type Chapter,type PdfPage,type Metadata,type LocalIdentity,type PlatformCapabilities} from './client';
+  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioImportBatch,type ArchiveImport,type Audiobook,type AudioStatus,type EmbeddedChapters,type AudioAction,type Chapter,type PdfPage,type Metadata,type LocalIdentity,type PlatformCapabilities} from './client';
   import {pageStarts,PAGE_CHARS,type PageStart} from './reader';
   import {readRecent,writeRecent,touchRecent,recentKey,type Recent} from './recent';
   import {DEFAULT_READER_SETTINGS,READER_FONTS,READER_WIDTHS,READER_SIZES,READER_SPACINGS,normalizeReaderSettings,readReaderSettings,writeReaderSettings,type ReaderSettings} from './reader-settings';
@@ -20,6 +20,25 @@
   let audiobookTitle=$state('');
   let draftChapters=$state<MediaItem[]>([]);
   let audioBatch=$state<AudioImportBatch|null>(null);
+  let archiveResult=$state<ArchiveImport|null>(null);
+  function importArchive(){void action(async()=>{
+    const result=await client.importZipArchive();
+    if(!result)return;
+    archiveResult=result;
+    await load(true);
+    notice='Из ZIP доступно '+(result.books.length+result.media.length)+' книг и файлов; повторов '+result.duplicates+'; пропущено '+result.ignored+'; ошибок '+result.failures.length+'.';
+  });}
+  function reviewArchiveAudio(){
+    if(!archiveResult||busy||audioBusy)return;
+    const files=archiveResult.media.filter(m=>m.audio);
+    const seen=new Set(draftChapters.map(c=>c.id));
+    const added=files.filter(c=>{if(seen.has(c.id))return false;seen.add(c.id);return true;});
+    if(draftChapters.length+added.length>512){notice='В аудиокниге может быть не более 512 глав. Освободите место в черновике.';return;}
+    if(!draftChapters.length&&!audiobookTitle.trim())audiobookTitle=archiveResult.title;
+    draftChapters=[...draftChapters,...added];
+    showAudiobookEditor=true;filter='audio';
+    notice='Проверьте состав и порядок файлов, затем сохраните аудиокнигу.';
+  }
   function importAudioBatch(){void action(async()=>{
     const result=await client.importAudioBatch();
     if(!result)return;
@@ -389,7 +408,7 @@
     {:else}
       <section class="hero">
         <div><p class="eyebrow">{route==='home'?'В СВОЁМ ТЕМПЕ':'ВАШИ КНИГИ'}</p><h1>{route==='home'?'Время для чтения':'Библиотека'}</h1><p>Все ваши истории в одном месте, даже без интернета.</p></div>
-        <div class="import-actions"><button class="primary" disabled={busy} onclick={importBook}>＋ Импорт TXT</button><button class="secondary" disabled={busy||!platform} onclick={importMedia}>{'＋ Книга / аудио'}</button><button class="secondary" disabled={busy||audioBusy||!platform?.audio} onclick={importAudioBatch}>＋ Аудиофайлы (несколько)</button></div>
+        <div class="import-actions"><button class="primary" disabled={busy} onclick={importBook}>＋ Импорт TXT</button><button class="secondary" disabled={busy||!platform} onclick={importMedia}>{'＋ Книга / аудио'}</button><button class="secondary" disabled={busy||audioBusy||!platform?.audio} onclick={importAudioBatch}>＋ Аудиофайлы (несколько)</button><button class="secondary" disabled={busy||!platform} onclick={importArchive}>＋ Импорт книг из ZIP</button></div>
       </section>
       {#if platform?.android}<p class="platform-note">Android: локальное чтение и прослушивание. Синхронизация пока недоступна.</p>{/if}
       {#if route==='home'}
@@ -427,6 +446,17 @@
         <button class="secondary" disabled={busy} onclick={()=>void action(()=>load(true))}>Обновить</button>
       </div>
       <div class="filters"><button class:chosen={filter==='all'} onclick={()=>filter='all'}>Все</button><button class:chosen={filter==='text'} onclick={()=>filter='text'}>Книги</button><button class:chosen={filter==='audio'} onclick={()=>filter='audio'} disabled={!platform?.audio}>Аудиокниги</button></div>
+      {#if archiveResult}
+        <section class="details-panel">
+          <div class="section-title"><h2>Импорт ZIP: {archiveResult.title}</h2><button class="secondary" disabled={busy} onclick={()=>archiveResult=null}>Закрыть</button></div>
+          <p>Книг и файлов: {archiveResult.books.length+archiveResult.media.length}; повторов: {archiveResult.duplicates}; пропущено: {archiveResult.ignored}; ошибок: {archiveResult.failures.length}.</p>
+          {#if archiveResult.media.filter(m=>m.audio).length>=2}
+            <button class="secondary" disabled={busy||audioBusy} onclick={reviewArchiveAudio}>Собрать аудиокнигу из этих файлов</button>
+          {/if}
+          {#if archiveResult.failures.length}<details><summary>Ошибки импорта</summary><ul>{#each archiveResult.failures as failure}<li>{failure.filename}: {failure.message}</li>{/each}</ul></details>{/if}
+          <p>Файлы уже добавлены в библиотеку. Исходный архив не изменён.</p>
+        </section>
+      {/if}
       {#if platform?.audio&&filter!=='text'}
         <section class="details-panel audiobook-panel">
           <div class="section-title"><h2>Многофайловые аудиокниги</h2><button class="secondary" disabled={busy||audioBusy} onclick={()=>showAudiobookEditor=!showAudiobookEditor}>{showAudiobookEditor?'Отмена':'Создать'}</button></div>
