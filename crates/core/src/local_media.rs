@@ -51,3 +51,24 @@ impl MediaMetadata{
   }Ok(self)
  }
 }
+
+
+/// Local ordered audiobook: immutable chapter membership and mutable cursor.
+/// Each chapter is an existing local audio edition with its own checkpoint.
+pub const MAX_AUDIO_CHAPTERS:usize=512;
+pub const MAX_AUDIOBOOK_PAGE:usize=32;
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct Audiobook{
+ pub id:Uuid,pub title:String,pub chapters:Vec<LocalMedia>,pub current:u32,pub revision:u64
+}
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct AudiobookPage{pub items:Vec<Audiobook>,pub next:Option<Uuid>}
+pub(crate) fn check_audiobook(title:&str,ids:&[Uuid])->Result<()>{
+ if title.trim()!=title||title.is_empty()||title.len()>1024||title.chars().any(char::is_control)
+  ||!(2..=MAX_AUDIO_CHAPTERS).contains(&ids.len())||ids.iter().any(Uuid::is_nil){
+  return Err(Error::Invalid("invalid audiobook title or chapter count".into()));
+ }
+ let unique:std::collections::HashSet<_>=ids.iter().collect();
+ if unique.len()!=ids.len(){return Err(Error::Invalid("duplicate audiobook chapter".into()));}
+ Ok(())
+}
