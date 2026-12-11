@@ -23,12 +23,12 @@
   let archiveResult=$state<ArchiveImport|null>(null);
   let archivePreview=$state<ArchivePreview|null>(null);
   let archiveSelected=$state<number[]>([]);
-  let retainArchive=$state(false);
+  let archiveMode=$state<'copy'|'retain'|'archive'>('copy');
   let archiveFolders=$derived(Array.from(new Set(archivePreview?.members.map(m=>m.folder)??[])));
   let archiveSelectedBytes=$derived(archivePreview?.members.filter(m=>archiveSelected.includes(m.index)).reduce((sum,m)=>sum+m.bytes,0)??0);
   function importArchive(){void action(async()=>{
     // Native preview replaces the previous session even on picker cancel.
-    archivePreview=null;archiveSelected=[];archiveResult=null;retainArchive=false;
+    archivePreview=null;archiveSelected=[];archiveResult=null;archiveMode='copy';
     const preview=await client.previewZipArchive();
     if(!preview)return;
     archivePreview=preview;
@@ -51,8 +51,23 @@
   });}
   function commitArchive(){void action(async()=>{
     if(!archivePreview||!archiveSelected.length)return;
-    const result=await client.commitZipArchive(archivePreview.token,[...archiveSelected],retainArchive);
-    archivePreview=null;archiveSelected=[];archiveResult=result;
+    const token=archivePreview.token;
+    const indices=[...archiveSelected];
+    const mode=archiveMode;
+    // Once submitted, a review may have been consumed even if the command
+    // returns an error (e.g. disk admission or lost response after a commit).
+    archivePreview=null;archiveSelected=[];archiveResult=null;
+    let result:ArchiveImport;
+    try{
+      result=await client.commitZipArchive(token,indices,mode!=='copy',mode==='archive');
+    }catch(cause){
+      // Token-scoped cancellation also releases a review if admission failed
+      // before it was consumed. Refresh durable successes before retrying.
+      try{await client.cancelZipArchive(token);}catch{/* do not hide the original error */}
+      try{await load(true);}catch{/* refresh can be retried from the library */}
+      throw new Error(String(cause)+' Возможны уже сохранённые файлы. Откройте ZIP заново для повторного импорта.');
+    }
+    archiveResult=result;
     await load(true);
     notice='Из ZIP доступно '+(result.books.length+result.media.length)+' книг и файлов; повторов '+result.duplicates+'; пропущено '+result.ignored+'; ошибок '+result.failures.length+'.';
   });}
@@ -511,7 +526,13 @@
             </details>
           {/if}
           <p>Неподдерживаемых файлов: {archivePreview.ignored}. Исходный архив не изменится.</p>
-          <label><input type="checkbox" bind:checked={retainArchive} disabled={busy}/> Сохранить архив как дополнительный источник (займёт место сверх импортированных файлов)</label>
+          <fieldset disabled={busy}>
+            <legend>Хранение книг</legend>
+            <label><input type="radio" bind:group={archiveMode} value="copy"/> Распаковать в библиотеку</label>
+            <label><input type="radio" bind:group={archiveMode} value="retain"/> Распаковать и сохранить архив</label>
+            <label><input type="radio" bind:group={archiveMode} value="archive"/> Хранить новые книги и аудио в ZIP, извлекать при первом открытии</label>
+            {#if archiveMode==='archive'}<p>Новые EPUB, FB2, PDF и аудиофайлы будут извлечены при обращении. TXT и существующие копии сохраняются. После первого открытия распакованный файл пока остаётся в библиотеке. Не удаляйте архив вручную из данных приложения.</p>{/if}
+          </fieldset>
           <button class="primary" disabled={busy||!archiveSelected.length} onclick={commitArchive}>Импортировать выбранное ({archiveSelected.length})</button>
         </section>
       {/if}
@@ -526,8 +547,8 @@
             {/each}
           {/if}
           {#if archiveResult.failures.length}<details><summary>Ошибки импорта</summary><ul>{#each archiveResult.failures as failure}<li>{failure.filename}: {failure.message}</li>{/each}</ul></details>{/if}
-          {#if archiveResult.archive_retained}<p>Архив сохранён как проверяемый дополнительный источник. Распакованные файлы сохранены.</p>{/if}
-          {#if archiveResult.retention_error}<p role="alert">Архив не сохранён: {archiveResult.retention_error}. Успешно импортированные книги остаются в библиотеке.</p>{/if}
+          {#if archiveResult.archive_retained}<p>Архив сохранён как проверяемый источник. Новых файлов без распакованной копии: {archiveResult.deferred_count}.</p>{/if}
+          {#if archiveResult.retention_error}<p role="alert">Сохранение источника: {archiveResult.retention_error}. Успешно импортированные книги остаются в библиотеке.</p>{/if}
           <p>Файлы уже добавлены в библиотеку. Исходный архив не изменён.</p>
         </section>
       {/if}

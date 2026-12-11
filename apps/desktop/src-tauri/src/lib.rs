@@ -195,7 +195,8 @@ async fn preview_zip_archive(app:AppHandle)->CommandResult<Option<archive_import
  }).await
 }
 #[tauri::command]
-async fn commit_zip_archive(app:AppHandle,token:String,indices:Vec<usize>,retain:bool)->CommandResult<archive_import::ArchiveImport>{
+async fn commit_zip_archive(app:AppHandle,token:String,indices:Vec<usize>,retain:bool,archive_only:bool)->CommandResult<archive_import::ArchiveImport>{
+ if archive_only&&!retain{return Err("archive-only mode requires source retention".into());}
  let h=handle(&app);blocking(move||{
   let parent=app.path().app_cache_dir().map_err(err)?.join("archive-imports");
   std::fs::create_dir_all(&parent).map_err(err)?;
@@ -203,7 +204,7 @@ async fn commit_zip_archive(app:AppHandle,token:String,indices:Vec<usize>,retain
   let selected=slot.as_ref().ok_or("No archive selected")?.selection(&token,&indices)?;
   // Invalid requests leave review intact; a valid commit consumes it.
   let session=slot.take().ok_or("No archive selected")?;
-  session.commit(&h,&parent,selected,retain)
+  session.commit(&h,&parent,selected,retain,archive_only)
  }).await
 }
 #[tauri::command]

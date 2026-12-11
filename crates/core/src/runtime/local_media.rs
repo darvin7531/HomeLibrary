@@ -50,4 +50,16 @@ impl RuntimeHandle{
   source.member.check()?;
   self.submit(Lane::Bulk,move|lib|lib.restore_archive_member(source,&path))
  }
+
+ pub fn prepare_archive(&self,path:PathBuf)->Result<Ticket<crate::archive::PreparedArchive>>{
+  self.submit(Lane::Bulk,move|lib|lib.prepare_archive(&path))
+ }
+ pub fn import_archive_media(&self,prepared:crate::archive::PreparedArchive,ordinal:u32,name:String,path:PathBuf)->Result<Ticket<(LocalMedia,bool)>>{
+  if name.len()>1024||ordinal>crate::archive::MAX_ARCHIVE_INDEX{return Err(crate::Error::Invalid("archive member bounds".into()));}
+  self.submit(Lane::Bulk,move|lib|lib.import_archive_media(&prepared,ordinal,name,&path))
+ }
+ pub fn link_prepared_archive(&self,prepared:crate::archive::PreparedArchive,members:Vec<crate::archive::ArchiveMember>)->Result<Ticket<()>>{
+  crate::archive::check_members(&members)?;
+  self.submit(Lane::Bulk,move|lib|lib.link_prepared_archive(&prepared,members))
+ }
 }

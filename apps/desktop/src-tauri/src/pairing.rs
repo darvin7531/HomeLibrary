@@ -157,6 +157,11 @@ pub(super) async fn shared_publish(app:AppHandle,id:String)->CommandResult<()>{
  let h=handle(&app);blocking(move||{
   let id=Uuid::parse_str(&id).map_err(err)?;
   let l=load(&path(&app)?)?.ok_or("register this device first")?;
+  // Materialize an archive-backed edition before signing/advertising it.
+  // Recovery is missing-only, and never removes a published CAS object.
+  for kind in [homelibrary_core::archive::ArchiveReadKind::Audio,homelibrary_core::archive::ArchiveReadKind::Ebook,homelibrary_core::archive::ArchiveReadKind::Pdf]{
+   if crate::archive_import::recover(&h,id,kind)?{break;}
+  }
   h.publish_local_media(l.request.offer.anchor().map_err(err)?,l.request.context.device,l.seed,id).map_err(err)?.wait().map_err(err)?;
   Ok(())
  }).await

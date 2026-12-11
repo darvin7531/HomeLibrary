@@ -21,7 +21,7 @@ pub(super) struct Failure{filename:String,message:String}
 struct ImportedAudioFolder{folder:String,ids:Vec<String>}
 #[derive(Serialize)]
 pub(super) struct ArchiveImport{
- title:String,books:Vec<BookDto>,media:Vec<MediaDto>,audio_folders:Vec<ImportedAudioFolder>,failures:Vec<Failure>,duplicates:usize,ignored:usize,archive_retained:bool,retention_error:Option<String>
+ title:String,books:Vec<BookDto>,media:Vec<MediaDto>,audio_folders:Vec<ImportedAudioFolder>,failures:Vec<Failure>,duplicates:usize,ignored:usize,archive_retained:bool,retention_error:Option<String>,deferred_count:usize
 }
 #[derive(Clone,Serialize)]
 struct PreviewMember{index:usize,name:String,folder:String,format:String,bytes:u64,compressed_bytes:u64,audio:bool}
@@ -64,11 +64,22 @@ impl Session{
   }
   Ok(selected)
  }
- pub fn commit(mut self,h:&RuntimeHandle,parent:&Path,selected:HashSet<usize>,retain:bool)->CommandResult<ArchiveImport>{
+ pub fn commit(mut self,h:&RuntimeHandle,parent:&Path,selected:HashSet<usize>,retain:bool,archive_only:bool)->CommandResult<ArchiveImport>{
   let ignored=self.inventory.ignored+self.inventory.members.len()-selected.len();
   let members=self.inventory.members.into_iter().filter(|m|selected.contains(&m.index)).collect();
-  let (mut result,links)=import_members(h,&mut self.zip,parent,self.title,members,ignored)?;
-  if retain{
+  if archive_only&&!retain{return Err(invalid("archive-only mode requires source retention"));}
+  // Publish and verify the sole durable source before registering new editions.
+  let prepared=if archive_only{Some(h.prepare_archive(self._staged.path.clone()).map_err(err)?.wait().map_err(err)?)}else{None};
+  let (mut result,links)=import_members(h,&mut self.zip,parent,self.title,members,ignored,prepared.as_ref())?;
+  if let Some(prepared)=prepared{
+   result.archive_retained=true;
+   // Non-TXT links were committed atomically with the media record.
+   let text_links:Vec<_>=links.into_iter().filter(|m|m.format==MediaFormat::Txt).collect();
+   if !text_links.is_empty(){
+    if let Err(e)=h.link_prepared_archive(prepared,text_links).and_then(|t|t.wait()){result.retention_error=Some(e.to_string());}
+   }
+   if result.books.is_empty()&&result.media.is_empty(){result.retention_error=Some("Archive stored, but no member imported successfully".into());}
+  }else if retain{
    if links.is_empty(){result.retention_error=Some("No successful member to retain as source".into());}
    else{
     match h.retain_archive(self._staged.path.clone(),links).and_then(|t|t.wait()){
@@ -236,15 +247,15 @@ fn import(h:&RuntimeHandle,path:&Path,parent:&Path,title:String)->CommandResult<
  let expected=preflight(&mut file)?;
  let mut zip=ZipArchive::new(file).map_err(err)?;
  let inventory=inspect(&mut zip,expected)?;
- import_members(h,&mut zip,parent,title,inventory.members,inventory.ignored).map(|(r,_)|r)
+ import_members(h,&mut zip,parent,title,inventory.members,inventory.ignored,None).map(|(r,_)|r)
 }
 fn decode_hash(value:&str)->CommandResult<[u8;32]>{
  if value.len()!=64||!value.bytes().all(|b|b.is_ascii_hexdigit()){return Err("invalid canonical TXT hash".into());}
  let mut hash=[0;32];for (i,b) in hash.iter_mut().enumerate(){*b=u8::from_str_radix(&value[2*i..2*i+2],16).map_err(err)?;}Ok(hash)
 }
-fn import_members<R:Read+Seek>(h:&RuntimeHandle,zip:&mut ZipArchive<R>,parent:&Path,title:String,members:Vec<Member>,ignored:usize)->CommandResult<(ArchiveImport,Vec<ArchiveMember>)>{
+fn import_members<R:Read+Seek>(h:&RuntimeHandle,zip:&mut ZipArchive<R>,parent:&Path,title:String,members:Vec<Member>,ignored:usize,prepared:Option<&homelibrary_core::archive::PreparedArchive>)->CommandResult<(ArchiveImport,Vec<ArchiveMember>)>{
  std::fs::create_dir_all(parent).map_err(err)?;
- let mut result=ArchiveImport{title,books:Vec::new(),media:Vec::new(),audio_folders:Vec::new(),failures:Vec::new(),duplicates:0,ignored,archive_retained:false,retention_error:None};
+ let mut result=ArchiveImport{title,books:Vec::new(),media:Vec::new(),audio_folders:Vec::new(),failures:Vec::new(),duplicates:0,ignored,archive_retained:false,retention_error:None,deferred_count:0};
  let mut links=Vec::new();
  let mut seen_books=HashSet::new();let mut seen_media=HashSet::new();
  for member in members{
@@ -255,7 +266,10 @@ fn import_members<R:Read+Seek>(h:&RuntimeHandle,zip:&mut ZipArchive<R>,parent:&P
     links.push(ArchiveMember{index:member.index as u32,name:member.name.clone(),edition:Uuid::parse_str(&b.edition_id).map_err(err)?,format:MediaFormat::Txt,hash:decode_hash(&b.hash)?,bytes:member.size});
     if seen_books.insert(b.edition_id.clone()){result.books.push(b.into());}else{result.duplicates+=1;}
    }else{
-    let m=h.import_local_media(extracted).map_err(err)?.wait().map_err(err)?;
+    let (m,deferred)=if let Some(source)=prepared{
+     h.import_archive_media(source.clone(),member.index as u32,member.name.clone(),extracted).map_err(err)?.wait().map_err(err)?
+    }else{(h.import_local_media(extracted).map_err(err)?.wait().map_err(err)?,false)};
+    if deferred{result.deferred_count+=1;}
     links.push(ArchiveMember{index:member.index as u32,name:member.name.clone(),edition:m.id,format:m.format,hash:m.hash,bytes:member.size});
     if m.format.is_audio(){
      let folder=member.name.rsplit_once('/').map(|(dir,_)|dir).unwrap_or_default();
@@ -346,7 +360,7 @@ mod tests{
   let selected=session.selection(&preview.token,&audio).unwrap();
   // Replace source after preview. Native import still reads reviewed bytes.
   zip(&path,&[("different.txt",b"replacement")]);
-  let result=session.commit(&h,cache.path(),selected,true).unwrap();
+  let result=session.commit(&h,cache.path(),selected,true,false).unwrap();
   assert_eq!(result.media.iter().map(|m|m.title.as_str()).collect::<Vec<_>>(),vec!["2","10"]);
   assert_eq!(result.audio_folders.len(),1);assert_eq!(result.audio_folders[0].folder,"one");assert_eq!(result.audio_folders[0].ids.len(),2);
   assert!(result.archive_retained);assert!(result.retention_error.is_none());
@@ -375,7 +389,7 @@ mod tests{
   let session=Session::open(staged,"Book".into()).unwrap();
   let preview=session.preview();
   let selected=session.selection(&preview.token,&preview.members.iter().map(|m|m.index).collect::<Vec<_>>()).unwrap();
-  let result=session.commit(&h,cache.path(),selected,true).unwrap();
+  let result=session.commit(&h,cache.path(),selected,true,false).unwrap();
   assert!(result.archive_retained);assert!(result.failures.is_empty());
   let audio:Vec<_>=result.media.iter().filter(|m|m.audio).map(|m|Uuid::parse_str(&m.id).unwrap()).collect();
   let book=result.books.first().unwrap();
@@ -410,6 +424,39 @@ mod tests{
   assert_eq!(std::fs::read_dir(root.path().join("media/partial")).unwrap().count(),0);
   rt.shutdown().unwrap();
  }
+ #[test]fn archive_only_import_defers_new_media_and_preserves_existing_copies(){
+  let src=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();let cache=tempfile::tempdir().unwrap();
+  let path=src.path().join("Book.zip");
+  zip(&path,&[("disc/01.mp3",b"chapter one"),("disc/02.mp3",b"chapter two"),("Book.fb2",b"<FictionBook/>"),("Book.txt",b"hello")]);
+  let rt=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=rt.handle();
+  let standalone=src.path().join("existing.mp3");std::fs::write(&standalone,b"chapter one").unwrap();
+  let old=h.import_local_media(standalone).unwrap().wait().unwrap();
+  let saved=h.save_audio_checkpoint(old.id,987,0).unwrap().wait().unwrap();
+  let (_,original)=h.local_audio_source(old.id).unwrap().wait().unwrap();
+  let staged=crate::mobile_import::stage_bounded(cache.path(),Path::new("archive.zip"),MAX_ARCHIVE,std::fs::File::open(&path).unwrap()).unwrap();
+  let session=Session::open(staged,"Book".into()).unwrap();
+  let preview=session.preview();
+  let selected=session.selection(&preview.token,&preview.members.iter().map(|m|m.index).collect::<Vec<_>>()).unwrap();
+  let result=session.commit(&h,cache.path(),selected,true,true).unwrap();
+  assert!(result.archive_retained);assert!(result.retention_error.is_none());assert!(result.failures.is_empty());
+  assert_eq!(result.deferred_count,2);assert_eq!(result.media.len(),3);assert_eq!(result.books.len(),1);
+  assert_eq!(h.local_audio_source(old.id).unwrap().wait().unwrap().0,saved);
+  assert_eq!(std::fs::read(&original).unwrap(),b"chapter one");
+  let next=Uuid::parse_str(&result.media.iter().find(|m|m.title=="02").unwrap().id).unwrap();
+  let fb2=Uuid::parse_str(&result.media.iter().find(|m|m.format=="fb2").unwrap().id).unwrap();
+  assert!(h.local_audio_source(next).unwrap().wait().is_err());
+  assert!(h.local_ebook_source(fb2).unwrap().wait().is_err());
+  let book=result.books.first().unwrap();
+  assert_eq!(h.read_text(book.edition_id.clone()).unwrap().wait().unwrap(),"hello");
+  let group=h.create_audiobook("Book".into(),vec![old.id,next]).unwrap().wait().unwrap();
+  rt.shutdown().unwrap();std::fs::remove_file(&path).unwrap();
+  let rt=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=rt.handle();
+  let (g,a,_)=crate::audio_group::open_group(&h,group.id,None,None).unwrap();
+  assert_eq!(a,saved);let (_,b,recovered)=g.next(&h,a.id).unwrap().unwrap();
+  assert_eq!(b.id,next);assert_eq!(std::fs::read(recovered).unwrap(),b"chapter two");
+  assert_eq!(std::fs::read(ebook_source(&h,fb2).unwrap().1).unwrap(),b"<FictionBook/>");
+  rt.shutdown().unwrap();
+ }
  #[test]fn restores_from_alternate_zip_and_preserves_checkpoint(){
   use homelibrary_core::archive::ArchiveReadKind;
   let src=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();let cache=tempfile::tempdir().unwrap();
@@ -420,7 +467,7 @@ mod tests{
    let staged=crate::mobile_import::stage_bounded(cache.path(),Path::new("archive.zip"),MAX_ARCHIVE,std::fs::File::open(&path).unwrap()).unwrap();
    let session=Session::open(staged,name.into()).unwrap();let preview=session.preview();
    let selection=session.selection(&preview.token,&[preview.members[0].index]).unwrap();
-   let result=session.commit(&h,cache.path(),selection,true).unwrap();
+   let result=session.commit(&h,cache.path(),selection,true,false).unwrap();
    assert!(result.archive_retained);assert!(result.failures.is_empty());
    let found=Uuid::parse_str(&result.media[0].id).unwrap();
    if let Some(old)=id{assert_eq!(found,old);}else{id=Some(found);}
