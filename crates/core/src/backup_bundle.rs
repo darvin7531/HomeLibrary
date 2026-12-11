@@ -14,7 +14,7 @@ fn bad(s:&str)->Error{Error::Integrity(format!("backup file: {s}"))}
 fn leaf(s:&str)->bool{!s.is_empty()&&s!="."&&s!=".."&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b))}
 fn allowed(s:&str)->bool{
  if matches!(s,".backup"|"manifest.tsv"|"library.db"|"local-media.db"){return true;}
- ["objects/","staging/","media/objects/"].iter().any(|p|s.strip_prefix(p).is_some_and(leaf))
+ ["objects/","staging/","media/objects/"].iter().any(|p|s.strip_prefix(*p).is_some_and(leaf))
 }
 fn add(total:u64,n:u64,policy:DiskPolicy)->Result<u64>{
  let t=total.checked_add(n).filter(|v|*v<=MAX_TOTAL).ok_or_else(||bad("total size limit"))?;
