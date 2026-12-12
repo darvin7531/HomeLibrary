@@ -196,11 +196,25 @@ pub(super) async fn record_pdf_activity(app:AppHandle,id:String,expected_revisio
   let token=Uuid::parse_str(&id).map_err(err)?;
   let state=app.state::<Desktop>();let slot=state.pdf.lock().map_err(|_|"PDF session unavailable")?;
   let s=slot.as_ref().filter(|s|s.activity==Some(token)).ok_or("PDF observation retired")?;
-  if spans.len()>64{return Err("too many PDF observation spans".into());}
-  for span in &spans{
-   if span.start>=span.end||span.end>s.pages as u64||!(span.start..span.end).all(|p|s.rendered.contains(&((p+1) as u32))){return Err("PDF page not rendered in this session".into());}
-  }
+  validate_observed_pages(s.pages,&s.rendered,&spans)?;
   let sample=document_sample(expected_revision,active_ms,spans)?;
   Ok(h.record_document_activity(token,sample).map_err(err)?.wait().map_err(err)?.session.into())
  }).await
+}
+
+fn validate_observed_pages(pages:u32,rendered:&HashSet<u32>,spans:&[SpanDto])->CommandResult<()>{
+ if spans.len()>64{return Err("too many PDF observation spans".into());}
+ for span in spans{
+  if span.start>=span.end||span.end>pages as u64||!(span.start..span.end).all(|p|rendered.contains(&((p+1) as u32))){return Err("PDF page not rendered in this session".into());}
+ }Ok(())
+}
+#[cfg(test)]
+mod activity_tests{
+ use super::*;
+ #[test]fn rejects_unrendered_or_outside_pages(){
+  let rendered=HashSet::from([1,3]);
+  assert!(validate_observed_pages(4,&rendered,&[SpanDto{start:0,end:1},SpanDto{start:2,end:3}]).is_ok());
+  assert!(validate_observed_pages(4,&rendered,&[SpanDto{start:0,end:3}]).is_err());
+  assert!(validate_observed_pages(4,&rendered,&[SpanDto{start:4,end:5}]).is_err());
+ }
 }

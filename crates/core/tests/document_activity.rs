@@ -34,3 +34,28 @@ fn ebook_pdf_coordinates_and_portable_history(){
  assert!(p.entries.iter().any(|e|e.activity==a));assert!(p.entries.iter().any(|e|e.activity==b));
  assert!(copy.record_document_activity(b.session.id,sample(3,6,7)).is_err());
 }
+
+#[test]
+fn legacy_v12_migration_retains_audio_and_rejects_mismatched_document_hash(){
+ let dir=tempfile::tempdir().unwrap();let root=dir.path().join("live");
+ let mut lib=Library::open(&root).unwrap();
+ let p=dir.path().join("Track.mp3");std::fs::write(&p,b"audio").unwrap();
+ let track=lib.import_local_media(&p).unwrap();let audio=lib.start_audio_activity(track.id,None,0,10000).unwrap();
+ let p=dir.path().join("Book.fb2");std::fs::write(&p,b"fb2 fixture").unwrap();
+ let book=lib.import_local_media(&p).unwrap();drop(lib);
+ let db=rusqlite::Connection::open(root.join("local-media.db")).unwrap();
+ db.execute_batch("DROP TABLE document_activity; PRAGMA user_version=12;").unwrap();drop(db);
+ let lib=Library::open(&root).unwrap();let backup=dir.path().join("legacy");let restored=dir.path().join("restored");
+ lib.backup(&backup).unwrap();Library::restore_backup(&backup,&restored).unwrap();
+ let mut copy=Library::open(&restored).unwrap();
+ assert!(copy.document_activity_page(None,32).unwrap().entries.is_empty());
+ assert_eq!(copy.audio_activity_page(None,32).unwrap().entries[0].activity,audio);
+ let a=copy.start_document_activity(book.id,book.hash,DocumentSpace::Ebook{fingerprint:[7;32],text_len:100},0,0).unwrap();
+ copy.record_document_activity(a.session.id,sample(0,0,10)).unwrap();
+ drop(copy);
+ let db=rusqlite::Connection::open(restored.join("local-media.db")).unwrap();
+ db.execute("UPDATE document_activity SET source_hash=zeroblob(32)",[]).unwrap();drop(db);
+ let copy=Library::open(&restored).unwrap();
+ assert!(copy.document_activity_page(None,32).is_err());
+ assert!(copy.backup(dir.path().join("bad")).is_err());
+}

@@ -181,6 +181,9 @@
   let filter=$state<'all'|'text'|'audio'>('all');
   let visibleMedia=$derived(media.filter(m=>(filter==='all'||(filter==='audio'?m.audio:!m.audio))));
   let reader=$state<Reader|null>(null);
+  let textObserver=$state<{flushPending:()=>Promise<void>}|null>(null);
+  let pdfObserver=$state<{flushPending:()=>Promise<void>}|null>(null);
+  async function flushReadingHistory(){await textObserver?.flushPending();await pdfObserver?.flushPending();}
   let readerSettings=$state<ReaderSettings>({...DEFAULT_READER_SETTINGS});
   let readerSettingsWarning=$state('');
   function changeReaderSettings(patch:Partial<ReaderSettings>){
@@ -256,6 +259,7 @@
     notice='Выбранная библиотека откроется после полного перезапуска приложения.';
   });}
   function openDevices(){void action(async()=>{
+    await flushReadingHistory();
     if(reader?.kind==='ebook')await client.closeEbook(reader.id);
     if(pdf)await client.closePdf(pdf.id);
     reader=null;pdf=null;edit=null;route='devices';
@@ -394,6 +398,7 @@
     notice='Позиция сохранена. Книга дочитана.';
   });}
   function closeReader(next?:'home'|'library'|'history'){void action(async()=>{
+    await flushReadingHistory();
     if(reader?.kind==='ebook')await client.closeEbook(reader.id);
     if(pdf)await client.closePdf(pdf.id);
     reader=null;pdf=null;edit=null;if(next){route=next;if(next!=='history')await load(true);}
@@ -438,7 +443,7 @@
         </div>
         <progress value={pdf.data.page} max={pdf.data.pages} aria-label="Страница PDF"></progress>
         {#key pdf.data.page}<img class="pdf-image" id="pdf-image" data-observed-page={pdf.data.page} src={'data:image/png;base64,'+pdf.data.png} alt={'Страница '+pdf.data.page}/>{/key}
-        {#if pdf.activity}{#key pdf.activity.id}<PdfObservation session={pdf.activity} page={pdf.data.page} paused={busy} onError={message=>notice=message}/>{/key}{/if}
+        {#if pdf.activity}{#key pdf.activity.id}<PdfObservation bind:this={pdfObserver} session={pdf.activity} page={pdf.data.page} paused={busy} onError={message=>notice=message}/>{/key}{/if}
       </section>
     {:else if reader}
       <section class="reader">
@@ -491,7 +496,7 @@
           style:font-family={READER_FONTS[readerSettings.font]}
           style:font-size={readerSettings.size+'px'}
           style:line-height={String(readerSettings.spacing)}
-          style:max-width={READER_WIDTHS[readerSettings.width]}>{#if reader.activity}{#key reader.activity.id}<TxtObservation session={reader.activity} kind={reader.kind} text={currentText} offset={reader.pages[reader.page].offset} paused={busy} onError={message=>notice=message}/>{/key}{:else}{currentText || 'Конец книги'}{/if}</article>
+          style:max-width={READER_WIDTHS[readerSettings.width]}>{#if reader.activity}{#key reader.activity.id}<TxtObservation bind:this={textObserver} session={reader.activity} kind={reader.kind} text={currentText} offset={reader.pages[reader.page].offset} paused={busy} onError={message=>notice=message}/>{/key}{:else}{currentText || 'Конец книги'}{/if}</article>
         <div class="reader-controls">
           <button class="secondary" disabled={busy||reader.page===0} onclick={()=>move(-1)}>← Назад</button>
           {#if reader.page+1<reader.pages.length}

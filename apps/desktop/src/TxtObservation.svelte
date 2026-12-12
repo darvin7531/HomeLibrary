@@ -6,8 +6,9 @@
  let blocks=$derived(splitBlocks(text,offset));
  let container=$state<HTMLSpanElement|null>(null);
  const observation:ObservationState={visible:new Map()};
- let revision=0,elapsed=0,spans:Span[]=[],saving=false,failed=false,stopped=false;
+ let revision=0,elapsed=0,spans:Span[]=[],failed=false,stopped=false;
  let last=0,lastInput=0,lastOffset=-1,lastText='';
+ let pendingWrite:Promise<void>|null=null;
  function reset(){observation.visible.clear();last=performance.now();}
  function input(){lastInput=performance.now();}
  function scrolled(){input();reset();}
@@ -25,22 +26,23 @@
   }
   return rects.every(r=>r.left>=left&&r.right<=right&&r.top>=top&&r.bottom<=bottom&&el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)));
  }
- async function flush(){
-  if(saving||failed||elapsed<=0)return;
-  saving=true;
+ function flush():Promise<void>{
+  if(pendingWrite)return pendingWrite;
+  if(failed||elapsed<=0)return Promise.resolve();
   const batchMs=elapsed,batchSpans=spans;
   elapsed=0;spans=[];
-  try{
-   const result=await (kind==='ebook'?client.recordEbookActivity:client.activityRecord)(session.id,revision,batchMs,batchSpans);
-   revision=result.revision;
-  }catch(e){
-   failed=true;elapsed=0;spans=[];
-   if(!stopped)onError('Запись локальной истории остановлена: '+String(e));
-  }finally{
-   saving=false;
-   if(stopped&&!failed&&elapsed>0)void flush();
-  }
+  const job=Promise.resolve().then(async()=>{
+   try{
+    const result=await (kind==='ebook'?client.recordEbookActivity:client.activityRecord)(session.id,revision,batchMs,batchSpans);
+    revision=result.revision;
+   }catch(e){
+    failed=true;elapsed=0;spans=[];
+    if(!stopped)onError('Запись локальной истории остановлена: '+String(e));
+   }finally{pendingWrite=null;}
+  });
+  pendingWrite=job;return job;
  }
+ export async function flushPending(){await flush();await flush();}
  function tick(){
   const now=performance.now(),delta=now-last;last=now;
   if(lastOffset!==offset||lastText!==text){lastOffset=offset;lastText=text;observation.visible.clear();return;}
@@ -69,7 +71,7 @@
    for(const event of events)window.removeEventListener(event,input,true);
    window.removeEventListener('scroll',scrolled,true);window.removeEventListener('resize',reset);
    window.removeEventListener('blur',reset);window.removeEventListener('focus',reset);document.removeEventListener('visibilitychange',reset);
-   void flush();
+   void flushPending();
   };
  });
 </script>

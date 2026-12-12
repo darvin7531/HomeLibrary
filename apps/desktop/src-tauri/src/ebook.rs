@@ -63,11 +63,26 @@ pub(super) async fn record_ebook_activity(app:AppHandle,id:String,expected_revis
   let token=Uuid::parse_str(&id).map_err(err)?;
   let state=app.state::<Desktop>();let slot=state.ebook.lock().map_err(|_|"ebook session unavailable")?;
   let s=slot.as_ref().filter(|s|s.activity==Some(token)).ok_or("ebook observation retired")?;
-  for span in &spans{
-   let start=usize::try_from(span.start).map_err(err)?;let end=usize::try_from(span.end).map_err(err)?;
-   if !s.document.text.is_char_boundary(start)||!s.document.text.is_char_boundary(end){return Err("invalid ebook observation UTF-8 boundary".into());}
-  }
+  validate_observed_text(&s.document.text,&spans)?;
   let sample=document_sample(expected_revision,active_ms,spans)?;
   Ok(h.record_document_activity(token,sample).map_err(err)?.wait().map_err(err)?.session.into())
  }).await
+}
+
+fn validate_observed_text(text:&str,spans:&[SpanDto])->CommandResult<()>{
+ if spans.len()>64{return Err("too many ebook observation spans".into());}
+ for span in spans{
+  let start=usize::try_from(span.start).map_err(err)?;let end=usize::try_from(span.end).map_err(err)?;
+  if start>=end||!text.is_char_boundary(start)||!text.is_char_boundary(end){return Err("invalid ebook observation UTF-8 boundary".into());}
+ }Ok(())
+}
+#[cfg(test)]
+mod activity_tests{
+ use super::*;
+ #[test]fn rejects_mid_codepoint_and_outside_normalized_text(){
+  let text="aм🙂z";
+  assert!(validate_observed_text(text,&[SpanDto{start:1,end:3},SpanDto{start:3,end:7}]).is_ok());
+  assert!(validate_observed_text(text,&[SpanDto{start:2,end:3}]).is_err());
+  assert!(validate_observed_text(text,&[SpanDto{start:3,end:9}]).is_err());
+ }
 }

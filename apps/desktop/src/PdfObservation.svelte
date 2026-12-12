@@ -5,7 +5,8 @@
  import {PDF_BANDS,observePdf,type PdfObservationState} from './pdf-observation';
  let {session,page,paused,onError}:{session:TxtActivity;page:number;paused:boolean;onError:(message:string)=>void}=$props();
  const observation:PdfObservationState={seen:new Set(),dwell:new Map(),credited:false};
- let revision=0,elapsed=0,spans:ActivitySpan[]=[],saving=false,failed=false,stopped=false,last=0,lastInput=0,lastPage=0;
+ let revision=0,elapsed=0,spans:ActivitySpan[]=[],failed=false,stopped=false,last=0,lastInput=0,lastPage=0;
+ let pendingWrite:Promise<void>|null=null;
  function reset(){observation.dwell.clear();last=performance.now();}
  function input(){lastInput=performance.now();}
  function scrolled(){input();reset();}
@@ -25,13 +26,18 @@
    if(hit)visible.add(i);
   }return visible;
  }
- async function flush(){
-  if(saving||failed||elapsed<=0)return;
-  saving=true;const ms=elapsed,batch=spans;elapsed=0;spans=[];
-  try{const result=await client.recordPdfActivity(session.id,revision,ms,batch);revision=result.revision;}
-  catch(e){failed=true;elapsed=0;spans=[];if(!stopped)onError('Запись истории PDF остановлена: '+String(e));}
-  finally{saving=false;if(stopped&&!failed&&elapsed>0)void flush();}
+ function flush():Promise<void>{
+  if(pendingWrite)return pendingWrite;
+  if(failed||elapsed<=0)return Promise.resolve();
+  const ms=elapsed,batch=spans;elapsed=0;spans=[];
+  const job=Promise.resolve().then(async()=>{
+   try{const result=await client.recordPdfActivity(session.id,revision,ms,batch);revision=result.revision;}
+   catch(e){failed=true;elapsed=0;spans=[];if(!stopped)onError('Запись истории PDF остановлена: '+String(e));}
+   finally{pendingWrite=null;}
+  });
+  pendingWrite=job;return job;
  }
+ export async function flushPending(){await flush();await flush();}
  function tick(){
   const now=performance.now(),delta=now-last;last=now;
   if(lastPage!==page){lastPage=page;observation.seen.clear();observation.dwell.clear();observation.credited=false;return;}
@@ -54,7 +60,7 @@
    stopped=true;clearInterval(timer);
    for(const event of events)window.removeEventListener(event,input,true);
    window.removeEventListener('scroll',scrolled,true);window.removeEventListener('resize',reset);window.removeEventListener('blur',reset);window.removeEventListener('focus',reset);document.removeEventListener('visibilitychange',reset);
-   void flush();
+   void flushPending();
   };
  });
 </script>
