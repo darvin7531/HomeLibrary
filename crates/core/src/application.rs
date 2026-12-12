@@ -8,6 +8,8 @@ mod checkpoint;
 pub(crate) mod ports;
 mod jobs;
 mod history;
+mod history_view;
+pub use history_view::{LocalHistoryPage,LocalHistoryRun};
 mod enrollment;
 mod replication;
 mod shared_library;

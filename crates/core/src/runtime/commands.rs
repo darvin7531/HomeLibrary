@@ -4,6 +4,10 @@ use std::path::Path;
 use crate::history::{TextSpace,Scope,JournalScope,JournalReceipt,Replay,LocalHistoryCommand,Operation,DraftWrite,ProgressDraft,FreezeDraft,ProducerClaim,ProducerLease,check_batch};
 
 impl RuntimeHandle {
+    pub fn local_history_page(&self,scope:Scope,after:Option<crate::history::OpId>,limit:usize)->Result<Ticket<crate::LocalHistoryPage>>{
+        self.submit(Lane::Bulk,move|lib|lib.local_history_page(scope,after,limit))
+    }
+
     pub fn replay_archive_checkpoint(&self,plan:crate::mixed_journal::ArchiveCheckpointPlan)
         ->Result<Ticket<crate::mixed_journal::ArchiveCheckpointReplay>>{
         plan.frontier()?;
