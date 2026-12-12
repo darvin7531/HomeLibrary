@@ -13,6 +13,7 @@ mod audio;
 #[cfg(any(target_os="android",test))]
 mod android_audio_checkpoint;
 mod audio_controls;
+mod audio_observation;
 mod audio_group;
 mod audio_import;
 mod embedded_chapters;
