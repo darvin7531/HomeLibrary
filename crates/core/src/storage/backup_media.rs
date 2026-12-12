@@ -18,7 +18,7 @@ fn connect(path:&Path)->Result<Connection>{
  let c=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
  c.pragma_update(None,"trusted_schema","OFF")?;
  let v:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
- if !matches!(v,5|6|7|8|9){return Err(Error::Schema("portable media backup requires local index v5 through v9".into()));}
+ if !matches!(v,5|6|7|8|9|10){return Err(Error::Schema("portable media backup requires local index v5 through v10".into()));}
  let series_tables:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name='media_series'",[],|r|r.get(0))?;
  if series_tables!=i64::from(v>=7){return Err(bad("series table/schema mismatch"));}
  for name in ["txt_series","audiobook_series"]{
@@ -27,6 +27,10 @@ fn connect(path:&Path)->Result<Connection>{
  }
  let tags:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name='catalog_tags'",[],|r|r.get(0))?;
  if tags!=i64::from(v>=9){return Err(bad("tags table/schema mismatch"));}
+ for name in ["user_collection","collection_member"]{
+  let n:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name=?1",[name],|r|r.get(0))?;
+  if n!=i64::from(v>=10){return Err(bad("collection table/schema mismatch"));}
+ }
  Ok(c)
 }
 fn has_archives(c:&Connection)->Result<bool>{
@@ -49,11 +53,16 @@ pub(super) fn txt_series_only(path:&Path)->Result<bool>{
  if v<8{return Ok(false);}
  let mut allowed=vec!["local_media","ebook_checkpoint","pdf_checkpoint","media_metadata","audiobook","audiobook_chapter","archive_object","archive_member","media_series","txt_series","audiobook_series"];
  if v>=9{allowed.push("catalog_tags");}
+ if v>=10{allowed.extend(["user_collection","collection_member"]);}
  let mut q=c.prepare("SELECT name FROM sqlite_schema WHERE type IN ('table','view')")?;
  let names=q.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
  if names.len()!=allowed.len()||names.iter().any(|name|!allowed.contains(&name.as_str())){return Ok(false);}
  for table in allowed{
-  if table=="txt_series"{continue;}
+  if table=="txt_series"||table=="user_collection"{continue;}
+  if table=="collection_member"{
+   let exists:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM collection_member WHERE kind!=\'txt\')",[],|r|r.get(0))?;
+   if exists{return Ok(false);}continue;
+  }
   if table=="catalog_tags"{
    let exists:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM catalog_tags WHERE kind!='txt')",[],|r|r.get(0))?;
    if exists{return Ok(false);}continue;
@@ -176,6 +185,33 @@ pub(super) fn validate(path:&Path,entries:&Inventory,books:&[Book],allow_archive
      if exists!=1{return Err(bad("orphaned catalog tags"));}
     }else if !txt.contains(owner.to_string().as_str()){return Err(bad("orphaned TXT tags"));}
     CatalogTags::decode(r.get(2)?,number(r.get(3)?)?)?;
+   }
+  }
+ }
+ {
+  let version:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
+  if version>=10{
+   use crate::local_media::{collection_name,MAX_COLLECTIONS,MAX_COLLECTION_MEMBERS};
+   let txt:HashSet<&str>=books.iter().map(|b|b.edition_id.as_str()).collect();
+   let mut q=c.prepare("SELECT id,name,revision FROM user_collection")?;
+   let mut rows=q.query([])?;let mut collections=HashSet::new();
+   while let Some(r)=rows.next()?{
+    bounded(&mut count)?;
+    let owner=id(r.get(0)?)?;let name:String=r.get(1)?;let revision=number(r.get(2)?)?;
+    if !collections.insert(owner)||collections.len()>MAX_COLLECTIONS||collection_name(&name)?!=name||revision==0||revision>=i64::MAX as u64{return Err(bad("invalid collection"));}
+   }
+   let mut q=c.prepare("SELECT collection_id,kind,id FROM collection_member ORDER BY collection_id,kind,id")?;
+   let mut rows=q.query([])?;let mut seen=HashSet::new();let mut sizes=BTreeMap::<Uuid,usize>::new();
+   while let Some(r)=rows.next()?{
+    bounded(&mut count)?;
+    let parent=id(r.get(0)?)?;let kind:String=r.get(1)?;let owner=id(r.get(2)?)?;
+    let size=sizes.entry(parent).or_default();*size+=1;
+    if !collections.contains(&parent)||*size>MAX_COLLECTION_MEMBERS||!seen.insert((parent,kind.clone(),owner)){return Err(bad("invalid collection membership"));}
+    let table=match kind.as_str(){"txt"=>None,"media"=>Some("local_media"),"audiobook"=>Some("audiobook"),_=>return Err(bad("unknown collection member kind"))};
+    if let Some(table)=table{
+     let exists:i64=c.query_row(&format!("SELECT count(*) FROM {table} WHERE id=?1"),[owner.as_bytes().as_slice()],|r|r.get(0))?;
+     if exists!=1{return Err(bad("orphaned collection member"));}
+    }else if !txt.contains(owner.to_string().as_str()){return Err(bad("orphaned TXT collection member"));}
    }
   }
  }

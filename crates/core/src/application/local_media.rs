@@ -18,13 +18,35 @@ impl Library{
   let m=LocalMedia{id:Uuid::new_v4(),title,format,hash,bytes,position_ms:0,revision:0};
   s.publish_local(&hash,bytes,t)?;index.insert(&m)?;Ok(m)
  }
- fn check_series_owner(&self,kind:crate::local_media::SeriesKind,id:Uuid)->Result<()>{
+ pub(super) fn check_series_owner(&self,kind:crate::local_media::SeriesKind,id:Uuid)->Result<()>{
   use crate::local_media::SeriesKind;
   match kind{
    SeriesKind::Txt=>{self.db.get(&id.to_string())?;},
    SeriesKind::Media=>{if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}LocalIndex::open(&self.root)?.get(id)?;},
    SeriesKind::Audiobook=>{self.audiobook(id)?;},
   }Ok(())
+ }
+ pub fn collections(&self)->Result<Vec<crate::local_media::Collection>>{
+  if !self.root.join("local-media.db").try_exists()?{return Ok(Vec::new());}
+  LocalIndex::open(&self.root)?.collections()
+ }
+ pub fn create_collection(&self,name:&str)->Result<crate::local_media::Collection>{
+  let name=crate::local_media::collection_name(name)?;
+  MediaStore::open(&self.root,self.disk_policy)?;
+  LocalIndex::open(&self.root)?.create_collection(&name)
+ }
+ pub fn rename_collection(&self,id:Uuid,name:&str,expected:u64)->Result<crate::local_media::Collection>{
+  if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}
+  LocalIndex::open(&self.root)?.rename_collection(id,name,expected)
+ }
+ pub fn set_collection_member(&self,id:Uuid,member:crate::local_media::CollectionMember,present:bool,expected:u64)->Result<crate::local_media::Collection>{
+  if present{self.check_series_owner(member.kind,member.id)?;}
+  if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}
+  LocalIndex::open(&self.root)?.set_collection_member(id,member,present,expected)
+ }
+ pub fn delete_collection(&self,id:Uuid,expected:u64)->Result<()>{
+  if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}
+  LocalIndex::open(&self.root)?.delete_collection(id,expected)
  }
  pub fn catalog_tags(&self,kind:crate::local_media::SeriesKind,id:Uuid)->Result<crate::local_media::CatalogTags>{
   self.check_series_owner(kind,id)?;

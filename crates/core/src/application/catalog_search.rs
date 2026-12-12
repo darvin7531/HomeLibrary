@@ -14,9 +14,14 @@ fn needle(query: &str) -> Result<String> {
 
 fn contains(value: &str, query: &str) -> bool {
     // tag: is an explicit exact label filter, not a title substring.
-    !query.starts_with("tag:") && value.to_lowercase().contains(query)
+    !query.starts_with("collection:") && !query.starts_with("tag:") && value.to_lowercase().contains(query)
 }
 fn matches_tags(index:&LocalIndex,kind:SeriesKind,id:Uuid,q:&str)->Result<bool>{
+ if let Some(raw)=q.strip_prefix("collection:"){
+  let collection_id=Uuid::parse_str(raw).map_err(|_|Error::Invalid("invalid collection search ID".into()))?;
+  let collection=index.collection(collection_id)?;
+  return Ok(collection.members.iter().any(|m|m.kind==kind&&m.id==id));
+ }
  let tags=index.catalog_tags(kind,id)?;
  Ok(if let Some(tag)=q.strip_prefix("tag:"){tags.tags.iter().any(|t|t==tag)}else{tags.tags.iter().any(|t|t.contains(q))})
 }

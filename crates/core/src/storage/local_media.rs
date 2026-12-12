@@ -3,7 +3,8 @@ use crate::{Error,Result,local_media::{LocalMedia,LocalMediaPage,EbookCheckpoint
 use rusqlite::{Connection,OptionalExtension,params};
 use std::path::Path;
 use uuid::Uuid;
-pub(crate) struct LocalIndex(Connection);
+pub(crate) struct LocalIndex(pub(super) Connection);
+mod collections;
 fn row(r:&rusqlite::Row<'_>)->rusqlite::Result<LocalMedia>{
  let id:Vec<u8>=r.get(0)?;let format:String=r.get(2)?;let hash:Vec<u8>=r.get(3)?;
  let invalid=||rusqlite::Error::InvalidQuery;
@@ -27,7 +28,7 @@ impl LocalIndex{
       position_ms INTEGER NOT NULL DEFAULT 0 CHECK(position_ms>=0),revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
       UNIQUE(hash,format)) STRICT, WITHOUT ROWID;
       PRAGMA user_version=1; COMMIT;")?,
-   1|2|3|4|5|6|7|8|9=>{},_=>return Err(Error::Schema("local media index version".into()))
+   1|2|3|4|5|6|7|8|9|10=>{},_=>return Err(Error::Schema("local media index version".into()))
   }
   if version<2{
    c.execute_batch("BEGIN IMMEDIATE;
@@ -91,6 +92,14 @@ impl LocalIndex{
       id BLOB NOT NULL CHECK(length(id)=16),tags TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>0),
       PRIMARY KEY(kind,id)) STRICT, WITHOUT ROWID;
       PRAGMA user_version=9; COMMIT;")?;
+  }
+  if version<10{
+   c.execute_batch("BEGIN IMMEDIATE;
+      CREATE TABLE user_collection(id BLOB PRIMARY KEY CHECK(length(id)=16),name TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>0)) STRICT, WITHOUT ROWID;
+      CREATE TABLE collection_member(collection_id BLOB NOT NULL REFERENCES user_collection(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK(kind IN ('txt','media','audiobook')),id BLOB NOT NULL CHECK(length(id)=16),
+      PRIMARY KEY(collection_id,kind,id)) STRICT, WITHOUT ROWID;
+      PRAGMA user_version=10; COMMIT;")?;
   }
   c.pragma_update(None,"foreign_keys","ON")?;
   crate::storage::sync_dir(root)?;Ok(Self(c))
@@ -159,7 +168,7 @@ impl LocalIndex{
   if n!=1{return Err(Error::Integrity("media series changed".into()));}
   self.catalog_series(kind,id)
  }
- fn tags_kind(kind:SeriesKind)->&'static str{match kind{SeriesKind::Txt=>"txt",SeriesKind::Media=>"media",SeriesKind::Audiobook=>"audiobook"}}
+ pub(super) fn tags_kind(kind:SeriesKind)->&'static str{match kind{SeriesKind::Txt=>"txt",SeriesKind::Media=>"media",SeriesKind::Audiobook=>"audiobook"}}
  pub(crate) fn catalog_tags(&self,kind:SeriesKind,id:Uuid)->Result<CatalogTags>{
   let raw:Option<(String,i64)>=self.0.query_row("SELECT tags,revision FROM catalog_tags WHERE kind=?1 AND id=?2",params![Self::tags_kind(kind),id.as_bytes().as_slice()],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
   match raw{None=>Ok(CatalogTags::default()),Some((tags,rev))=>CatalogTags::decode(tags,u64::try_from(rev).map_err(|_|Error::Integrity("invalid tags revision".into()))?)}
@@ -380,7 +389,7 @@ mod audiobook_tests{
   let a=item("01",1,MediaFormat::Mp3);let b=item("02",2,MediaFormat::M4b);let pdf=item("PDF",3,MediaFormat::Pdf);
   index.insert(&a).unwrap();index.insert(&b).unwrap();index.insert(&pdf).unwrap();
   let saved=index.checkpoint(b.id,3456,0).unwrap();
-  index.0.execute_batch("DROP TABLE catalog_tags; DROP TABLE txt_series; DROP TABLE audiobook_series; DROP TABLE media_series; DROP TABLE archive_member; DROP TABLE archive_object; DROP TABLE audiobook_chapter; DROP TABLE audiobook; PRAGMA user_version=4;").unwrap();drop(index);
+  index.0.execute_batch("DROP TABLE collection_member; DROP TABLE user_collection; DROP TABLE catalog_tags; DROP TABLE txt_series; DROP TABLE audiobook_series; DROP TABLE media_series; DROP TABLE archive_member; DROP TABLE archive_object; DROP TABLE audiobook_chapter; DROP TABLE audiobook; PRAGMA user_version=4;").unwrap();drop(index);
   let mut index=LocalIndex::open(root.path()).unwrap();
   assert_eq!(index.get(b.id).unwrap(),saved);
   assert!(index.create_audiobook("Book".into(),vec![a.id,a.id]).is_err());
