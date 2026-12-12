@@ -37,3 +37,24 @@ pub(super) async fn activity_page(app:AppHandle,after:Option<CursorDto>)->Comman
   Ok(PageDto{entries:p.entries.into_iter().map(|e|EntryDto{session:e.session.into(),book:e.book.into()}).collect(),next:p.next.map(|a|CursorDto{opened_at:a.opened_at,id:a.id.to_string()})})
  }).await
 }
+
+#[derive(Serialize)]
+struct AudioEntryDto{
+ id:String,edition:String,title:String,group_id:Option<String>,group_title:Option<String>,
+ opened_at:u64,opened_offset:u64,duration_ms:u64,active_ms:u64,covered_ms:u64
+}
+#[derive(Serialize)]
+pub(super) struct AudioPageDto{entries:Vec<AudioEntryDto>,next:Option<CursorDto>}
+#[tauri::command]
+pub(super) async fn audio_activity_page(app:AppHandle,after:Option<CursorDto>)->CommandResult<AudioPageDto>{
+ let h=handle(&app);blocking(move||{
+  let after=after.map(|a|Uuid::parse_str(&a.id).map(|id|ActivityCursor{opened_at:a.opened_at,id})).transpose().map_err(err)?;
+  let p=h.audio_activity_page(after,32).map_err(err)?.wait().map_err(err)?;
+  Ok(AudioPageDto{entries:p.entries.into_iter().map(|e|AudioEntryDto{
+   id:e.activity.session.id.to_string(),edition:e.item.id.to_string(),title:e.item.title,
+   group_id:e.activity.group.map(|g|g.to_string()),group_title:e.group_title,
+   opened_at:e.activity.session.opened_at,opened_offset:e.activity.session.opened_offset,
+   duration_ms:e.activity.duration_ms,active_ms:e.activity.session.active_ms,covered_ms:e.activity.covered_ms()
+  }).collect(),next:p.next.map(|a|CursorDto{opened_at:a.opened_at,id:a.id.to_string()})})
+ }).await
+}
