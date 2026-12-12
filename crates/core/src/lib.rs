@@ -35,6 +35,7 @@ pub mod transfer;
 pub mod media;
 
 pub mod local_media;
+pub mod activity;
 pub mod archive;
 pub mod archive_zip;
 

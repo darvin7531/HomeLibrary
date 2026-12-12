@@ -9,6 +9,7 @@ pub(crate) mod ports;
 mod jobs;
 mod history;
 mod history_view;
+mod activity;
 pub use history_view::{LocalHistoryPage,LocalHistoryRun};
 mod enrollment;
 mod replication;
@@ -30,6 +31,7 @@ pub struct Library {
     startup_recovery: RecoveryReport,
     cas: Cas,
     checkpoint_cache: checkpoint::CheckpointCache<crate::storage::cas::FileStamp>,
+    active_txt_activity: Option<uuid::Uuid>,
     // Drop the database before releasing the process lock.
     _lock: RootLock,
 }
@@ -76,7 +78,7 @@ impl Library {
             marker.sync_all()?;
             crate::storage::sync_dir(root)?;
         }
-        let mut library = Self { root: canonical_root, db, disk_policy, startup_recovery: RecoveryReport::default(), cas, checkpoint_cache: checkpoint::CheckpointCache::default(), _lock: lock };
+        let mut library = Self { root: canonical_root, db, disk_policy, startup_recovery: RecoveryReport::default(), cas, checkpoint_cache: checkpoint::CheckpointCache::default(), active_txt_activity:None, _lock: lock };
         library.recover_imports()?;
         Ok(library)
     }

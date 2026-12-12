@@ -1,0 +1,75 @@
+//! Local observation summaries; not canonical signed journal evidence.
+use crate::{Book,Error,Result,history::Interval};
+use uuid::Uuid;
+pub const MAX_TXT_SESSIONS:usize=4096;
+pub const MAX_ACTIVITY_SPANS:usize=1024;
+const MAX_ACTIVE_MS:u64=7*24*60*60*1000;
+const MAX_SAMPLE_MS:u64=15_000;
+const MAX_SAMPLE_SPANS:usize=64;
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct TxtActivity{
+ pub id:Uuid,pub edition:Uuid,pub opened_at:u64,pub opened_offset:u64,
+ pub active_ms:u64,pub revision:u64,pub spans:Vec<Interval>,
+}
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct ActivitySample{pub expected_revision:u64,pub active_ms:u64,pub spans:Vec<Interval>}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct ActivityCursor{pub opened_at:u64,pub id:Uuid}
+#[derive(Debug,Clone)]
+pub struct ActivityEntry{pub session:TxtActivity,pub book:Book}
+#[derive(Debug,Clone)]
+pub struct ActivityPage{pub entries:Vec<ActivityEntry>,pub next:Option<ActivityCursor>}
+fn invalid(reason:&str)->Error{Error::Invalid(reason.into())}
+impl ActivitySample{
+ pub(crate) fn check(&self)->Result<()>{
+  if self.expected_revision>=i64::MAX as u64||self.active_ms==0||self.active_ms>MAX_SAMPLE_MS||self.spans.len()>MAX_SAMPLE_SPANS||
+   self.spans.iter().any(|s|s.start>=s.end||s.end>i64::MAX as u64){return Err(invalid("invalid activity sample"));}
+  Ok(())
+ }
+}
+impl TxtActivity{
+ pub(crate) fn check(&self)->Result<()>{
+  if self.id.is_nil()||self.edition.is_nil()||self.opened_at>i64::MAX as u64||self.opened_offset>i64::MAX as u64||
+   self.active_ms>MAX_ACTIVE_MS||self.revision>=i64::MAX as u64||self.spans.len()>MAX_ACTIVITY_SPANS||
+   self.spans.iter().any(|s|s.start>=s.end||s.end>i64::MAX as u64)||
+   self.spans.windows(2).any(|p|p[0].end>=p[1].start)||
+   (self.revision==0&&(self.active_ms!=0||!self.spans.is_empty()))||
+   (self.revision>0&&(self.active_ms<self.revision||self.active_ms>self.revision.saturating_mul(MAX_SAMPLE_MS))){
+   return Err(invalid("invalid TXT activity summary"));
+  }Ok(())
+ }
+ pub(crate) fn check_boundaries(&self,text:&str)->Result<()>{
+  self.check()?;
+  let boundary=|offset:u64|usize::try_from(offset).ok().is_some_and(|n|text.is_char_boundary(n));
+  if !boundary(self.opened_offset)||self.spans.iter().any(|s|!boundary(s.start)||!boundary(s.end)){return Err(invalid("activity offset not a verified UTF-8 boundary"));}
+  Ok(())
+ }
+ pub fn covered_bytes(&self)->u64{self.spans.iter().map(|s|s.end-s.start).sum()}
+ pub(crate) fn apply(mut self,sample:ActivitySample)->Result<Self>{
+  sample.check()?;self.check()?;
+  if sample.expected_revision!=self.revision{return Err(Error::Conflict{expected:sample.expected_revision as i64,actual:self.revision as i64});}
+  self.active_ms=self.active_ms.checked_add(sample.active_ms).ok_or_else(||invalid("activity duration exhausted"))?;
+  self.revision+=1;
+  self.spans.extend(sample.spans);self.spans.sort_unstable();
+  let mut merged:Vec<Interval>=Vec::new();
+  for s in self.spans{
+   if let Some(last)=merged.last_mut()&&s.start<=last.end{last.end=last.end.max(s.end);}
+   else{merged.push(s);}
+  }
+  self.spans=merged;self.check()?;Ok(self)
+ }
+ pub(crate) fn encode_spans(&self)->String{self.spans.iter().map(|s|format!("{}:{}",s.start,s.end)).collect::<Vec<_>>().join(",")}
+ pub(crate) fn decode_spans(raw:&str)->Result<Vec<Interval>>{
+  if raw.len()>MAX_ACTIVITY_SPANS*40{return Err(invalid("activity span encoding limit"));}
+  if raw.is_empty(){return Ok(Vec::new());}
+  let mut spans=Vec::new();
+  for part in raw.split(','){
+   if spans.len()==MAX_ACTIVITY_SPANS{return Err(invalid("activity span count limit"));}
+   let (a,b)=part.split_once(':').ok_or_else(||invalid("invalid activity span"))?;
+   let start=a.parse::<u64>().map_err(|_|invalid("invalid activity start"))?;
+   let end=b.parse::<u64>().map_err(|_|invalid("invalid activity end"))?;
+   if format!("{start}:{end}")!=part{return Err(invalid("noncanonical activity span"));}
+   spans.push(Interval{start,end});
+  }Ok(spans)
+ }
+}

@@ -18,7 +18,7 @@ fn connect(path:&Path)->Result<Connection>{
  let c=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
  c.pragma_update(None,"trusted_schema","OFF")?;
  let v:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
- if !matches!(v,5|6|7|8|9|10){return Err(Error::Schema("portable media backup requires local index v5 through v10".into()));}
+ if !matches!(v,5|6|7|8|9|10|11){return Err(Error::Schema("portable media backup requires local index v5 through v11".into()));}
  let series_tables:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name='media_series'",[],|r|r.get(0))?;
  if series_tables!=i64::from(v>=7){return Err(bad("series table/schema mismatch"));}
  for name in ["txt_series","audiobook_series"]{
@@ -31,6 +31,8 @@ fn connect(path:&Path)->Result<Connection>{
   let n:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name=?1",[name],|r|r.get(0))?;
   if n!=i64::from(v>=10){return Err(bad("collection table/schema mismatch"));}
  }
+ let activity:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name='txt_activity'",[],|r|r.get(0))?;
+ if activity!=i64::from(v>=11){return Err(bad("activity table/schema mismatch"));}
  Ok(c)
 }
 fn has_archives(c:&Connection)->Result<bool>{
@@ -54,11 +56,12 @@ pub(super) fn txt_series_only(path:&Path)->Result<bool>{
  let mut allowed=vec!["local_media","ebook_checkpoint","pdf_checkpoint","media_metadata","audiobook","audiobook_chapter","archive_object","archive_member","media_series","txt_series","audiobook_series"];
  if v>=9{allowed.push("catalog_tags");}
  if v>=10{allowed.extend(["user_collection","collection_member"]);}
+ if v>=11{allowed.push("txt_activity");}
  let mut q=c.prepare("SELECT name FROM sqlite_schema WHERE type IN ('table','view')")?;
  let names=q.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
  if names.len()!=allowed.len()||names.iter().any(|name|!allowed.contains(&name.as_str())){return Ok(false);}
  for table in allowed{
-  if table=="txt_series"||table=="user_collection"{continue;}
+  if table=="txt_series"||table=="user_collection"||table=="txt_activity"{continue;}
   if table=="collection_member"{
    let exists:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM collection_member WHERE kind!=\'txt\')",[],|r|r.get(0))?;
    if exists{return Ok(false);}continue;
@@ -212,6 +215,30 @@ pub(super) fn validate(path:&Path,entries:&Inventory,books:&[Book],allow_archive
      let exists:i64=c.query_row(&format!("SELECT count(*) FROM {table} WHERE id=?1"),[owner.as_bytes().as_slice()],|r|r.get(0))?;
      if exists!=1{return Err(bad("orphaned collection member"));}
     }else if !txt.contains(owner.to_string().as_str()){return Err(bad("orphaned TXT collection member"));}
+   }
+  }
+ }
+ {
+  let version:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
+  if version>=11{
+   use crate::{activity::MAX_TXT_SESSIONS,storage::local_media::activity::{activity_row,ACTIVITY_COLS}};
+   let owners:BTreeMap<_,_>=books.iter().map(|b|(b.edition_id.as_str(),b)).collect();
+   let mut q=c.prepare(&format!("SELECT {ACTIVITY_COLS} FROM txt_activity ORDER BY edition,id"))?;
+   let mut rows=q.query([])?;let mut sessions=0;
+   let mut cached:Option<(Uuid,String)>=None;
+   while let Some(r)=rows.next()?{
+    bounded(&mut count)?;sessions+=1;
+    if sessions>MAX_TXT_SESSIONS{return Err(bad("TXT session limit"));}
+    let session=activity_row(r)?;
+    let owner=session.edition.to_string();
+    let book=owners.get(owner.as_str()).ok_or_else(||bad("orphaned TXT activity"))?;
+    if cached.as_ref().is_none_or(|(id,_)|*id!=session.edition){
+     let root=path.parent().ok_or_else(||bad("snapshot root missing"))?;
+     let text=std::fs::read_to_string(root.join("objects").join(&book.hash))?;
+     if text.len() as i64!=book.bytes{return Err(bad("TXT activity coordinate length"));}
+     cached=Some((session.edition,text));
+    }
+    session.check_boundaries(&cached.as_ref().ok_or_else(||bad("missing TXT coordinate"))?.1)?;
    }
   }
  }
