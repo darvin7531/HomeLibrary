@@ -1,7 +1,7 @@
 //! Bounded local catalogue search; the cursor advances over scanned rows,
 //! including pages with no matches. No new index or schema is required.
 use super::Library;
-use crate::{BookCursor, BookPage, Error, Result, local_media::{LocalMediaPage, AudiobookPage}, storage::local_media::LocalIndex};
+use crate::{BookCursor, BookPage, Error, Result, local_media::{LocalMediaPage, AudiobookPage, SeriesKind}, storage::local_media::LocalIndex};
 use uuid::Uuid;
 
 fn needle(query: &str) -> Result<String> {
@@ -22,7 +22,17 @@ impl Library {
     pub fn search_txt_page(&self, query: &str, after: Option<&BookCursor>, limit: usize) -> Result<BookPage> {
         let q = needle(query)?;
         let mut page = self.list_page(after, limit)?;
-        page.books.retain(|book| contains(&book.title, &q));
+        if !self.root.join("local-media.db").try_exists()? {
+            page.books.retain(|book| contains(&book.title, &q));
+        } else {
+            let index = LocalIndex::open(&self.root)?;
+            let mut matches = Vec::new();
+            for book in page.books {
+                let id = Uuid::parse_str(&book.edition_id).map_err(|_|Error::Integrity("invalid TXT edition ID".into()))?;
+                if contains(&book.title,&q) || contains(&index.catalog_series(SeriesKind::Txt,id)?.series,&q) { matches.push(book); }
+            }
+            page.books=matches;
+        }
         Ok(page)
     }
 
@@ -46,7 +56,13 @@ impl Library {
     pub fn search_audiobook_page(&self, query: &str, after: Uuid, limit: usize) -> Result<AudiobookPage> {
         let q = needle(query)?;
         let mut page = self.audiobook_page(after, limit)?;
-        page.items.retain(|book| contains(&book.title, &q));
+        if page.items.is_empty(){return Ok(page);}
+        let index=LocalIndex::open(&self.root)?;
+        let mut matches=Vec::new();
+        for book in page.items {
+            if contains(&book.title,&q) || contains(&index.catalog_series(SeriesKind::Audiobook,book.id)?.series,&q) { matches.push(book); }
+        }
+        page.items=matches;
         Ok(page)
     }
 }

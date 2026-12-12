@@ -12,12 +12,10 @@ impl Library {
         if self.root.join("media-bookmarks.db").try_exists()?{
             return Err(crate::Error::Invalid("shared media bookmark backup not implemented; preserve complete root".into()));
         }
-        if local{
-            for name in ["enrollment.db",".enrollment-initialized"]{
-                if self.root.join(name).try_exists()?{
-                    return Err(crate::Error::Invalid("portable media backup of enrolled roots not implemented; preserve complete root".into()));
-                }
-            }
+        let enrolled=self.root.join("enrollment.db").try_exists()?||self.root.join(".enrollment-initialized").try_exists()?;
+        let txt_only=local&&enrolled&&backup::txt_series_only(&self.root)?;
+        if local&&enrolled&&!txt_only{
+            return Err(crate::Error::Invalid("portable media backup of enrolled roots not implemented; preserve complete root".into()));
         }
         let media=self.root.join("media");
         if media.try_exists()?{
@@ -29,7 +27,7 @@ impl Library {
                     ||!entry.file_type()?.is_dir(){
                     return Err(crate::Error::Integrity("unexpected media directory entry".into()));
                 }
-                if (!local||name!="objects")&&std::fs::read_dir(entry.path())?.next().is_some(){
+                if (!local||txt_only||name!="objects")&&std::fs::read_dir(entry.path())?.next().is_some(){
                     return Err(crate::Error::Invalid("unsupported shared or partial media backup; preserve complete root".into()));
                 }
             }

@@ -18,6 +18,31 @@ impl Library{
   let m=LocalMedia{id:Uuid::new_v4(),title,format,hash,bytes,position_ms:0,revision:0};
   s.publish_local(&hash,bytes,t)?;index.insert(&m)?;Ok(m)
  }
+ fn check_series_owner(&self,kind:crate::local_media::SeriesKind,id:Uuid)->Result<()>{
+  use crate::local_media::SeriesKind;
+  match kind{
+   SeriesKind::Txt=>{self.db.get(&id.to_string())?;},
+   SeriesKind::Media=>{if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}LocalIndex::open(&self.root)?.get(id)?;},
+   SeriesKind::Audiobook=>{self.audiobook(id)?;},
+  }Ok(())
+ }
+ pub fn catalog_series(&self,kind:crate::local_media::SeriesKind,id:Uuid)->Result<crate::local_media::MediaSeries>{
+  self.check_series_owner(kind,id)?;
+  if !self.root.join("local-media.db").try_exists()?{return Ok(crate::local_media::MediaSeries::default());}
+  LocalIndex::open(&self.root)?.catalog_series(kind,id)
+ }
+ pub fn save_catalog_series(&self,kind:crate::local_media::SeriesKind,id:Uuid,series:crate::local_media::MediaSeries)->Result<crate::local_media::MediaSeries>{
+  let series=series.checked()?;
+  self.check_series_owner(kind,id)?;
+  if !self.root.join("local-media.db").try_exists()?{
+   if series.revision!=0{return Err(Error::Conflict{expected:series.revision as i64,actual:0});}
+   if series==crate::local_media::MediaSeries::default(){return Ok(series);}
+  }
+  // TXT-only roots may not have a media store yet; create the same
+  // durable directory layout required by portable media snapshots.
+  MediaStore::open(&self.root,self.disk_policy)?;
+  LocalIndex::open(&self.root)?.save_catalog_series(kind,id,series)
+ }
  pub fn local_media_series(&self,id:Uuid)->Result<crate::local_media::MediaSeries>{
   if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(id.to_string()));}
   LocalIndex::open(&self.root)?.series(id)

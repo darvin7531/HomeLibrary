@@ -2,9 +2,9 @@
   import {onDestroy} from 'svelte';
   import {client,type Book,type Cursor,type MediaItem,type Audiobook,type PlatformCapabilities} from './client';
   import {nextMatchPage} from './catalog-search';
-  let {busy,audioBusy,platform,onBook,onMedia,onAudiobook,onEdit}:{
+  let {busy,audioBusy,platform,onBook,onMedia,onAudiobook,onEdit,onEditSeries}:{
     busy:boolean;audioBusy:boolean;platform:PlatformCapabilities|null;
-    onBook:(b:Book)=>void;onMedia:(m:MediaItem)=>void;onAudiobook:(b:Audiobook)=>void;onEdit:(m:MediaItem)=>void;
+    onBook:(b:Book)=>void;onMedia:(m:MediaItem)=>void;onAudiobook:(b:Audiobook)=>void;onEdit:(m:MediaItem)=>void;onEditSeries:(kind:'txt'|'audiobook',id:string,title:string)=>void;
   }=$props();
   let query=$state('');
   let applied=$state('');
@@ -59,7 +59,7 @@
     {#if loading}<p role="status">Поиск по библиотеке…</p>{/if}
     {#if !loading&&!error&&!books.length&&!media.length&&!groups.length&&!txtNext&&!mediaNext&&!groupNext}<p>Ничего не найдено.</p>{/if}
     {#each books as book (book.edition_id)}
-      <div class="audiobook-entry"><strong>{book.title} · TXT</strong><button class="secondary" disabled={busy} onclick={()=>onBook(book)}>Открыть</button></div>
+      <div class="audiobook-entry"><strong>{book.title} · TXT</strong><button class="secondary" disabled={busy} onclick={()=>onBook(book)}>Открыть</button><button class="secondary" disabled={busy} onclick={()=>onEditSeries('txt',book.edition_id,book.title)}>Серия</button></div>
     {/each}
     {#if txtNext}<button class="secondary" disabled={busy||loading} onclick={()=>void load('txt')}>Ещё TXT</button>{/if}
     {#each media as item (item.id)}
@@ -67,7 +67,7 @@
     {/each}
     {#if mediaNext}<button class="secondary" disabled={busy||loading} onclick={()=>void load('media')}>Ещё книги и аудиофайлы</button>{/if}
     {#each groups as book (book.id)}
-      <div class="audiobook-entry"><strong>{book.title} · {book.chapters.length} глав</strong><button class="secondary" disabled={busy||audioBusy||!platform?.audio} onclick={()=>onAudiobook(book)}>Продолжить</button></div>
+      <div class="audiobook-entry"><strong>{book.title} · {book.chapters.length} глав</strong><button class="secondary" disabled={busy||audioBusy||!platform?.audio} onclick={()=>onAudiobook(book)}>Продолжить</button><button class="secondary" disabled={busy} onclick={()=>onEditSeries('audiobook',book.id,book.title)}>Серия</button></div>
     {/each}
     {#if groupNext}<button class="secondary" disabled={busy||loading} onclick={()=>void load('groups')}>Ещё аудиокниги</button>{/if}
     {#if error}<button class="secondary" disabled={busy||loading} onclick={search}>Повторить поиск</button>{/if}

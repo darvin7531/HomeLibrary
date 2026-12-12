@@ -1,5 +1,5 @@
 //! Local media index is deliberately distinct from signed shared manifests.
-use crate::{Error,Result,local_media::{LocalMedia,LocalMediaPage,EbookCheckpoint,check_ebook,PdfCheckpoint,check_pdf,MediaMetadata,MediaSeries,validate_item,Audiobook,AudiobookPage,check_audiobook,MAX_AUDIOBOOK_PAGE},media::MediaFormat};
+use crate::{Error,Result,local_media::{LocalMedia,LocalMediaPage,EbookCheckpoint,check_ebook,PdfCheckpoint,check_pdf,MediaMetadata,MediaSeries,SeriesKind,validate_item,Audiobook,AudiobookPage,check_audiobook,MAX_AUDIOBOOK_PAGE},media::MediaFormat};
 use rusqlite::{Connection,OptionalExtension,params};
 use std::path::Path;
 use uuid::Uuid;
@@ -27,7 +27,7 @@ impl LocalIndex{
       position_ms INTEGER NOT NULL DEFAULT 0 CHECK(position_ms>=0),revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
       UNIQUE(hash,format)) STRICT, WITHOUT ROWID;
       PRAGMA user_version=1; COMMIT;")?,
-   1|2|3|4|5|6|7=>{},_=>return Err(Error::Schema("local media index version".into()))
+   1|2|3|4|5|6|7|8=>{},_=>return Err(Error::Schema("local media index version".into()))
   }
   if version<2{
    c.execute_batch("BEGIN IMMEDIATE;
@@ -75,6 +75,16 @@ impl LocalIndex{
       CHECK(series<>'' OR volume IS NULL)) STRICT, WITHOUT ROWID;
       PRAGMA user_version=7; COMMIT;")?;
   }
+  if version<8{
+   c.execute_batch("BEGIN IMMEDIATE;
+      CREATE TABLE txt_series(id BLOB PRIMARY KEY CHECK(length(id)=16),series TEXT NOT NULL,
+      volume INTEGER CHECK(volume BETWEEN 1 AND 100000),revision INTEGER NOT NULL CHECK(revision>0),
+      CHECK(series<>'' OR volume IS NULL)) STRICT, WITHOUT ROWID;
+      CREATE TABLE audiobook_series(id BLOB PRIMARY KEY REFERENCES audiobook(id),series TEXT NOT NULL,
+      volume INTEGER CHECK(volume BETWEEN 1 AND 100000),revision INTEGER NOT NULL CHECK(revision>0),
+      CHECK(series<>'' OR volume IS NULL)) STRICT, WITHOUT ROWID;
+      PRAGMA user_version=8; COMMIT;")?;
+  }
   c.pragma_update(None,"foreign_keys","ON")?;
   crate::storage::sync_dir(root)?;Ok(Self(c))
  }
@@ -110,7 +120,13 @@ impl LocalIndex{
  }
  pub(crate) fn series(&self,id:Uuid)->Result<MediaSeries>{
   self.get(id)?;
-  let old=self.0.query_row("SELECT series,volume,revision FROM media_series WHERE id=?1",[id.as_bytes().as_slice()],|r|
+  self.catalog_series(SeriesKind::Media,id)
+ }
+ // TXT owner is checked in Library against the main catalogue before use.
+ fn series_table(kind:SeriesKind)->&'static str{match kind{SeriesKind::Media=>"media_series",SeriesKind::Txt=>"txt_series",SeriesKind::Audiobook=>"audiobook_series"}}
+ pub(crate) fn catalog_series(&self,kind:SeriesKind,id:Uuid)->Result<MediaSeries>{
+  let table=Self::series_table(kind);
+  let old=self.0.query_row(&format!("SELECT series,volume,revision FROM {table} WHERE id=?1"),[id.as_bytes().as_slice()],|r|
    Ok(MediaSeries{series:r.get(0)?,volume:r.get(1)?,revision:u64::try_from(r.get::<_,i64>(2)?).map_err(|_|rusqlite::Error::InvalidQuery)?})).optional()?;
   match old{
    None=>Ok(MediaSeries::default()),
@@ -121,15 +137,20 @@ impl LocalIndex{
   }
  }
  pub(crate) fn save_series(&self,id:Uuid,desired:MediaSeries)->Result<MediaSeries>{
-  let desired=desired.checked()?;let old=self.series(id)?;
+  self.get(id)?;
+  self.save_catalog_series(SeriesKind::Media,id,desired)
+ }
+ pub(crate) fn save_catalog_series(&self,kind:SeriesKind,id:Uuid,desired:MediaSeries)->Result<MediaSeries>{
+  let desired=desired.checked()?;let old=self.catalog_series(kind,id)?;
+  let table=Self::series_table(kind);
   if old.revision!=desired.revision{return Err(Error::Conflict{expected:desired.revision as i64,actual:old.revision as i64});}
   if old==desired{return Ok(old);}
   if old.revision>=i64::MAX as u64-1{return Err(Error::Invalid("media series revision exhausted".into()));}
-  let n=self.0.execute("INSERT INTO media_series(id,series,volume,revision) VALUES(?1,?2,?3,1)
-   ON CONFLICT(id) DO UPDATE SET series=excluded.series,volume=excluded.volume,revision=media_series.revision+1
-   WHERE media_series.revision=?4",params![id.as_bytes().as_slice(),desired.series,desired.volume,desired.revision as i64])?;
+  let n=self.0.execute(&format!("INSERT INTO {table}(id,series,volume,revision) VALUES(?1,?2,?3,1)
+   ON CONFLICT(id) DO UPDATE SET series=excluded.series,volume=excluded.volume,revision={table}.revision+1
+   WHERE {table}.revision=?4"),params![id.as_bytes().as_slice(),desired.series,desired.volume,desired.revision as i64])?;
   if n!=1{return Err(Error::Integrity("media series changed".into()));}
-  self.series(id)
+  self.catalog_series(kind,id)
  }
  pub(crate) fn metadata(&self,id:Uuid)->Result<MediaMetadata>{
   let m=self.get(id)?;
@@ -336,7 +357,7 @@ mod audiobook_tests{
   let a=item("01",1,MediaFormat::Mp3);let b=item("02",2,MediaFormat::M4b);let pdf=item("PDF",3,MediaFormat::Pdf);
   index.insert(&a).unwrap();index.insert(&b).unwrap();index.insert(&pdf).unwrap();
   let saved=index.checkpoint(b.id,3456,0).unwrap();
-  index.0.execute_batch("DROP TABLE media_series; DROP TABLE archive_member; DROP TABLE archive_object; DROP TABLE audiobook_chapter; DROP TABLE audiobook; PRAGMA user_version=4;").unwrap();drop(index);
+  index.0.execute_batch("DROP TABLE txt_series; DROP TABLE audiobook_series; DROP TABLE media_series; DROP TABLE archive_member; DROP TABLE archive_object; DROP TABLE audiobook_chapter; DROP TABLE audiobook; PRAGMA user_version=4;").unwrap();drop(index);
   let mut index=LocalIndex::open(root.path()).unwrap();
   assert_eq!(index.get(b.id).unwrap(),saved);
   assert!(index.create_audiobook("Book".into(),vec![a.id,a.id]).is_err());

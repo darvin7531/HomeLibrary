@@ -30,6 +30,10 @@ impl Format{
 
 const MANIFEST: &str = "manifest.tsv";
 const BACKUP_MARKER: &str = ".backup";
+
+pub(crate) fn txt_series_only(root:&Path)->Result<bool>{
+ backup_media::txt_series_only(&root.join(backup_media::DB))
+}
 type Inventory = BTreeMap<String, (u64, String)>;
 
 fn regular(path: &Path) -> Result<()> {
@@ -544,7 +548,7 @@ mod portable_media_tests{
   assert!(!failed.join(MANIFEST).exists());assert!(Library::open(&failed).is_err());
   lib.import_local_media(&source).unwrap();
   let c=rusqlite::Connection::open(root.join(backup_media::DB)).unwrap();
-  c.pragma_update(None,"user_version",8).unwrap();drop(c);
+  c.pragma_update(None,"user_version",9).unwrap();drop(c);
   let failed=dir.path().join("unsupported");assert!(lib.backup(&failed).is_err());
   assert!(!failed.join(MANIFEST).exists());
  }
