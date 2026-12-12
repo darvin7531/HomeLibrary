@@ -5,7 +5,7 @@
   import NetworkPanel from './NetworkPanel.svelte';
   import PairingPanel from './PairingPanel.svelte';
   import SharedCatalogPanel from './SharedCatalogPanel.svelte';
-  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioImportBatch,type ArchiveImport,type ArchivePreview,type Audiobook,type AudioStatus,type EmbeddedChapters,type AudioAction,type Chapter,type PdfPage,type Metadata,type MediaSeries,type LocalIdentity,type PlatformCapabilities,type BackupLibraries,type BackupReport} from './client';
+  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioImportBatch,type ArchiveImport,type ArchivePreview,type Audiobook,type AudioStatus,type EmbeddedChapters,type AudioAction,type Chapter,type PdfPage,type Metadata,type MediaSeries,type SeriesKind,type LocalIdentity,type PlatformCapabilities,type BackupLibraries,type BackupReport} from './client';
   import {pageStarts,PAGE_CHARS,type PageStart} from './reader';
   import {readRecent,writeRecent,touchRecent,recentKey,type Recent} from './recent';
   import {DEFAULT_READER_SETTINGS,READER_FONTS,READER_WIDTHS,READER_SIZES,READER_SPACINGS,normalizeReaderSettings,readReaderSettings,writeReaderSettings,type ReaderSettings} from './reader-settings';
@@ -187,14 +187,17 @@
   function resetReaderSettings(){changeReaderSettings({...DEFAULT_READER_SETTINGS});}
   let pdf=$state<{id:string;title:string;data:PdfPage}|null>(null);
   let pdfJump=$state(1);
-  let edit=$state<{id:string;data:Metadata;series:MediaSeries}|null>(null);
+  let edit=$state<{id:string;kind:SeriesKind;title:string;data:Metadata|null;series:MediaSeries}|null>(null);
   let identity=$state<LocalIdentity|null>(null);
   function editMedia(item:MediaItem){void action(async()=>{
     const [data,series]=await Promise.all([client.mediaMetadata(item.id),client.mediaSeries(item.id)]);
-    edit={id:item.id,data,series};
+    edit={id:item.id,kind:'media',title:item.title,data,series};
+  });}
+  function editSeries(kind:'txt'|'audiobook',id:string,title:string){void action(async()=>{
+    edit={id,kind,title,data:null,series:await client.catalogSeries(kind,id)};
   });}
   function saveMetadata(){void action(async()=>{
-    if(!edit)return;
+    if(!edit||!edit.data)return;
     const id=edit.id;const data=await client.saveMediaMetadata(id,$state.snapshot(edit.data));
     media=media.map(m=>m.id===id?{...m,title:data.title}:m);
     recents=recents.map(r=>r.kind==='media'&&r.item.id===id?{kind:'media',item:{...r.item,title:data.title}}:r);
@@ -205,7 +208,7 @@
     const series=$state.snapshot(edit.series);
     if(series.volume!==null&&(!Number.isInteger(series.volume)||series.volume<1||series.volume>100000))throw new Error('Номер тома: целое число от 1 до 100000.');
     if(!series.series.trim()&&series.volume!==null)throw new Error('Для номера тома укажите серию.');
-    edit.series=await client.saveMediaSeries(edit.id,series);
+    edit.series=await client.saveCatalogSeries(edit.kind,edit.id,series);
     notice='Серия сохранена на этом устройстве. Повторите поиск для обновления выдачи.';
   });}
   let backupLibraries=$state<BackupLibraries|null>(null);
@@ -535,13 +538,15 @@
       {/if}
       {#if edit}
         <section class="details-panel metadata-panel" aria-label="Редактирование метаданных">
-          <h2>Сведения об издании</h2>
+          <h2>Сведения: {edit.title}</h2>
+          {#if edit.data}
           <form onsubmit={(e)=>{e.preventDefault();saveMetadata();}}>
             <label>Название <input required maxlength="1024" bind:value={edit.data.title} disabled={busy}/></label>
             <label>Автор <input maxlength="1024" bind:value={edit.data.author} disabled={busy}/></label>
             <label>Описание <textarea rows="5" maxlength="16384" bind:value={edit.data.description} disabled={busy}></textarea></label>
             <div class="import-actions"><button class="primary" type="submit" disabled={busy}>Сохранить сведения</button></div>
           </form>
+          {/if}
           <form onsubmit={(e)=>{e.preventDefault();saveSeries();}}>
             <h3>Серия и том</h3>
             <p>Локальные сведения, пока не передаются на другие устройства.</p>
@@ -551,7 +556,7 @@
           </form>
         </section>
       {/if}
-      <CatalogSearch {busy} {audioBusy} {platform} onBook={openBook} onMedia={openMedia} onAudiobook={openAudiobook} onEdit={editMedia}/>
+      <CatalogSearch {busy} {audioBusy} {platform} onBook={openBook} onMedia={openMedia} onAudiobook={openAudiobook} onEdit={editMedia} onEditSeries={editSeries}/>
       <div class="toolbar">
         <button class="secondary" disabled={busy} onclick={()=>void action(()=>load(true))}>Обновить</button>
       </div>
@@ -651,7 +656,7 @@
           {/if}
           {#each audiobooks as book (book.id)}
             <div class="audiobook-entry"><div><strong>{book.title}</strong><small>Глава {book.current+1} из {book.chapters.length} · {book.chapters[book.current].title}</small></div>
-              <button class="primary" disabled={busy||audioBusy} onclick={()=>openAudiobook(book)}>Продолжить</button>
+              <div><button class="primary" disabled={busy||audioBusy} onclick={()=>openAudiobook(book)}>Продолжить</button><button class="secondary" disabled={busy} onclick={()=>editSeries('audiobook',book.id,book.title)}>Серия</button></div>
             </div>
           {:else}<p>Сгруппируйте несколько аудиофайлов в одну книгу.</p>{/each}
           {#if audiobookCursor}<button class="secondary" disabled={busy} onclick={moreAudiobooks}>Ещё аудиокниги</button>{/if}
@@ -664,10 +669,10 @@
       {:else}
         <div class="grid">
           {#each visible as book (book.edition_id)}
-            <button class="book" disabled={busy} onclick={()=>openBook(book)}>
+            <div class="media-card"><button class="book" disabled={busy} onclick={()=>openBook(book)}>
               <div class="cover"><div class="cover-lines">▤</div><span>TXT</span></div>
               <div class="book-title">{book.title}</div><div class="book-meta">Текст · {size(book.bytes)}</div>
-            </button>
+            </button><button class="secondary media-edit" disabled={busy} onclick={()=>editSeries('txt',book.edition_id,book.title)}>Серия</button></div>
           {/each}
           {#each visibleMedia as item (item.id)}
             <div class="media-card">

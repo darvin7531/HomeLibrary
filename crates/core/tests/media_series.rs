@@ -43,7 +43,7 @@ fn legacy_v6_backup_restores_and_migrates_without_losing_metadata(){
  let metadata=lib.save_local_media_metadata(m.id,metadata).unwrap();
  drop(lib);
  let c=rusqlite::Connection::open(root.join("local-media.db")).unwrap();
- c.execute_batch("DROP TABLE media_series; PRAGMA user_version=6;").unwrap();drop(c);
+ c.execute_batch("DROP TABLE txt_series; DROP TABLE audiobook_series; DROP TABLE media_series; PRAGMA user_version=6;").unwrap();drop(c);
  let lib=Library::open(&root).unwrap();
  let backup=dir.path().join("legacy");let restored=dir.path().join("restored");
  lib.backup(&backup).unwrap();Library::restore_backup(&backup,&restored).unwrap();
@@ -60,4 +60,42 @@ fn legacy_v6_backup_restores_and_migrates_without_losing_metadata(){
  let before=copy.local_media_series(m.id).unwrap();
  assert!(copy.save_local_media_series(m.id,MediaSeries{series:"Other".into(),..before.clone()}).is_err());
  assert_eq!(copy.local_media_series(m.id).unwrap(),before);
+}
+
+#[test]
+fn txt_only_series_backup_and_group_series_are_separate(){
+ use homelibrary_core::local_media::SeriesKind;
+ let dir=tempfile::tempdir().unwrap();
+ let mut lib=Library::open(dir.path().join("live")).unwrap();
+ let p=dir.path().join("Text.txt");std::fs::write(&p,b"some text").unwrap();
+ let txt=lib.import_txt(p).unwrap();
+ let id=Uuid::parse_str(&txt.edition_id).unwrap();
+ let initial=lib.catalog_series(SeriesKind::Txt,id).unwrap();
+ assert_eq!(initial,MediaSeries::default());
+ assert!(!dir.path().join("live/local-media.db").exists());
+ let saved=lib.save_catalog_series(SeriesKind::Txt,id,MediaSeries{series:"Сказания".into(),volume:Some(1),revision:0}).unwrap();
+ assert!(lib.save_catalog_series(SeriesKind::Txt,id,initial).is_err());
+ assert!(lib.catalog_series(SeriesKind::Media,id).is_err());
+ assert!(lib.save_catalog_series(SeriesKind::Txt,Uuid::new_v4(),saved.clone()).is_err());
+ assert_eq!(lib.search_txt_page("СКАЗАНИЯ",None,64).unwrap().books,vec![txt.clone()]);
+ let backup=dir.path().join("txt-backup");let restored=dir.path().join("txt-copy");
+ lib.backup(&backup).unwrap();Library::restore_backup(&backup,&restored).unwrap();
+ assert_eq!(Library::open(&restored).unwrap().catalog_series(SeriesKind::Txt,id).unwrap(),saved);
+ let mut chapters=Vec::new();
+ for i in 0..2{
+  let p=dir.path().join(format!("{i}.mp3"));std::fs::write(&p,format!("audio {i}")).unwrap();
+  chapters.push(lib.import_local_media(&p).unwrap().id);
+ }
+ let book=lib.create_audiobook("Group".into(),chapters.clone()).unwrap();
+ let book=lib.select_audiobook_chapter(book.id,1,book.revision).unwrap();
+ let series=lib.save_catalog_series(SeriesKind::Audiobook,book.id,MediaSeries{series:"Сказания".into(),volume:Some(2),revision:0}).unwrap();
+ assert_eq!(lib.search_audiobook_page("сказания",Uuid::nil(),8).unwrap().items,vec![book.clone()]);
+ assert!(lib.catalog_series(SeriesKind::Audiobook,chapters[0]).is_err());
+ assert_eq!(lib.catalog_series(SeriesKind::Media,chapters[0]).unwrap(),MediaSeries::default());
+ let backup=dir.path().join("group-backup");let restored=dir.path().join("group-copy");
+ lib.backup(&backup).unwrap();Library::restore_backup(&backup,&restored).unwrap();
+ let copy=Library::open(&restored).unwrap();
+ assert_eq!(copy.catalog_series(SeriesKind::Audiobook,book.id).unwrap(),series);
+ assert_eq!(copy.audiobook(book.id).unwrap(),book);
+ assert_eq!(copy.catalog_series(SeriesKind::Txt,id).unwrap(),saved);
 }
