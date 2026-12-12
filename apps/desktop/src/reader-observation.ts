@@ -27,15 +27,17 @@ export function observe(state:ObservationState,blocks:readonly TextBlock[],visib
  if(!foreground||!Number.isFinite(elapsed)||elapsed<=0||elapsed>MAX_TICK_MS){state.visible.clear();return {activeMs:0,spans:[]};}
  const next=new Map<number,{ms:number;credited:boolean}>();
  const spans:Span[]=[];let stable=false;
- for(const b of blocks){
-  if(!visible.has(b.start)||!b.text.trim())continue;
+ const visibleBlocks=blocks.filter(b=>visible.has(b.start)&&b.text.trim());
+ const required=Math.max(3000,Math.ceil(visibleBlocks.reduce((sum,b)=>sum+b.chars,0)/25*1000));
+ for(const b of visibleBlocks){
   const previous=state.visible.get(b.start);
   const ms=(previous?.ms??0)+(previous?elapsed:0);
   let credited=previous?.credited??false;
   if(previous)stable=true;
   // Initial conservative heuristic: at least three seconds of stable
-  // visibility, with a size-dependent floor. Not proof of reading.
-  if(!credited&&ms>=Math.max(3000,Math.ceil(b.chars/25*1000))){
+  // visibility, with a floor based on all simultaneously visible text.
+  // Avoid crediting an entire large viewport after just three seconds.
+  if(!credited&&ms>=required){
    spans.push({start:b.start,end:b.end});credited=true;
   }
   next.set(b.start,{ms,credited});

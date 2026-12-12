@@ -4,12 +4,13 @@
  import {splitBlocks,observe,normalizeSpans,IDLE_MS,type Span,type ObservationState} from './reader-observation';
  let {session,text,offset,paused,onError}:{session:TxtActivity;text:string;offset:number;paused:boolean;onError:(message:string)=>void}=$props();
  let blocks=$derived(splitBlocks(text,offset));
- let container:HTMLSpanElement;
+ let container=$state<HTMLSpanElement|null>(null);
  const state:ObservationState={visible:new Map()};
  let revision=0,elapsed=0,spans:Span[]=[],saving=false,failed=false,stopped=false;
  let last=0,lastInput=0,lastOffset=-1,lastText='';
  function reset(){state.visible.clear();last=performance.now();}
  function input(){lastInput=performance.now();}
+ function scrolled(){input();reset();}
  function fullyVisible(el:HTMLElement):boolean{
   const rects=Array.from(el.getClientRects()).filter(r=>r.width>0&&r.height>0);
   if(!rects.length)return false;
@@ -43,7 +44,7 @@
  function tick(){
   const now=performance.now(),delta=now-last;last=now;
   if(lastOffset!==offset||lastText!==text){lastOffset=offset;lastText=text;state.visible.clear();return;}
-  if(failed||stopped||paused||document.visibilityState!=='visible'||!document.hasFocus()||now-lastInput>IDLE_MS||elapsed>=10_000){
+  if(!container||failed||stopped||paused||document.visibilityState!=='visible'||!document.hasFocus()||now-lastInput>IDLE_MS||elapsed>=10_000){
    state.visible.clear();return;
   }
   const visible=new Set<number>();
@@ -58,13 +59,15 @@
  }
  onMount(()=>{
   revision=session.revision;lastInput=performance.now();reset();
-  const events=['pointerdown','keydown','touchstart','scroll'] as const;
+  const events=['pointerdown','keydown','touchstart'] as const;
   for(const event of events)window.addEventListener(event,input,{capture:true,passive:true});
+  window.addEventListener('scroll',scrolled,{capture:true,passive:true});window.addEventListener('resize',reset);
   window.addEventListener('blur',reset);window.addEventListener('focus',reset);document.addEventListener('visibilitychange',reset);
   const timer=window.setInterval(tick,1000);
   return ()=>{
    stopped=true;clearInterval(timer);reset();
    for(const event of events)window.removeEventListener(event,input,true);
+   window.removeEventListener('scroll',scrolled,true);window.removeEventListener('resize',reset);
    window.removeEventListener('blur',reset);window.removeEventListener('focus',reset);document.removeEventListener('visibilitychange',reset);
    void flush();
   };

@@ -40,3 +40,20 @@ fn txt_activity_with_enrollment_marker_preserves_portable_backup(){
  db.execute("UPDATE txt_activity SET spans='0:99'",[]).unwrap();drop(db);
  assert!(lib.backup(dir.path().join("invalid")).is_err());
 }
+
+#[test]
+fn legacy_v10_snapshot_migrates_activity_without_touching_collections(){
+ let dir=tempfile::tempdir().unwrap();let root=dir.path().join("live");
+ let mut lib=Library::open(&root).unwrap();let p=dir.path().join("Book.txt");std::fs::write(&p,b"abc").unwrap();
+ let b=lib.import_txt(p).unwrap();let id=Uuid::parse_str(&b.edition_id).unwrap();
+ let collection=lib.create_collection("Old").unwrap();drop(lib);
+ let db=rusqlite::Connection::open(root.join("local-media.db")).unwrap();
+ db.execute_batch("DROP TABLE txt_activity; PRAGMA user_version=10;").unwrap();drop(db);
+ let lib=Library::open(&root).unwrap();let backup=dir.path().join("legacy");let restored=dir.path().join("restored");
+ lib.backup(&backup).unwrap();Library::restore_backup(&backup,&restored).unwrap();
+ let mut copy=Library::open(&restored).unwrap();
+ assert!(copy.txt_activity_page(None,32).unwrap().entries.is_empty());
+ assert_eq!(copy.collections().unwrap(),vec![collection.clone()]);
+ copy.start_txt_activity(id,0,0).unwrap();
+ assert_eq!(copy.collections().unwrap(),vec![collection]);
+}

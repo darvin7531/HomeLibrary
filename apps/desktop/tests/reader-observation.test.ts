@@ -22,3 +22,11 @@ test('only stable fully visible ranges become observations; time and union diffe
  assert.deepEqual(observe(state,blocks,new Set([0,8]),1000,true),{activeMs:1000,spans:[]});
  assert.deepEqual(normalizeSpans([{start:0,end:4},{start:3,end:6},{start:8,end:12}]),[{start:0,end:6},{start:8,end:12}]);
 });
+
+test('large simultaneous viewport requires proportionate dwell',()=>{
+ const blocks=splitBlocks('x'.repeat(250),0,50);
+ const state:ObservationState={visible:new Map()};
+ const visible=new Set(blocks.map(b=>b.start));
+ for(let i=0;i<10;i++)assert.equal(observe(state,blocks,visible,1000,true).spans.length,0);
+ assert.deepEqual(observe(state,blocks,visible,1000,true).spans,[{start:0,end:250}]);
+});
