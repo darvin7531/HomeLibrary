@@ -5,10 +5,10 @@
  let {session,text,offset,paused,onError}:{session:TxtActivity;text:string;offset:number;paused:boolean;onError:(message:string)=>void}=$props();
  let blocks=$derived(splitBlocks(text,offset));
  let container=$state<HTMLSpanElement|null>(null);
- const state:ObservationState={visible:new Map()};
+ const observation:ObservationState={visible:new Map()};
  let revision=0,elapsed=0,spans:Span[]=[],saving=false,failed=false,stopped=false;
  let last=0,lastInput=0,lastOffset=-1,lastText='';
- function reset(){state.visible.clear();last=performance.now();}
+ function reset(){observation.visible.clear();last=performance.now();}
  function input(){lastInput=performance.now();}
  function scrolled(){input();reset();}
  function fullyVisible(el:HTMLElement):boolean{
@@ -43,15 +43,15 @@
  }
  function tick(){
   const now=performance.now(),delta=now-last;last=now;
-  if(lastOffset!==offset||lastText!==text){lastOffset=offset;lastText=text;state.visible.clear();return;}
+  if(lastOffset!==offset||lastText!==text){lastOffset=offset;lastText=text;observation.visible.clear();return;}
   if(!container||failed||stopped||paused||document.visibilityState!=='visible'||!document.hasFocus()||now-lastInput>IDLE_MS||elapsed>=10_000){
-   state.visible.clear();return;
+   observation.visible.clear();return;
   }
   const visible=new Set<number>();
   for(const el of container.querySelectorAll<HTMLElement>('[data-observed-start]')){
    if(fullyVisible(el))visible.add(Number(el.dataset.observedStart));
   }
-  const observed=observe(state,blocks,visible,delta,true);
+  const observed=observe(observation,blocks,visible,delta,true);
   elapsed+=observed.activeMs;
   spans=normalizeSpans([...spans,...observed.spans]);
   if(spans.length>64){failed=true;elapsed=0;spans=[];onError('Запись истории остановлена: слишком много раздельных участков.');return;}
