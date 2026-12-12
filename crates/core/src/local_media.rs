@@ -94,3 +94,7 @@ impl MediaSeries {
         Ok(self)
     }
 }
+
+/// The three independent local catalogue identity namespaces.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum SeriesKind { Media, Txt, Audiobook }

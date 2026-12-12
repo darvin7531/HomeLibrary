@@ -18,9 +18,13 @@ fn connect(path:&Path)->Result<Connection>{
  let c=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
  c.pragma_update(None,"trusted_schema","OFF")?;
  let v:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
- if !matches!(v,5|6|7){return Err(Error::Schema("portable media backup requires local index v5, v6 or v7".into()));}
+ if !matches!(v,5|6|7|8){return Err(Error::Schema("portable media backup requires local index v5 through v8".into()));}
  let series_tables:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name='media_series'",[],|r|r.get(0))?;
- if series_tables!=i64::from(v==7){return Err(bad("series table/schema mismatch"));}
+ if series_tables!=i64::from(v>=7){return Err(bad("series table/schema mismatch"));}
+ for name in ["txt_series","audiobook_series"]{
+  let n:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name=?1",[name],|r|r.get(0))?;
+  if n!=i64::from(v==8){return Err(bad("catalog series table/schema mismatch"));}
+ }
  Ok(c)
 }
 fn has_archives(c:&Connection)->Result<bool>{
@@ -99,7 +103,7 @@ pub(super) fn validate(path:&Path,entries:&Inventory,books:&[Book],allow_archive
  }
  {
   let version:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
-  if version==7{
+  if version>=7{
    let mut q=c.prepare("SELECT x.series,x.volume,x.revision,m.id FROM media_series x LEFT JOIN local_media m ON m.id=x.id")?;
    let mut rows=q.query([])?;
    while let Some(r)=rows.next()?{
@@ -108,6 +112,26 @@ pub(super) fn validate(path:&Path,entries:&Inventory,books:&[Book],allow_archive
     if owner.is_none(){return Err(bad("orphaned series"));}
     let value=MediaSeries{series:r.get(0)?,volume:r.get(1)?,revision:number(r.get(2)?)?};
     if value.revision==0||value.clone().checked()?!=value{return Err(bad("noncanonical series"));}
+   }
+  }
+ }
+ {
+  let version:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
+  if version==8{
+   let txt:HashSet<&str>=books.iter().map(|b|b.edition_id.as_str()).collect();
+   for (table,group) in [("txt_series",false),("audiobook_series",true)]{
+    let mut q=c.prepare(&format!("SELECT id,series,volume,revision FROM {table}"))?;
+    let mut rows=q.query([])?;
+    while let Some(r)=rows.next()?{
+     bounded(&mut count)?;
+     let owner=id(r.get(0)?)?;
+     if group{
+      let exists:i64=c.query_row("SELECT count(*) FROM audiobook WHERE id=?1",[owner.as_bytes().as_slice()],|r|r.get(0))?;
+      if exists!=1{return Err(bad("orphaned audiobook series"));}
+     }else if !txt.contains(owner.to_string().as_str()){return Err(bad("orphaned TXT series"));}
+     let value=MediaSeries{series:r.get(1)?,volume:r.get(2)?,revision:number(r.get(3)?)?};
+     if value.revision==0||value.clone().checked()?!=value{return Err(bad("noncanonical catalogue series"));}
+    }
    }
   }
  }
