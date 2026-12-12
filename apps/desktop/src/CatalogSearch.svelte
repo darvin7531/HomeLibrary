@@ -2,8 +2,9 @@
   import {onDestroy} from 'svelte';
   import {client,type Book,type Cursor,type MediaItem,type Audiobook,type PlatformCapabilities} from './client';
   import {nextMatchPage} from './catalog-search';
-  let {busy,audioBusy,platform,onBook,onMedia,onAudiobook,onEdit,onEditSeries}:{
+  let {busy,audioBusy,platform,onBook,onMedia,onAudiobook,onEdit,onEditSeries,collectionQuery}:{
     busy:boolean;audioBusy:boolean;platform:PlatformCapabilities|null;
+    collectionQuery:{id:string;name:string;serial:number}|null;
     onBook:(b:Book)=>void;onMedia:(m:MediaItem)=>void;onAudiobook:(b:Audiobook)=>void;onEdit:(m:MediaItem)=>void;onEditSeries:(kind:'txt'|'audiobook',id:string,title:string)=>void;
   }=$props();
   let query=$state('');
@@ -12,9 +13,18 @@
   let txtNext=$state<Cursor|null>(null),mediaNext=$state<string|null>(null),groupNext=$state<string|null>(null);
   let loading=$state(false),error=$state('');
   let generation=0;
+  let lastCollectionSerial=0;
+  let collectionName=$state('');
+  $effect(()=>{
+    const request=collectionQuery;
+    if(request&&request.serial!==lastCollectionSerial){
+      lastCollectionSerial=request.serial;
+      query='collection:'+request.id;search(request.name);
+    }
+  });
   onDestroy(()=>{generation++;});
   function clear(){
-    generation++;applied='';books=[];media=[];groups=[];
+    generation++;applied='';collectionName='';books=[];media=[];groups=[];
     txtNext=null;mediaNext=null;groupNext=null;loading=false;error='';
   }
   async function load(kind:'all'|'txt'|'media'|'groups'){
@@ -39,11 +49,11 @@
     }catch(e){if(current())error=String(e);}
     finally{if(current())loading=false;}
   }
-  function search(){
+  function search(name=''){
     const q=query.trim();clear();
     if(!q)return;
     if(new TextEncoder().encode(q).length>1024){error='Запрос слишком длинный.';return;}
-    applied=q;void load('all');
+    applied=q;collectionName=name;void load('all');
   }
 </script>
 
@@ -56,7 +66,7 @@
   <p>Для точного поиска по тегу: tag:фэнтези.</p>
   {#if error}<p role="alert">{error}</p>{/if}
   {#if applied}
-    <div class="section-title"><h2>Результаты: {applied}</h2><span>{books.length+media.length+groups.length}</span></div>
+    <div class="section-title"><h2>Результаты: {collectionName||applied}</h2><span>{books.length+media.length+groups.length}</span></div>
     {#if loading}<p role="status">Поиск по библиотеке…</p>{/if}
     {#if !loading&&!error&&!books.length&&!media.length&&!groups.length&&!txtNext&&!mediaNext&&!groupNext}<p>Ничего не найдено.</p>{/if}
     {#each books as book (book.edition_id)}
@@ -71,6 +81,6 @@
       <div class="audiobook-entry"><strong>{book.title} · {book.chapters.length} глав</strong><button class="secondary" disabled={busy||audioBusy||!platform?.audio} onclick={()=>onAudiobook(book)}>Продолжить</button><button class="secondary" disabled={busy} onclick={()=>onEditSeries('audiobook',book.id,book.title)}>Сведения</button></div>
     {/each}
     {#if groupNext}<button class="secondary" disabled={busy||loading} onclick={()=>void load('groups')}>Ещё аудиокниги</button>{/if}
-    {#if error}<button class="secondary" disabled={busy||loading} onclick={search}>Повторить поиск</button>{/if}
+    {#if error}<button class="secondary" disabled={busy||loading} onclick={()=>search(collectionName)}>Повторить поиск</button>{/if}
   {/if}
 </section>

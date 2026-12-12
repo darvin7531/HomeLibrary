@@ -2,6 +2,7 @@
   import {onMount} from 'svelte';
   import {AUDIO_SPEEDS,SLEEP_MINUTES,SKIP_SECONDS,DEFAULT_AUDIO_PREFERENCES,readAudioPreferences,writeAudioPreferences,normalizeAudioPreferences,skipTarget,type AudioPreferences} from './audio-preferences';
   import CatalogSearch from './CatalogSearch.svelte';
+  import CollectionsPanel from './CollectionsPanel.svelte';
   import NetworkPanel from './NetworkPanel.svelte';
   import PairingPanel from './PairingPanel.svelte';
   import SharedCatalogPanel from './SharedCatalogPanel.svelte';
@@ -219,6 +220,11 @@
     edit.tags=saved;edit.tagDraft=saved.tags.join(', ');
     notice='Теги сохранены на этом устройстве. Для точного поиска введите tag:тег.';
   });}
+  let collectionRefresh=$state(0);
+  let collectionQuery=$state<{id:string;name:string;serial:number}|null>(null);
+  function browseCollection(id:string,name:string){
+    collectionQuery={id,name,serial:(collectionQuery?.serial??0)+1};
+  }
   let backupLibraries=$state<BackupLibraries|null>(null);
   let backupReport=$state<BackupReport|null>(null);
   let backupSelection=$state('');
@@ -569,9 +575,11 @@
             {#if edit.tags.tags.length}<p>Сохранено: {edit.tags.tags.map(t=>'#'+t).join(' · ')}</p>{/if}
             <div class="import-actions"><button class="primary" type="submit" disabled={busy}>Сохранить теги</button><button class="secondary" type="button" disabled={busy} onclick={()=>edit=null}>Закрыть</button></div>
           </form>
+          {#key edit.kind+':'+edit.id}<CollectionsPanel {busy} member={{kind:edit.kind,id:edit.id}} refresh={collectionRefresh} onChange={()=>collectionRefresh++}/>{/key}
         </section>
       {/if}
-      <CatalogSearch {busy} {audioBusy} {platform} onBook={openBook} onMedia={openMedia} onAudiobook={openAudiobook} onEdit={editMedia} onEditSeries={editSeries}/>
+      <CollectionsPanel {busy} refresh={collectionRefresh} onChange={()=>collectionRefresh++} onBrowse={browseCollection}/>
+      <CatalogSearch {busy} {audioBusy} {platform} onBook={openBook} onMedia={openMedia} onAudiobook={openAudiobook} onEdit={editMedia} onEditSeries={editSeries} {collectionQuery}/>
       <div class="toolbar">
         <button class="secondary" disabled={busy} onclick={()=>void action(()=>load(true))}>Обновить</button>
       </div>
