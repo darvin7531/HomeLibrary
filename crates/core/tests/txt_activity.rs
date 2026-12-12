@@ -48,7 +48,7 @@ fn legacy_v10_snapshot_migrates_activity_without_touching_collections(){
  let b=lib.import_txt(p).unwrap();let id=Uuid::parse_str(&b.edition_id).unwrap();
  let collection=lib.create_collection("Old").unwrap();drop(lib);
  let db=rusqlite::Connection::open(root.join("local-media.db")).unwrap();
- db.execute_batch("DROP TABLE txt_activity; PRAGMA user_version=10;").unwrap();drop(db);
+ db.execute_batch("DROP TABLE audio_activity; DROP TABLE txt_activity; PRAGMA user_version=10;").unwrap();drop(db);
  let lib=Library::open(&root).unwrap();let backup=dir.path().join("legacy");let restored=dir.path().join("restored");
  lib.backup(&backup).unwrap();Library::restore_backup(&backup,&restored).unwrap();
  let mut copy=Library::open(&restored).unwrap();

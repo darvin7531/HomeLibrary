@@ -45,6 +45,20 @@ pub extern "system" fn Java_ru_vernoda_homelibrary_nativeaudio_AudioCheckpoint_s
  if checkpoint(&token,sequence as u64,position as u64,duration as u64).is_ok(){jni::sys::JNI_TRUE}else{jni::sys::JNI_FALSE}
 }
 
+// Separate observation sequence, never used to advance a checkpoint.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ru_vernoda_homelibrary_nativeaudio_AudioCheckpoint_observe(
+ mut env:jni::JNIEnv<'_>,_:jni::objects::JObject<'_>,token:jni::objects::JString<'_>,
+ sequence:jni::sys::jlong,start:jni::sys::jlong,end:jni::sys::jlong,duration:jni::sys::jlong,elapsed:jni::sys::jlong,speed:jni::sys::jlong
+)->jni::sys::jboolean{
+ if sequence<=0||start<0||end<=start||duration<=0||elapsed<=0||speed<=0{return jni::sys::JNI_FALSE;}
+ let Ok(s)=env.get_string(&token)else{return jni::sys::JNI_FALSE;};let token:String=s.into();
+ let Ok(mut slot)=ACTIVE.lock()else{return jni::sys::JNI_FALSE;};
+ let Some(a)=slot.as_mut()else{return jni::sys::JNI_FALSE;};
+ let interval=homelibrary_core::activity::PlayedInterval{start:start as u64,end:end as u64,elapsed_ms:elapsed as u64,speed_percent:speed as u64};
+ if a.observe(&token,sequence as u64,duration as u64,interval).is_ok(){jni::sys::JNI_TRUE}else{jni::sys::JNI_FALSE}
+}
+
 // Called from the service's checkpoint worker, never the main looper.
 // The service fences all foreground commands while the transition is active.
 fn next_chapter(token:&str,sequence:u64,duration:u64)->CommandResult<[String;5]>{
@@ -58,7 +72,7 @@ fn next_chapter(token:&str,sequence:u64,duration:u64)->CommandResult<[String;5]>
  let path=path.to_str().ok_or("non-UTF-8 audio path")?.to_owned();
  let key=Uuid::new_v4().to_string();
  let result=[path,item.title.clone(),key.clone(),item.position_ms.to_string(),next.has_next().to_string()];
- *a=Active{token:key,item,handle:a.handle.clone(),sequence:0,group:Some(next),progress:a.progress.clone()};
+ *a=Active{token:key,item,handle:a.handle.clone(),sequence:0,group:Some(next),progress:a.progress.clone(),activity:crate::audio_observation::Recorder::new(),activity_sequence:0};
  Ok(result)
 }
 #[unsafe(no_mangle)]
@@ -141,7 +155,7 @@ fn open_source(app:&AppHandle,h:homelibrary_core::RuntimeHandle,item:homelibrary
  let title=item.title.clone();let position=item.position_ms;
  let path=path.to_str().ok_or("non-UTF-8 audio path")?;
  let has_next=group.as_ref().is_some_and(GroupCursor::has_next);
- *ACTIVE.lock().map_err(|_|"audio state unavailable")?=Some(Active{token:token.clone(),item,handle:h,sequence:0,group,progress:Some(app.state::<crate::Desktop>().progress.queue())});
+ *ACTIVE.lock().map_err(|_|"audio state unavailable")?=Some(Active{token:token.clone(),item,handle:h,sequence:0,group,progress:Some(app.state::<crate::Desktop>().progress.queue()),activity:crate::audio_observation::Recorder::new(),activity_sequence:0});
  let result=app.state::<AndroidAudio>().0.run_mobile_plugin::<Native>("open",Open{path,title:&title,token:&token,position,has_next,speed_percent:speed,sleep_remaining_ms:sleep}).map_err(err)
   .and_then(|n|ingest(n,true));
  if result.is_err(){

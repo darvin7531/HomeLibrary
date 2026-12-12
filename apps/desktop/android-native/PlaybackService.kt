@@ -25,6 +25,7 @@ import app.tauri.plugin.JSObject
 object AudioCheckpoint {
     external fun save(token: String, sequence: Long, position: Long, duration: Long): Boolean
     external fun next(token: String, sequence: Long, duration: Long): Array<String>?
+    external fun observe(token: String, sequence: Long, start: Long, end: Long, duration: Long, elapsed: Long, speed: Long): Boolean
 }
 
 class PlaybackService : MediaSessionService() {
@@ -44,6 +45,10 @@ class PlaybackService : MediaSessionService() {
     private var destroyed = false
     internal fun hasSelection(): Boolean = token != null && !destroyed
     private var sequence = 0L
+    private var observationSequence = 0L
+    private data class Observation(val token: String, val at: Long, val position: Long, val duration: Long, val speed: Long)
+    private var observation: Observation? = null
+    private val observing = AtomicBoolean(false)
     private var lastError: String? = null
     private var sleepDeadline: Long? = null
     private val saving = AtomicBoolean(false)
@@ -54,6 +59,7 @@ class PlaybackService : MediaSessionService() {
     private val tick = object : Runnable {
         override fun run() {
             expireSleep()
+            observePlayback()
             if (!transitioning && (player.isPlaying || dirty)) enqueueCheckpoint()
             handler.postDelayed(this, 2500)
         }
@@ -68,19 +74,23 @@ class PlaybackService : MediaSessionService() {
         player.setHandleAudioBecomingNoisy(true)
         player.setWakeMode(C.WAKE_MODE_LOCAL)
         player.addListener(object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) { dirty = true; enqueueCheckpoint() }
+            override fun onIsPlayingChanged(isPlaying: Boolean) { observation = null; dirty = true; enqueueCheckpoint() }
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                observation = null
                 dirty = true
                 enqueueCheckpoint()
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
+                observation = null
                 dirty = true
                 if (playbackState == Player.STATE_ENDED) {
                     // Defer until the current Media3 event has completed.
                     handler.post { advanceIfEnded() }
                 } else enqueueCheckpoint()
             }
+            override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) { observation = null }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                observation = null
                 lastError = error.errorCodeName
                 dirty = true
             }
@@ -118,6 +128,34 @@ class PlaybackService : MediaSessionService() {
             player.pause()
             dirty = true
             enqueueCheckpoint()
+        }
+    }
+
+    // Native clock includes screen-off playback. Reset on every Media3
+    // discontinuity/state/rate change, including external transport controls.
+    // One observation in flight; on congestion drop evidence, never bridge it.
+    private fun observePlayback() {
+        val key = token
+        if (key == null || destroyed || transitioning || !player.isPlaying ||
+            player.currentMediaItem?.mediaId != key || player.duration <= 0 ||
+            player.currentPosition !in 0..player.duration) {
+            observation = null
+            return
+        }
+        val current = Observation(key, SystemClock.elapsedRealtime(), player.currentPosition,
+            player.duration, (player.playbackParameters.speed * 100f).toLong())
+        val previous = observation
+        observation = current
+        if (previous == null || previous.token != key || previous.duration != current.duration ||
+            previous.speed != current.speed) return
+        val elapsed = current.at - previous.at
+        val delta = current.position - previous.position
+        if (elapsed !in 100L..4000L || delta <= 0 || !observing.compareAndSet(false, true)) return
+        val seq = ++observationSequence
+        checkpointWorker.execute {
+            try { AudioCheckpoint.observe(key, seq, previous.position, current.position, current.duration, elapsed, current.speed) }
+            catch (_: Exception) {} catch (_: LinkageError) {}
+            finally { observing.set(false) }
         }
     }
 
@@ -214,6 +252,8 @@ class PlaybackService : MediaSessionService() {
         player.pause()
         player.clearMediaItems()
         sequence = 0
+        observationSequence = 0
+        observation = null
         pending = null
         lastError = null
         hasNext = next
@@ -230,14 +270,16 @@ class PlaybackService : MediaSessionService() {
         if (action != "status" && action != "pause" && action != "close" && lastError != null)
             throw IllegalStateException(lastError)
         when (action) {
-            "play" -> { if (player.playbackState == Player.STATE_ENDED) player.seekTo(0); player.play() }
-            "pause", "close" -> player.pause()
+            "play" -> { observation = null; if (player.playbackState == Player.STATE_ENDED) player.seekTo(0); player.play() }
+            "pause", "close" -> { observation = null; player.pause() }
             "seek" -> {
                 require(player.duration > 0 && position in 0..player.duration)
+                observation = null
                 player.seekTo(position)
             }
             "speed" -> {
                 require(position in listOf(50L, 75L, 100L, 125L, 150L, 175L, 200L, 250L, 300L))
+                observation = null
                 player.playbackParameters = PlaybackParameters(position.toFloat() / 100f, 1f)
             }
             "sleep" -> setSleep(position)

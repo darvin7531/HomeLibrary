@@ -7,9 +7,9 @@ use serde::Serialize;
 use tauri::{AppHandle,Manager};
 use uuid::Uuid;
 use std::{sync::{Arc,atomic::{AtomicBool,Ordering}},thread,time::{Duration,Instant}};
-use crate::{audio_controls,audio_group::{self,GroupCursor}};
+use crate::{audio_controls,audio_group::{self,GroupCursor},audio_observation::{Recorder,Sampler}};
 
-pub(super) struct Player {pipeline:gst::Pipeline,item:LocalMedia,playing:bool,ended:bool,speed_percent:u64,sleep_deadline:Option<Instant>,group:Option<GroupCursor>,advance_pending:bool,advance_error:Option<String>}
+pub(super) struct Player {pipeline:gst::Pipeline,item:LocalMedia,playing:bool,ended:bool,speed_percent:u64,sleep_deadline:Option<Instant>,group:Option<GroupCursor>,advance_pending:bool,advance_error:Option<String>,activity:Recorder,sampler:Sampler,observation_clock:Instant}
 impl Drop for Player{fn drop(&mut self){let _=self.pipeline.set_state(gst::State::Null);}}
 #[derive(Serialize)]
 pub(super) struct AudioStatus{id:String,title:String,position_ms:u64,duration_ms:Option<u64>,playing:bool,ended:bool,speed_percent:u64,sleep_remaining_ms:Option<u64>,group:Option<GroupCursor>}
@@ -26,7 +26,7 @@ impl Player{
    .map_err(err)?.downcast::<gst::Pipeline>().map_err(|_|"audio pipeline not created".to_string())?;
   let source=pipeline.by_name("source").ok_or("missing audio source")?;
   source.set_property("location",path.to_str().ok_or("non-UTF-8 media path")?);
-  let p=Self{pipeline,item,playing:false,ended:false,speed_percent:100,sleep_deadline:None,group:None,advance_pending:false,advance_error:None};
+  let p=Self{pipeline,item,playing:false,ended:false,speed_percent:100,sleep_deadline:None,group:None,advance_pending:false,advance_error:None,activity:Recorder::new(),sampler:Sampler::new(),observation_clock:Instant::now()};
   p.pipeline.set_state(gst::State::Paused).map_err(err)?;
   let (result,state,_)=p.pipeline.state(gst::ClockTime::from_seconds(8));
   result.map_err(err)?;
@@ -49,6 +49,7 @@ impl Player{
    gst::SeekType::Set,gst::ClockTime::from_mseconds(ms),gst::SeekType::None,gst::ClockTime::NONE).map_err(err)
  }
  fn set_speed(&mut self,percent:u64)->CommandResult<()>{
+  self.sampler.reset();
   if percent==self.speed_percent{return Ok(());}
   let ms=self.position().ok_or("audio position unavailable")?;
   self.seek_rate(ms,percent)?;
@@ -64,7 +65,7 @@ impl Player{
  fn expire_sleep(&mut self,h:&RuntimeHandle,progress:&crate::auto_progress::AutoProgress)->CommandResult<()>{
   if self.sleep_deadline.is_some_and(|d|Instant::now()>=d){
    self.pipeline.set_state(gst::State::Paused).map_err(err)?;
-   self.playing=false;self.sleep_deadline=None;self.advance_pending=false;
+   self.sampler.reset();self.playing=false;self.sleep_deadline=None;self.advance_pending=false;
    self.save_and_queue(h,progress)?;
   }
   Ok(())
@@ -73,12 +74,23 @@ impl Player{
   if let Some(bus)=self.pipeline.bus(){
    while let Some(msg)=bus.pop(){
     match msg.view(){
-     gst::MessageView::Error(e)=>{self.playing=false;self.advance_pending=false;let _=self.pipeline.set_state(gst::State::Paused);return Err(e.error().to_string());}
-     gst::MessageView::Eos(..)=>{self.advance_pending=self.playing&&self.group.as_ref().is_some_and(GroupCursor::has_next);self.playing=false;self.ended=true;}
+     gst::MessageView::Error(e)=>{self.sampler.reset();self.playing=false;self.advance_pending=false;let _=self.pipeline.set_state(gst::State::Paused);return Err(e.error().to_string());}
+     gst::MessageView::Eos(..)=>{self.sampler.reset();self.advance_pending=self.playing&&self.group.as_ref().is_some_and(GroupCursor::has_next);self.playing=false;self.ended=true;}
+     gst::MessageView::Buffering(..)|gst::MessageView::AsyncDone(..)|gst::MessageView::StateChanged(..)=>{self.sampler.reset();}
      _=>{}
     }
    }
   }Ok(())
+ }
+ fn observe_activity(&mut self,h:&RuntimeHandle){
+  let (_,state,pending)=self.pipeline.state(gst::ClockTime::ZERO);
+  let playing=self.playing&&!self.ended&&state==gst::State::Playing&&pending==gst::State::VoidPending;
+  if let (Some(position),Some(duration))=(self.position(),self.duration()){
+   if let Some(interval)=self.sampler.sample(self.observation_clock.elapsed().as_millis() as u64,position,duration,self.speed_percent,playing){
+    let group=self.group.as_ref().and_then(|g|g.book_id().ok());
+    self.activity.record(h,self.item.id,group,duration,interval);
+   }
+  }else{self.sampler.reset();}
  }
  pub(super) fn save(&mut self,h:&RuntimeHandle)->CommandResult<()>{
   // Never substitute zero for an unavailable decoder position.
@@ -176,9 +188,9 @@ pub(super) async fn audio_control(app:AppHandle,action:String,position_ms:Option
   p.expire_sleep(h,progress)?;
   if action=="status"{if let Some(e)=p.advance_error.take(){return Err(e);}}
   match action.as_str(){
-   "play"=>{p.advance_pending=false;if p.ended{p.seek(0)?;p.ended=false;}p.pipeline.set_state(gst::State::Playing).map_err(err)?;p.playing=true;}
-   "pause"=>{p.pipeline.set_state(gst::State::Paused).map_err(err)?;p.playing=false;p.advance_pending=false;p.save_and_queue(h,progress)?;}
-   "seek"=>{p.seek(position_ms.ok_or("missing seek position")?)?;p.ended=false;p.advance_pending=false;}
+   "play"=>{p.sampler.reset();p.advance_pending=false;if p.ended{p.seek(0)?;p.ended=false;}p.pipeline.set_state(gst::State::Playing).map_err(err)?;p.playing=true;}
+   "pause"=>{p.sampler.reset();p.pipeline.set_state(gst::State::Paused).map_err(err)?;p.playing=false;p.advance_pending=false;p.save_and_queue(h,progress)?;}
+   "seek"=>{p.sampler.reset();p.seek(position_ms.ok_or("missing seek position")?)?;p.ended=false;p.advance_pending=false;}
    "speed"=>{p.set_speed(audio_controls::speed(value)?)?;}
    "sleep"=>{p.set_sleep(audio_controls::sleep(value)?);}
    "status"=>{p.save_and_queue(h,progress)?;}
@@ -203,6 +215,7 @@ impl AudioWorker{
        let result=(||->CommandResult<()>{
         p.observe()?;p.expire_sleep(&state.handle,&state.progress)?;
         if last.elapsed()>=Duration::from_millis(2500){
+         p.observe_activity(&state.handle);
          p.save_and_queue(&state.handle,&state.progress)?;last=Instant::now();
         }
         Ok(())

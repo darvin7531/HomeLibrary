@@ -166,7 +166,7 @@ mod tests{
   let item=h.import_local_media(file).unwrap().wait().unwrap();let id=item.id;
   h.publish_local_media(anchor.clone(),req.context.device,seed,id).unwrap().wait().unwrap();
   let worker=AutoProgress::with_interval(h.clone(),Duration::from_millis(25)).unwrap();
-  let mut active=Active{token:"current".into(),item,handle:h.clone(),sequence:0,group:None,progress:Some(worker.queue())};
+  let mut active=Active{token:"current".into(),item,handle:h.clone(),sequence:0,group:None,progress:Some(worker.queue()),activity:crate::audio_observation::Recorder::new(),activity_sequence:0};
   active.apply("current",1,100,1000).unwrap();
   assert!(lock(&worker.state).queue.is_empty());
   worker.enable(Credentials{anchor:anchor.clone(),device:req.context.device,seed}).unwrap();

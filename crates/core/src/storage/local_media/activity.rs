@@ -37,3 +37,40 @@ impl LocalIndex{
   let mut items=Vec::new();while let Some(r)=rows.next()?{items.push(activity_row(r)?);}Ok(items)
  }
 }
+
+use crate::activity::{AudioActivity,PlayedInterval,MAX_AUDIO_SESSIONS};
+pub(crate) const AUDIO_ACTIVITY_COLS:&str="id,edition,opened_at,opened_offset,active_ms,revision,spans,duration_ms,group_id";
+pub(crate) fn audio_activity_row(r:&rusqlite::Row<'_>)->Result<AudioActivity>{
+ let group=r.get::<_,Option<Vec<u8>>>(8)?.map(|b|Uuid::from_slice(&b).map_err(|_|Error::Integrity("invalid audio group ID".into()))).transpose()?;
+ let a=AudioActivity{session:activity_row(r)?,duration_ms:u64::try_from(r.get::<_,i64>(7)?).map_err(|_|Error::Integrity("invalid audio duration".into()))?,group};
+ a.check()?;Ok(a)
+}
+impl LocalIndex{
+ pub(crate) fn start_audio_activity(&self,a:&AudioActivity)->Result<()>{
+  a.check()?;let s=&a.session;
+  let n:i64=self.0.query_row("SELECT count(*) FROM audio_activity",[],|r|r.get(0))?;
+  if n>=MAX_AUDIO_SESSIONS as i64{return Err(Error::Invalid("local audio activity capacity reached; existing sessions preserved".into()));}
+  self.0.execute("INSERT INTO audio_activity VALUES(?1,?2,?3,?4,0,0,'',?5,?6)",params![s.id.as_bytes().as_slice(),s.edition.as_bytes().as_slice(),s.opened_at as i64,s.opened_offset as i64,a.duration_ms as i64,a.group.map(|g|g.as_bytes().to_vec())])?;
+  Ok(())
+ }
+ fn audio_activity(&self,id:Uuid)->Result<AudioActivity>{
+  let mut q=self.0.prepare(&format!("SELECT {AUDIO_ACTIVITY_COLS} FROM audio_activity WHERE id=?1"))?;
+  let mut rows=q.query([id.as_bytes().as_slice()])?;
+  audio_activity_row(rows.next()?.ok_or_else(||Error::NotFound(id.to_string()))?)
+ }
+ pub(crate) fn update_audio_activity(&self,id:Uuid,expected_revision:u64,interval:PlayedInterval)->Result<AudioActivity>{
+  interval.check()?;
+  let mut a=self.audio_activity(id)?;
+  let sample=ActivitySample{expected_revision,active_ms:interval.elapsed_ms,spans:vec![crate::history::Interval{start:interval.start,end:interval.end}]};
+  a.session=a.session.apply(sample)?;a.check()?;
+  let s=&a.session;
+  let n=self.0.execute("UPDATE audio_activity SET active_ms=?1,revision=?2,spans=?3 WHERE id=?4 AND revision=?5",params![s.active_ms as i64,s.revision as i64,s.encode_spans(),id.as_bytes().as_slice(),expected_revision as i64])?;
+  if n!=1{return Err(Error::Integrity("audio activity revision changed".into()));}
+  Ok(a)
+ }
+ pub(crate) fn audio_activity_page(&self,after:Option<ActivityCursor>,limit:usize)->Result<Vec<AudioActivity>>{
+  let mut q=self.0.prepare(&format!("SELECT {AUDIO_ACTIVITY_COLS} FROM audio_activity WHERE ?1 IS NULL OR opened_at<?1 OR (opened_at=?1 AND id<?2) ORDER BY opened_at DESC,id DESC LIMIT ?3"))?;
+  let mut rows=q.query(params![after.map(|a|a.opened_at as i64),after.map(|a|a.id.as_bytes().to_vec()),(limit+1) as i64])?;
+  let mut items=Vec::new();while let Some(r)=rows.next()?{items.push(audio_activity_row(r)?);}Ok(items)
+ }
+}

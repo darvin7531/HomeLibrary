@@ -41,7 +41,10 @@ export interface TxtActivity {id:string;edition:string;opened_at:number;opened_o
 export interface ActivityCursor {opened_at:number;id:string}
 export interface ActivityEntry {session:TxtActivity;book:Book}
 export interface ActivityPage {entries:ActivityEntry[];next:ActivityCursor|null}
+export interface AudioActivityEntry {id:string;edition:string;title:string;group_id:string|null;group_title:string|null;opened_at:number;opened_offset:number;duration_ms:number;active_ms:number;covered_ms:number}
+export interface AudioActivityPage {entries:AudioActivityEntry[];next:ActivityCursor|null}
 export interface ClientPort {
+  audioActivityPage(after:ActivityCursor|null):Promise<AudioActivityPage>;
   activityStart(edition:string,openedOffset:number,expectedRevision:number):Promise<TxtActivity>;
   activityRecord(id:string,expectedRevision:number,activeMs:number,spans:ActivitySpan[]):Promise<TxtActivity>;
   activityPage(after:ActivityCursor|null):Promise<ActivityPage>;
@@ -94,6 +97,7 @@ export interface ClientPort {
   savePosition(editionId:string,byteOffset:number,expectedRevision:number):Promise<Position>;
 }
 export const client:ClientPort={
+  audioActivityPage:after=>invoke('audio_activity_page',{after}),
   activityStart:(edition,openedOffset,expectedRevision)=>invoke('activity_start',{edition,openedOffset,expectedRevision}),
   activityRecord:(id,expectedRevision,activeMs,spans)=>invoke('activity_record',{id,expectedRevision,activeMs,spans}),
   activityPage:after=>invoke('activity_page',{after}),

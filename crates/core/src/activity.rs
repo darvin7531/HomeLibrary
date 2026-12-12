@@ -73,3 +73,42 @@ impl TxtActivity{
   }Ok(spans)
  }
 }
+
+/// Local native audio observations, in media milliseconds, never byte offsets.
+pub const MAX_AUDIO_SESSIONS:usize=4096;
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct AudioActivity{
+ pub session:TxtActivity,
+ pub duration_ms:u64,
+ pub group:Option<Uuid>,
+}
+#[derive(Debug,Clone)]
+pub struct AudioActivityEntry{pub activity:AudioActivity,pub item:crate::local_media::LocalMedia,pub group_title:Option<String>}
+#[derive(Debug,Clone)]
+pub struct AudioActivityPage{pub entries:Vec<AudioActivityEntry>,pub next:Option<ActivityCursor>}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct PlayedInterval{pub start:u64,pub end:u64,pub elapsed_ms:u64,pub speed_percent:u64}
+impl PlayedInterval{
+ pub fn check(&self)->Result<()>{
+  if self.start>=self.end||self.end>i64::MAX as u64||!(100..=4000).contains(&self.elapsed_ms)||
+   ![50,75,100,125,150,175,200,250,300].contains(&self.speed_percent){
+   return Err(invalid("invalid played interval"));
+  }
+  let expected=self.elapsed_ms*self.speed_percent/100;
+  let actual=self.end-self.start;
+  // Conservative clock/decoder jitter allowance. Discontinuities must
+  // separately reset the producer; a plausible delta is not enough.
+  if actual.abs_diff(expected)>250.max(expected/5){return Err(invalid("noncontinuous audio observation"));}
+  Ok(())
+ }
+}
+impl AudioActivity{
+ pub(crate) fn check(&self)->Result<()>{
+  self.session.check()?;
+  if self.duration_ms==0||self.duration_ms>i64::MAX as u64||self.group.is_some_and(|g|g.is_nil())||
+   self.session.opened_offset>self.duration_ms||self.session.spans.iter().any(|s|s.end>self.duration_ms){
+   return Err(invalid("audio observation coordinate out of bounds"));
+  }Ok(())
+ }
+ pub fn covered_ms(&self)->u64{self.session.covered_bytes()}
+}

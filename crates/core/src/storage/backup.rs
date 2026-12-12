@@ -548,7 +548,7 @@ mod portable_media_tests{
   assert!(!failed.join(MANIFEST).exists());assert!(Library::open(&failed).is_err());
   lib.import_local_media(&source).unwrap();
   let c=rusqlite::Connection::open(root.join(backup_media::DB)).unwrap();
-  c.pragma_update(None,"user_version",12).unwrap();drop(c);
+  c.pragma_update(None,"user_version",13).unwrap();drop(c);
   let failed=dir.path().join("unsupported");assert!(lib.backup(&failed).is_err());
   assert!(!failed.join(MANIFEST).exists());
  }
