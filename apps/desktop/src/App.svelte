@@ -4,14 +4,15 @@
   import CatalogSearch from './CatalogSearch.svelte';
   import CollectionsPanel from './CollectionsPanel.svelte';
   import HistoryPanel from './HistoryPanel.svelte';
+  import TxtObservation from './TxtObservation.svelte';
   import NetworkPanel from './NetworkPanel.svelte';
   import PairingPanel from './PairingPanel.svelte';
   import SharedCatalogPanel from './SharedCatalogPanel.svelte';
-  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioImportBatch,type ArchiveImport,type ArchivePreview,type Audiobook,type AudioStatus,type EmbeddedChapters,type AudioAction,type Chapter,type PdfPage,type Metadata,type MediaSeries,type SeriesKind,type CatalogTags,type LocalIdentity,type PlatformCapabilities,type BackupLibraries,type BackupReport} from './client';
+  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioImportBatch,type ArchiveImport,type ArchivePreview,type Audiobook,type AudioStatus,type EmbeddedChapters,type AudioAction,type Chapter,type PdfPage,type Metadata,type MediaSeries,type SeriesKind,type CatalogTags,type LocalIdentity,type PlatformCapabilities,type BackupLibraries,type BackupReport,type TxtActivity} from './client';
   import {pageStarts,PAGE_CHARS,type PageStart} from './reader';
   import {readRecent,writeRecent,touchRecent,recentKey,type Recent} from './recent';
   import {DEFAULT_READER_SETTINGS,READER_FONTS,READER_WIDTHS,READER_SIZES,READER_SPACINGS,normalizeReaderSettings,readReaderSettings,writeReaderSettings,type ReaderSettings} from './reader-settings';
-  type Reader={id:string;title:string;kind:'txt'|'ebook';bytes:number;chapters:Chapter[];text:string;pages:PageStart[];page:number;position:Position};
+  type Reader={id:string;title:string;kind:'txt'|'ebook';bytes:number;chapters:Chapter[];text:string;pages:PageStart[];page:number;position:Position;activity?:TxtActivity};
   let platform=$state<PlatformCapabilities|null>(null);
   let books=$state<Book[]>([]);
   let cursor=$state<Cursor|null>(null);
@@ -369,7 +370,10 @@
     const pages=pageStarts(data.text,data.position.byte_offset);
     const page=pages.findIndex(p=>p.offset===data.position.byte_offset);
     if(page<0)throw new Error('Не удалось восстановить позицию');
-    reader={id:book.edition_id,title:book.title,kind:'txt',bytes:new TextEncoder().encode(data.text).length,chapters:[],text:data.text,pages,page,position:data.position};
+    let activity:TxtActivity|undefined;
+    try{activity=await client.activityStart(book.edition_id,data.position.byte_offset,data.position.revision);}
+    catch(e){notice='Книга доступна, но запись истории не началась: '+String(e);}
+    reader={id:book.edition_id,title:book.title,kind:'txt',bytes:new TextEncoder().encode(data.text).length,chapters:[],text:data.text,pages,page,position:data.position,activity};
     remember({kind:'txt',book});
   });}
   function move(delta:number){if(reader)goTo(reader.page+delta);}
@@ -484,7 +488,7 @@
           style:font-family={READER_FONTS[readerSettings.font]}
           style:font-size={readerSettings.size+'px'}
           style:line-height={String(readerSettings.spacing)}
-          style:max-width={READER_WIDTHS[readerSettings.width]}>{currentText || 'Конец книги'}</article>
+          style:max-width={READER_WIDTHS[readerSettings.width]}>{#if reader.activity}{#key reader.activity.id}<TxtObservation session={reader.activity} text={currentText} offset={reader.pages[reader.page].offset} paused={busy} onError={message=>notice=message}/>{/key}{:else}{currentText || 'Конец книги'}{/if}</article>
         <div class="reader-controls">
           <button class="secondary" disabled={busy||reader.page===0} onclick={()=>move(-1)}>← Назад</button>
           {#if reader.page+1<reader.pages.length}

@@ -1,5 +1,6 @@
 <script lang="ts">
  import {onMount,onDestroy} from 'svelte';
+ import LocalActivityPanel from './LocalActivityPanel.svelte';
  import {client,type Book,type HistoryScope,type HistoryRun,type HistoryOp} from './client';
  let {busy,onBook}:{busy:boolean;onBook:(book:Book)=>void}=$props();
  let scopes=$state<HistoryScope[]>([]);
@@ -48,8 +49,10 @@
  onDestroy(()=>{generation++;});
  function percent(offset:number,total:number){return total>0?Math.floor(offset/total*100):0;}
 </script>
-<section class="hero"><div><p class="eyebrow">СОХРАНЁННЫЙ ЖУРНАЛ</p><h1>История чтения</h1><p>Открытия, активные позиции и покрытие TXT по принятым событиям журнала. Здесь пока нет автоматической записи новых сеансов чтения или аудио.</p></div><button class="secondary" disabled={busy||pending} onclick={()=>void refresh()}>Обновить</button></section>
+<section class="hero"><div><p class="eyebrow">СОХРАНЁННЫЙ ЖУРНАЛ</p><h1>История чтения</h1><p>Локальные наблюдения TXT и отдельно принятые события канонического журнала. История аудио ещё не записывается.</p></div><button class="secondary" disabled={busy||pending} onclick={()=>void refresh()}>Обновить</button></section>
+<LocalActivityPanel {busy} {onBook}/>
 <section class="details-panel">
+ <h2>Канонический журнал</h2>
  {#if error}<p role="alert">{error}</p>{/if}
  {#if pending}<p role="status">Загрузка истории…</p>{/if}
  {#if scopes.length}
