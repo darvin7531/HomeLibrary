@@ -21,6 +21,8 @@ export interface Chapter {title:string;byte_offset:number}
 export interface OpenEbook extends OpenBook {chapters:Chapter[]}
 export interface PdfPage {page:number;pages:number;revision:number;png:string}
 export type SeriesKind='media'|'txt'|'audiobook';
+export interface CollectionMember {kind:SeriesKind;id:string}
+export interface UserCollection {id:string;name:string;revision:number;members:CollectionMember[]}
 export interface CatalogTags {tags:string[];revision:number}
 export interface MediaSeries {series:string;volume:number|null;revision:number}
 export interface Metadata {title:string;author:string;description:string;revision:number}
@@ -35,6 +37,11 @@ export interface ClientPort {
   backupLibraries():Promise<BackupLibraries>;
   backupSelectLibrary(name:string):Promise<void>;
   platformCapabilities():Promise<PlatformCapabilities>;
+  collections():Promise<UserCollection[]>;
+  createCollection(name:string):Promise<UserCollection>;
+  renameCollection(id:string,name:string,expectedRevision:number):Promise<UserCollection>;
+  setCollectionMember(id:string,member:CollectionMember,present:boolean,expectedRevision:number):Promise<UserCollection>;
+  deleteCollection(id:string,expectedRevision:number):Promise<void>;
   catalogTags(kind:SeriesKind,id:string):Promise<CatalogTags>;
   saveCatalogTags(kind:SeriesKind,id:string,tags:CatalogTags):Promise<CatalogTags>;
   catalogSeries(kind:SeriesKind,id:string):Promise<MediaSeries>;
@@ -77,6 +84,11 @@ export const client:ClientPort={
   backupLibraries:()=>invoke('backup_libraries'),
   backupSelectLibrary:name=>invoke('backup_select_library',{name}),
   platformCapabilities:()=>invoke('platform_capabilities'),
+  collections:()=>invoke('collections'),
+  createCollection:name=>invoke('create_collection',{name}),
+  renameCollection:(id,name,expectedRevision)=>invoke('rename_collection',{id,name,expectedRevision}),
+  setCollectionMember:(id,member,present,expectedRevision)=>invoke('set_collection_member',{id,member,present,expectedRevision}),
+  deleteCollection:(id,expectedRevision)=>invoke('delete_collection',{id,expectedRevision}),
   catalogTags:(kind,id)=>invoke('catalog_tags',{kind,id}),
   saveCatalogTags:(kind,id,tags)=>invoke('save_catalog_tags',{kind,id,tags}),
   catalogSeries:(kind,id)=>invoke('catalog_series',{kind,id}),

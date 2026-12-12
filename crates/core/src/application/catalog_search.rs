@@ -14,9 +14,16 @@ fn needle(query: &str) -> Result<String> {
 
 fn contains(value: &str, query: &str) -> bool {
     // tag: is an explicit exact label filter, not a title substring.
-    !query.starts_with("tag:") && value.to_lowercase().contains(query)
+    !query.starts_with("collection:") && !query.starts_with("tag:") && value.to_lowercase().contains(query)
 }
-fn matches_tags(index:&LocalIndex,kind:SeriesKind,id:Uuid,q:&str)->Result<bool>{
+fn collection_filter(index:&LocalIndex,q:&str)->Result<Option<crate::local_media::Collection>>{
+ q.strip_prefix("collection:").map(|raw|{
+  let id=Uuid::parse_str(raw).map_err(|_|Error::Invalid("invalid collection search ID".into()))?;
+  index.collection(id)
+ }).transpose()
+}
+fn matches_tags(index:&LocalIndex,kind:SeriesKind,id:Uuid,q:&str,collection:Option<&crate::local_media::Collection>)->Result<bool>{
+ if let Some(collection)=collection{return Ok(collection.members.iter().any(|m|m.kind==kind&&m.id==id));}
  let tags=index.catalog_tags(kind,id)?;
  Ok(if let Some(tag)=q.strip_prefix("tag:"){tags.tags.iter().any(|t|t==tag)}else{tags.tags.iter().any(|t|t.contains(q))})
 }
@@ -31,10 +38,13 @@ impl Library {
             page.books.retain(|book| contains(&book.title, &q));
         } else {
             let index = LocalIndex::open(&self.root)?;
+        let collection=collection_filter(&index,&q)?;
             let mut matches = Vec::new();
             for book in page.books {
                 let id = Uuid::parse_str(&book.edition_id).map_err(|_|Error::Integrity("invalid TXT edition ID".into()))?;
-                if contains(&book.title,&q) || contains(&index.catalog_series(SeriesKind::Txt,id)?.series,&q) || matches_tags(&index,SeriesKind::Txt,id,&q)? { matches.push(book); }
+                let matched=if collection.is_some(){matches_tags(&index,SeriesKind::Txt,id,&q,collection.as_ref())?}
+                else{contains(&book.title,&q) || contains(&index.catalog_series(SeriesKind::Txt,id)?.series,&q) || matches_tags(&index,SeriesKind::Txt,id,&q,None)?};
+                if matched { matches.push(book); }
             }
             page.books=matches;
         }
@@ -47,10 +57,13 @@ impl Library {
             return self.local_media_page(after, limit);
         }
         let index = LocalIndex::open(&self.root)?;
+        let collection=collection_filter(&index,&q)?;
         let mut page = index.page(after, limit)?;
         let mut matches = Vec::new();
         for item in page.items {
-            if contains(&item.title, &q) || contains(&index.metadata(item.id)?.author, &q) || contains(&index.series(item.id)?.series, &q) || matches_tags(&index,SeriesKind::Media,item.id,&q)? {
+            let matched=if collection.is_some(){matches_tags(&index,SeriesKind::Media,item.id,&q,collection.as_ref())?}
+            else{contains(&item.title, &q) || contains(&index.metadata(item.id)?.author, &q) || contains(&index.series(item.id)?.series, &q) || matches_tags(&index,SeriesKind::Media,item.id,&q,None)?};
+            if matched {
                 matches.push(item);
             }
         }
@@ -63,9 +76,12 @@ impl Library {
         let mut page = self.audiobook_page(after, limit)?;
         if page.items.is_empty(){return Ok(page);}
         let index=LocalIndex::open(&self.root)?;
+        let collection=collection_filter(&index,&q)?;
         let mut matches=Vec::new();
         for book in page.items {
-            if contains(&book.title,&q) || contains(&index.catalog_series(SeriesKind::Audiobook,book.id)?.series,&q) || matches_tags(&index,SeriesKind::Audiobook,book.id,&q)? { matches.push(book); }
+            let matched=if collection.is_some(){matches_tags(&index,SeriesKind::Audiobook,book.id,&q,collection.as_ref())?}
+            else{contains(&book.title,&q) || contains(&index.catalog_series(SeriesKind::Audiobook,book.id)?.series,&q) || matches_tags(&index,SeriesKind::Audiobook,book.id,&q,None)?};
+            if matched { matches.push(book); }
         }
         page.items=matches;
         Ok(page)

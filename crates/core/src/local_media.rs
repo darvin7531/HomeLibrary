@@ -122,3 +122,19 @@ impl CatalogTags{
   Ok(value)
  }
 }
+
+/// Local collections are named, revisioned sets of typed catalogue identities.
+pub const MAX_COLLECTIONS:usize=128;
+pub const MAX_COLLECTION_MEMBERS:usize=512;
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct CollectionMember{pub kind:SeriesKind,pub id:Uuid}
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct Collection{pub id:Uuid,pub name:String,pub revision:u64,pub members:Vec<CollectionMember>}
+pub(crate) fn collection_name(name:&str)->Result<String>{
+ let name=name.trim();
+ if name.is_empty()||name.len()>256||name.chars().any(char::is_control){return Err(Error::Invalid("invalid collection name".into()));}
+ Ok(name.to_owned())
+}
+impl SeriesKind{
+ pub(crate) fn from_label(s:&str)->Result<Self>{match s{"txt"=>Ok(Self::Txt),"media"=>Ok(Self::Media),"audiobook"=>Ok(Self::Audiobook),_=>Err(Error::Invalid("unknown catalogue identity kind".into()))}}
+}

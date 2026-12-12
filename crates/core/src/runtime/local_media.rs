@@ -3,6 +3,12 @@ use crate::{Result,local_media::{LocalMedia,LocalMediaPage}};
 use std::path::PathBuf;
 use uuid::Uuid;
 impl RuntimeHandle{
+ pub fn collections(&self)->Result<Ticket<Vec<crate::local_media::Collection>>>{self.submit(Lane::Control,move|lib|lib.collections())}
+ pub fn create_collection(&self,name:String)->Result<Ticket<crate::local_media::Collection>>{self.submit(Lane::Control,move|lib|lib.create_collection(&name))}
+ pub fn rename_collection(&self,id:Uuid,name:String,expected:u64)->Result<Ticket<crate::local_media::Collection>>{self.submit(Lane::Control,move|lib|lib.rename_collection(id,&name,expected))}
+ pub fn set_collection_member(&self,id:Uuid,member:crate::local_media::CollectionMember,present:bool,expected:u64)->Result<Ticket<crate::local_media::Collection>>{self.submit(Lane::Control,move|lib|lib.set_collection_member(id,member,present,expected))}
+ pub fn delete_collection(&self,id:Uuid,expected:u64)->Result<Ticket<()>>{self.submit(Lane::Control,move|lib|lib.delete_collection(id,expected))}
+
  pub fn catalog_tags(&self,kind:crate::local_media::SeriesKind,id:Uuid)->Result<Ticket<crate::local_media::CatalogTags>>{self.submit(Lane::Control,move|lib|lib.catalog_tags(kind,id))}
  pub fn save_catalog_tags(&self,kind:crate::local_media::SeriesKind,id:Uuid,tags:crate::local_media::CatalogTags)->Result<Ticket<crate::local_media::CatalogTags>>{
   let tags=tags.checked()?;self.submit(Lane::Control,move|lib|lib.save_catalog_tags(kind,id,tags))
