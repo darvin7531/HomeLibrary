@@ -3,6 +3,7 @@
   import {AUDIO_SPEEDS,SLEEP_MINUTES,SKIP_SECONDS,DEFAULT_AUDIO_PREFERENCES,readAudioPreferences,writeAudioPreferences,normalizeAudioPreferences,skipTarget,type AudioPreferences} from './audio-preferences';
   import CatalogSearch from './CatalogSearch.svelte';
   import CollectionsPanel from './CollectionsPanel.svelte';
+  import HistoryPanel from './HistoryPanel.svelte';
   import NetworkPanel from './NetworkPanel.svelte';
   import PairingPanel from './PairingPanel.svelte';
   import SharedCatalogPanel from './SharedCatalogPanel.svelte';
@@ -272,7 +273,7 @@
     document.getElementById('pdf-image')?.scrollIntoView({block:'start'});
   });}
 
-  let route=$state<'home'|'library'|'devices'>('home');
+  let route=$state<'home'|'library'|'devices'|'history'>('home');
   let busy=$state(false);
   let ready=$state(false);
   let error=$state('');
@@ -386,12 +387,12 @@
     reader.pages=pageStarts(reader.text,saved.byte_offset,PAGE_CHARS,reader.chapters.map(c=>c.byte_offset));reader.page=reader.pages.length-1;
     notice='Позиция сохранена. Книга дочитана.';
   });}
-  function closeReader(next?:'home'|'library'){void action(async()=>{
+  function closeReader(next?:'home'|'library'|'history'){void action(async()=>{
     if(reader?.kind==='ebook')await client.closeEbook(reader.id);
     if(pdf)await client.closePdf(pdf.id);
-    reader=null;pdf=null;edit=null;if(next){route=next;await load(true);}
+    reader=null;pdf=null;edit=null;if(next){route=next;if(next!=='history')await load(true);}
   });}
-  function navigate(next:'home'|'library'){closeReader(next);}
+  function navigate(next:'home'|'library'|'history'){closeReader(next);}
   function chapterJump(event:Event){
     const select=event.currentTarget as HTMLSelectElement;
     if(!reader||select.value==='')return;
@@ -407,14 +408,14 @@
     <nav aria-label="Разделы">
       <button class:chosen={!reader&&!pdf&&route==='home'} disabled={busy} onclick={()=>navigate('home')}>Главная</button>
       <button class:chosen={!!reader||!!pdf||route==='library'} disabled={busy} onclick={()=>navigate('library')}>Книги</button>
-      <button class="planned" disabled title="В разработке">История <span>Скоро</span></button>
+      <button class:chosen={!reader&&!pdf&&route==='history'} disabled={busy} onclick={()=>navigate('history')}>История</button>
       <button class="planned" disabled title="В разработке">Загрузки <span>Скоро</span></button>
       <button class:chosen={route==='devices'&&!reader&&!pdf} disabled={busy} onclick={openDevices}>Устройства</button>
     </nav>
     <div class="sidebar-footer"><span class="dot"></span> Локальная библиотека<br/><small>Предварительная версия · {platform?.android?'E5':'E4'}</small></div>
   </aside>
   <main>
-    <header class="topbar"><div class="eyebrow">{reader||pdf?'ЧИТАЛКА':route==='home'?'ГЛАВНАЯ':route==='devices'?'УСТРОЙСТВА':'МОЯ КОЛЛЕКЦИЯ'}</div>
+    <header class="topbar"><div class="eyebrow">{reader||pdf?'ЧИТАЛКА':route==='home'?'ГЛАВНАЯ':route==='devices'?'УСТРОЙСТВА':route==='history'?'ИСТОРИЯ':'МОЯ КОЛЛЕКЦИЯ'}</div>
       <div class="local-tag">Локальная библиотека</div></header>
     {#if error}<div class="message error" role="alert">{error}<button onclick={()=>error=''} aria-label="Закрыть сообщение">×</button></div>{/if}
     {#if notice}<div class="message success" role="status">{notice}</div>{/if}
@@ -493,6 +494,8 @@
           {/if}
         </div>
       </section>
+    {:else if route==='history'}
+      <HistoryPanel {busy} onBook={openBook}/>
     {:else if route==='devices'}
       <section class="hero"><div><p class="eyebrow">ЛОКАЛЬНЫЙ УЗЕЛ</p><h1>Устройства</h1><p>Идентификаторы текущей библиотеки и профиля.</p></div><button class="secondary" disabled={busy} onclick={openDevices}>Обновить</button></section>
       {#if identity}

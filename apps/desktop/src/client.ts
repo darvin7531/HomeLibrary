@@ -31,7 +31,14 @@ export interface PlatformCapabilities {android:boolean;audio:boolean;pdf:boolean
 export interface BackupReport {txt_books:number;files:number;bytes:number;unfinished_imports:number;quarantined_drafts:number;quarantined_producers:number}
 export interface RestoreReport {report:BackupReport;library:string}
 export interface BackupLibraries {current:string;next:string;available:string[]}
+export interface HistoryScope {library:string;epoch:string;active:boolean}
+export interface HistoryOp {origin:string;seq:string}
+export interface HistoryCandidate {id:HistoryOp;session:string;offset:number;kind:'opened'|'active';conflicting_lineage:boolean}
+export interface HistoryRun {start:HistoryOp;run:string;profile:string;kind:'initial'|'reread';edition:string;book:Book|null;byte_len:number;covered_bytes:number;coverage_events:number;opened_events:number;active_events:number;candidates:HistoryCandidate[];candidate_count:number;recommendation:'none'|'incomplete'|'auto'|'ambiguous';unpublished_draft:boolean}
+export interface HistoryPage {active_scope:boolean;complete:boolean;runs:HistoryRun[];next:HistoryOp|null}
 export interface ClientPort {
+  historyScopes():Promise<HistoryScope[]>;
+  historyPage(scope:HistoryScope,after:HistoryOp|null):Promise<HistoryPage>;
   backupExport():Promise<BackupReport|null>;
   backupRestore():Promise<RestoreReport|null>;
   backupLibraries():Promise<BackupLibraries>;
@@ -79,6 +86,8 @@ export interface ClientPort {
   savePosition(editionId:string,byteOffset:number,expectedRevision:number):Promise<Position>;
 }
 export const client:ClientPort={
+  historyScopes:()=>invoke('history_scopes'),
+  historyPage:(scope,after)=>invoke('history_page',{scope,after}),
   backupExport:()=>invoke('backup_export'),
   backupRestore:()=>invoke('backup_restore'),
   backupLibraries:()=>invoke('backup_libraries'),
