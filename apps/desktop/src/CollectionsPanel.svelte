@@ -43,15 +43,15 @@
  {#if error}<p role="alert">{error}</p>{/if}
  {#if pending}<p role="status">Загрузка коллекций…</p>{/if}
  {#if member}
-  {#each items as c(c.id)}
-   <label><input type="checkbox" checked={has(c)} disabled={busy||pending} onchange={e=>toggle(c,e.currentTarget.checked)}/> {c.name} ({c.members.length})</label>
+  {#each items as c (c.id)}
+   <label><input type="checkbox" checked={has(c)} disabled={busy||pending} onchange={e=>{const desired=e.currentTarget.checked;e.currentTarget.checked=has(c);toggle(c,desired);}}/> {c.name} ({c.members.length})</label>
   {:else}<p>Сначала создайте коллекцию.</p>{/each}
  {:else}
   <form class="import-actions" onsubmit={e=>{e.preventDefault();create();}}>
    <label>Новая коллекция <input bind:value={name} maxlength="256" disabled={busy||pending} required/></label>
    <button class="primary" type="submit" disabled={busy||pending||!name.trim()}>Создать</button>
   </form>
-  {#each items as c(c.id)}
+  {#each items as c (c.id)}
    <div class="audiobook-entry"><strong>{c.name} · {c.members.length} изданий</strong><div><button class="secondary" disabled={busy||pending} onclick={()=>onBrowse?.(c.id,c.name)}>Открыть</button><button class="secondary" disabled={busy||pending} onclick={()=>choose(c.id)}>Управление</button></div></div>
    {#if selected===c.id}
     <form onsubmit={e=>{e.preventDefault();saveName(c);}}>

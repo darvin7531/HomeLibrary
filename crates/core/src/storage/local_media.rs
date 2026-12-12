@@ -3,7 +3,7 @@ use crate::{Error,Result,local_media::{LocalMedia,LocalMediaPage,EbookCheckpoint
 use rusqlite::{Connection,OptionalExtension,params};
 use std::path::Path;
 use uuid::Uuid;
-pub(crate) struct LocalIndex(pub(super) Connection);
+pub(crate) struct LocalIndex(Connection);
 mod collections;
 fn row(r:&rusqlite::Row<'_>)->rusqlite::Result<LocalMedia>{
  let id:Vec<u8>=r.get(0)?;let format:String=r.get(2)?;let hash:Vec<u8>=r.get(3)?;

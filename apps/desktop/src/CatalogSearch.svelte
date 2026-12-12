@@ -1,5 +1,5 @@
 <script lang="ts">
-  import {onDestroy} from 'svelte';
+  import {onDestroy,untrack} from 'svelte';
   import {client,type Book,type Cursor,type MediaItem,type Audiobook,type PlatformCapabilities} from './client';
   import {nextMatchPage} from './catalog-search';
   let {busy,audioBusy,platform,onBook,onMedia,onAudiobook,onEdit,onEditSeries,collectionQuery}:{
@@ -19,7 +19,7 @@
     const request=collectionQuery;
     if(request&&request.serial!==lastCollectionSerial){
       lastCollectionSerial=request.serial;
-      query='collection:'+request.id;search(request.name);
+      untrack(()=>{query='collection:'+request.id;search(request.name);});
     }
   });
   onDestroy(()=>{generation++;});

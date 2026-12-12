@@ -54,3 +54,31 @@ fn empty_and_txt_collections_preserve_txt_only_backup(){
  let p=dir.path().join("Track.mp3");std::fs::write(&p,b"audio").unwrap();
  lib.import_local_media(&p).unwrap();assert!(lib.backup(dir.path().join("blocked")).is_err());
 }
+
+#[test]
+fn legacy_v9_snapshot_preserves_tags_and_migrates_collections(){
+ use homelibrary_core::local_media::CatalogTags;
+ let dir=tempfile::tempdir().unwrap();let root=dir.path().join("live");
+ let mut lib=Library::open(&root).unwrap();
+ let p=dir.path().join("Text.txt");std::fs::write(&p,b"legacy").unwrap();
+ let txt=lib.import_txt(p).unwrap();let id=Uuid::parse_str(&txt.edition_id).unwrap();
+ let tags=lib.save_catalog_tags(SeriesKind::Txt,id,CatalogTags{tags:vec!["legacy".into()],revision:0}).unwrap();
+ drop(lib);
+ let c=rusqlite::Connection::open(root.join("local-media.db")).unwrap();
+ c.execute_batch("DROP TABLE collection_member; DROP TABLE user_collection; PRAGMA user_version=9;").unwrap();drop(c);
+ let lib=Library::open(&root).unwrap();
+ let backup=dir.path().join("legacy");let restored=dir.path().join("restored");
+ lib.backup(&backup).unwrap();Library::restore_backup(&backup,&restored).unwrap();
+ let copy=Library::open(&restored).unwrap();
+ assert!(copy.collections().unwrap().is_empty());
+ assert_eq!(copy.catalog_tags(SeriesKind::Txt,id).unwrap(),tags);
+ assert!(copy.create_collection(" ").is_err());
+ let c=copy.create_collection("New").unwrap();
+ let c=copy.set_collection_member(c.id,CollectionMember{kind:SeriesKind::Txt,id},true,c.revision).unwrap();
+ assert_eq!(copy.collections().unwrap(),vec![c.clone()]);
+ drop(copy);
+ let db=rusqlite::Connection::open(restored.join("local-media.db")).unwrap();
+ db.execute("UPDATE collection_member SET id=?1",[Uuid::new_v4().as_bytes().as_slice()]).unwrap();drop(db);
+ let copy=Library::open(&restored).unwrap();
+ assert!(copy.backup(dir.path().join("orphaned")).is_err());
+}

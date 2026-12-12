@@ -42,7 +42,9 @@ impl Library {
             let mut matches = Vec::new();
             for book in page.books {
                 let id = Uuid::parse_str(&book.edition_id).map_err(|_|Error::Integrity("invalid TXT edition ID".into()))?;
-                if contains(&book.title,&q) || contains(&index.catalog_series(SeriesKind::Txt,id)?.series,&q) || matches_tags(&index,SeriesKind::Txt,id,&q,collection.as_ref())? { matches.push(book); }
+                let matched=if collection.is_some(){matches_tags(&index,SeriesKind::Txt,id,&q,collection.as_ref())?}
+                else{contains(&book.title,&q) || contains(&index.catalog_series(SeriesKind::Txt,id)?.series,&q) || matches_tags(&index,SeriesKind::Txt,id,&q,None)?};
+                if matched { matches.push(book); }
             }
             page.books=matches;
         }
@@ -59,7 +61,9 @@ impl Library {
         let mut page = index.page(after, limit)?;
         let mut matches = Vec::new();
         for item in page.items {
-            if contains(&item.title, &q) || contains(&index.metadata(item.id)?.author, &q) || contains(&index.series(item.id)?.series, &q) || matches_tags(&index,SeriesKind::Media,item.id,&q,collection.as_ref())? {
+            let matched=if collection.is_some(){matches_tags(&index,SeriesKind::Media,item.id,&q,collection.as_ref())?}
+            else{contains(&item.title, &q) || contains(&index.metadata(item.id)?.author, &q) || contains(&index.series(item.id)?.series, &q) || matches_tags(&index,SeriesKind::Media,item.id,&q,None)?};
+            if matched {
                 matches.push(item);
             }
         }
@@ -75,7 +79,9 @@ impl Library {
         let collection=collection_filter(&index,&q)?;
         let mut matches=Vec::new();
         for book in page.items {
-            if contains(&book.title,&q) || contains(&index.catalog_series(SeriesKind::Audiobook,book.id)?.series,&q) || matches_tags(&index,SeriesKind::Audiobook,book.id,&q,collection.as_ref())? { matches.push(book); }
+            let matched=if collection.is_some(){matches_tags(&index,SeriesKind::Audiobook,book.id,&q,collection.as_ref())?}
+            else{contains(&book.title,&q) || contains(&index.catalog_series(SeriesKind::Audiobook,book.id)?.series,&q) || matches_tags(&index,SeriesKind::Audiobook,book.id,&q,None)?};
+            if matched { matches.push(book); }
         }
         page.items=matches;
         Ok(page)
