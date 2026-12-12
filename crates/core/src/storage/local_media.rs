@@ -111,7 +111,7 @@ impl LocalIndex{
  pub(crate) fn series(&self,id:Uuid)->Result<MediaSeries>{
   self.get(id)?;
   let old=self.0.query_row("SELECT series,volume,revision FROM media_series WHERE id=?1",[id.as_bytes().as_slice()],|r|
-   Ok(MediaSeries{series:r.get(0)?,volume:r.get(1)?,revision:r.get(2)?})).optional()?;
+   Ok(MediaSeries{series:r.get(0)?,volume:r.get(1)?,revision:u64::try_from(r.get::<_,i64>(2)?).map_err(|_|rusqlite::Error::InvalidQuery)?})).optional()?;
   match old{
    None=>Ok(MediaSeries::default()),
    Some(value)=>{
