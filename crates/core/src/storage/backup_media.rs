@@ -18,7 +18,7 @@ fn connect(path:&Path)->Result<Connection>{
  let c=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
  c.pragma_update(None,"trusted_schema","OFF")?;
  let v:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
- if !matches!(v,5|6|7|8|9|10|11|12){return Err(Error::Schema("portable media backup requires local index v5 through v12".into()));}
+ if !matches!(v,5|6|7|8|9|10|11|12|13){return Err(Error::Schema("portable media backup requires local index v5 through v13".into()));}
  let series_tables:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name='media_series'",[],|r|r.get(0))?;
  if series_tables!=i64::from(v>=7){return Err(bad("series table/schema mismatch"));}
  for name in ["txt_series","audiobook_series"]{
@@ -35,6 +35,8 @@ fn connect(path:&Path)->Result<Connection>{
  if activity!=i64::from(v>=11){return Err(bad("activity table/schema mismatch"));}
  let audio:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name='audio_activity'",[],|r|r.get(0))?;
  if audio!=i64::from(v>=12){return Err(bad("audio activity table/schema mismatch"));}
+ let document:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name='document_activity'",[],|r|r.get(0))?;
+ if document!=i64::from(v>=13){return Err(bad("document activity table/schema mismatch"));}
  Ok(c)
 }
 fn has_archives(c:&Connection)->Result<bool>{
@@ -60,6 +62,7 @@ pub(super) fn txt_series_only(path:&Path)->Result<bool>{
  if v>=10{allowed.extend(["user_collection","collection_member"]);}
  if v>=11{allowed.push("txt_activity");}
  if v>=12{allowed.push("audio_activity");}
+ if v>=13{allowed.push("document_activity");}
  let mut q=c.prepare("SELECT name FROM sqlite_schema WHERE type IN ('table','view')")?;
  let names=q.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
  if names.len()!=allowed.len()||names.iter().any(|name|!allowed.contains(&name.as_str())){return Ok(false);}
@@ -298,6 +301,21 @@ pub(super) fn validate(path:&Path,entries:&Inventory,books:&[Book],allow_archive
      let exists:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM audiobook_chapter WHERE book_id=?1 AND media_id=?2)",rusqlite::params![group.as_bytes().as_slice(),a.session.edition.as_bytes().as_slice()],|r|r.get(0))?;
      if !exists{return Err(bad("audio activity group membership"));}
     }
+   }
+  }
+ }
+ {
+  let version:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
+  if version>=13{
+   use crate::{activity::MAX_DOCUMENT_SESSIONS,storage::local_media::activity::{document_activity_row,DOCUMENT_ACTIVITY_COLS}};
+   let mut q=c.prepare(&format!("SELECT {DOCUMENT_ACTIVITY_COLS} FROM document_activity"))?;
+   let mut rows=q.query([])?;let mut sessions=0;
+   while let Some(r)=rows.next()?{
+    bounded(&mut count)?;sessions+=1;
+    if sessions>MAX_DOCUMENT_SESSIONS{return Err(bad("document session limit"));}
+    let a=document_activity_row(r)?;
+    let (format,digest):(String,Vec<u8>)=c.query_row("SELECT format,hash FROM local_media WHERE id=?1",[a.session.edition.as_bytes().as_slice()],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    if !a.space.matches_format(MediaFormat::from_extension(&format)?)||hash(digest)?!=a.source_hash{return Err(bad("document activity owner mismatch"));}
    }
   }
  }

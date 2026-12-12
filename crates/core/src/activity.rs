@@ -112,3 +112,42 @@ impl AudioActivity{
  }
  pub fn covered_ms(&self)->u64{self.session.covered_bytes()}
 }
+
+/// The source digest binds all document observations to an exact edition.
+/// Ebook coordinates additionally bind the native normalization version.
+/// PDF intervals are zero-based page indices, not bytes or text coverage.
+pub const MAX_DOCUMENT_SESSIONS:usize=4096;
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum DocumentSpace{
+ Ebook{fingerprint:[u8;32],text_len:u64},
+ Pdf{pages:u32},
+}
+impl DocumentSpace{
+ pub fn total(self)->u64{match self{Self::Ebook{text_len,..}=>text_len,Self::Pdf{pages}=>pages as u64}}
+ pub(crate) fn check(self)->Result<()>{
+  match self{
+   Self::Ebook{text_len,..} if (1..=crate::local_media::MAX_EBOOK_TEXT).contains(&text_len)=>Ok(()),
+   Self::Pdf{pages} if (1..=crate::local_media::MAX_PDF_PAGES).contains(&pages)=>Ok(()),
+   _=>Err(invalid("invalid document activity coordinate")),
+  }
+ }
+ pub(crate) fn matches_format(self,format:crate::media::MediaFormat)->bool{
+  match self{Self::Ebook{..}=>format.is_ebook(),Self::Pdf{..}=>format==crate::media::MediaFormat::Pdf}
+ }
+}
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct DocumentActivity{pub session:TxtActivity,pub source_hash:[u8;32],pub space:DocumentSpace}
+impl DocumentActivity{
+ pub(crate) fn check(&self)->Result<()>{
+  self.session.check()?;self.space.check()?;
+  if self.session.opened_offset>self.space.total()||self.session.spans.iter().any(|s|s.end>self.space.total())||
+     (matches!(self.space,DocumentSpace::Pdf{..})&&self.session.opened_offset>=self.space.total()){
+   return Err(invalid("document activity out of bounds"));
+  }Ok(())
+ }
+ pub fn covered_units(&self)->u64{self.session.covered_bytes()}
+}
+#[derive(Debug,Clone)]
+pub struct DocumentActivityEntry{pub activity:DocumentActivity,pub item:crate::local_media::LocalMedia}
+#[derive(Debug,Clone)]
+pub struct DocumentActivityPage{pub entries:Vec<DocumentActivityEntry>,pub next:Option<ActivityCursor>}
