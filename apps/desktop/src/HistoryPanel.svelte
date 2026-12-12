@@ -74,6 +74,6 @@
    {#if r.candidate_count>r.candidates.length}<p>Показано {r.candidates.length} из {r.candidate_count} кандидатов.</p>{/if}
    {#if r.book}<button class="secondary" disabled={busy||pending} onclick={()=>{if(r.book)onBook(r.book);}}>Открыть с локальной сохранённой позиции</button>{:else}<p>Нет соответствующего локального издания.</p>{/if}
   </section>
- {:else if selected&&!pending&&!error}<p>Нет принятых сеансов TXT в этом журнале.</p>{/each}
+ {:else}{#if selected&&!pending&&!error}<p>Нет принятых сеансов TXT в этом журнале.</p>{/if}{/each}
  {#if next}<button class="secondary" disabled={busy||pending} onclick={()=>void load(true)}>Ещё записи</button>{/if}
 </section>
