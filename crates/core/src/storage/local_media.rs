@@ -124,6 +124,7 @@ impl LocalIndex{
   let desired=desired.checked()?;let old=self.series(id)?;
   if old.revision!=desired.revision{return Err(Error::Conflict{expected:desired.revision as i64,actual:old.revision as i64});}
   if old==desired{return Ok(old);}
+  if old.revision>=i64::MAX as u64-1{return Err(Error::Invalid("media series revision exhausted".into()));}
   let n=self.0.execute("INSERT INTO media_series(id,series,volume,revision) VALUES(?1,?2,?3,1)
    ON CONFLICT(id) DO UPDATE SET series=excluded.series,volume=excluded.volume,revision=media_series.revision+1
    WHERE media_series.revision=?4",params![id.as_bytes().as_slice(),desired.series,desired.volume,desired.revision as i64])?;

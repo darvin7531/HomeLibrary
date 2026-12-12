@@ -19,7 +19,7 @@ fn connect(path:&Path)->Result<Connection>{
  c.pragma_update(None,"trusted_schema","OFF")?;
  let v:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
  if !matches!(v,5|6|7){return Err(Error::Schema("portable media backup requires local index v5, v6 or v7".into()));}
- let series_tables:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name='media_series' AND type='table'",[],|r|r.get(0))?;
+ let series_tables:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name='media_series'",[],|r|r.get(0))?;
  if series_tables!=i64::from(v==7){return Err(bad("series table/schema mismatch"));}
  Ok(c)
 }
@@ -100,10 +100,12 @@ pub(super) fn validate(path:&Path,entries:&Inventory,books:&[Book],allow_archive
  {
   let version:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
   if version==7{
-   let mut q=c.prepare("SELECT x.series,x.volume,x.revision FROM media_series x JOIN local_media m ON m.id=x.id")?;
+   let mut q=c.prepare("SELECT x.series,x.volume,x.revision,m.id FROM media_series x LEFT JOIN local_media m ON m.id=x.id")?;
    let mut rows=q.query([])?;
    while let Some(r)=rows.next()?{
     bounded(&mut count)?;
+    let owner:Option<Vec<u8>>=r.get(3)?;
+    if owner.is_none(){return Err(bad("orphaned series"));}
     let value=MediaSeries{series:r.get(0)?,volume:r.get(1)?,revision:number(r.get(2)?)?};
     if value.revision==0||value.clone().checked()?!=value{return Err(bad("noncanonical series"));}
    }
