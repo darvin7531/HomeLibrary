@@ -3,6 +3,9 @@ use crate::{Result,local_media::{LocalMedia,LocalMediaPage}};
 use std::path::PathBuf;
 use uuid::Uuid;
 impl RuntimeHandle{
+ pub fn search_txt_page(&self,query:String,after:Option<crate::BookCursor>,limit:usize)->Result<Ticket<crate::BookPage>>{self.submit(Lane::Control,move|lib|lib.search_txt_page(&query,after.as_ref(),limit))}
+ pub fn search_media_page(&self,query:String,after:Uuid,limit:usize)->Result<Ticket<LocalMediaPage>>{self.submit(Lane::Control,move|lib|lib.search_media_page(&query,after,limit))}
+ pub fn search_audiobook_page(&self,query:String,after:Uuid,limit:usize)->Result<Ticket<crate::local_media::AudiobookPage>>{self.submit(Lane::Control,move|lib|lib.search_audiobook_page(&query,after,limit))}
  pub fn import_local_media(&self,path:PathBuf)->Result<Ticket<LocalMedia>>{self.submit(Lane::Bulk,move|lib|lib.import_local_media(&path))}
  pub fn local_media_metadata(&self,id:Uuid)->Result<Ticket<crate::local_media::MediaMetadata>>{self.submit(Lane::Control,move|lib|lib.local_media_metadata(id))}
  pub fn save_local_media_metadata(&self,id:Uuid,metadata:crate::local_media::MediaMetadata)->Result<Ticket<crate::local_media::MediaMetadata>>{

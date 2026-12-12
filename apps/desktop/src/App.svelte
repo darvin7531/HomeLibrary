@@ -1,6 +1,7 @@
 <script lang="ts">
   import {onMount} from 'svelte';
   import {AUDIO_SPEEDS,SLEEP_MINUTES,SKIP_SECONDS,DEFAULT_AUDIO_PREFERENCES,readAudioPreferences,writeAudioPreferences,normalizeAudioPreferences,skipTarget,type AudioPreferences} from './audio-preferences';
+  import CatalogSearch from './CatalogSearch.svelte';
   import NetworkPanel from './NetworkPanel.svelte';
   import PairingPanel from './PairingPanel.svelte';
   import SharedCatalogPanel from './SharedCatalogPanel.svelte';
@@ -174,7 +175,7 @@
   let audioError=$state('');
   let audioTimer:ReturnType<typeof setInterval>|undefined;
   let filter=$state<'all'|'text'|'audio'>('all');
-  let visibleMedia=$derived(media.filter(m=>(filter==='all'||(filter==='audio'?m.audio:!m.audio))&&m.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
+  let visibleMedia=$derived(media.filter(m=>(filter==='all'||(filter==='audio'?m.audio:!m.audio))));
   let reader=$state<Reader|null>(null);
   let readerSettings=$state<ReaderSettings>({...DEFAULT_READER_SETTINGS});
   let readerSettingsWarning=$state('');
@@ -246,12 +247,11 @@
   });}
 
   let route=$state<'home'|'library'|'devices'>('home');
-  let query=$state('');
   let busy=$state(false);
   let ready=$state(false);
   let error=$state('');
   let notice=$state('');
-  let visible=$derived(books.filter(b=>filter!=='audio'&&b.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
+  let visible=$derived(books.filter(b=>filter!=='audio'));
   let currentText=$derived(reader ? reader.text.slice(reader.pages[reader.page].index,reader.pages[reader.page+1]?.index ?? reader.text.length) : '');
   function showError(e:unknown){error=typeof e==='string'?e:e instanceof Error?e.message:String(e);}
   async function load(reset=false){
@@ -535,8 +535,8 @@
           </form>
         </section>
       {/if}
+      <CatalogSearch {busy} {audioBusy} {platform} onBook={openBook} onMedia={openMedia} onAudiobook={openAudiobook} onEdit={editMedia}/>
       <div class="toolbar">
-        <label class="search"><span>⌕</span><input bind:value={query} placeholder="Поиск по загруженным книгам" aria-label="Поиск по загруженным книгам"/></label>
         <button class="secondary" disabled={busy} onclick={()=>void action(()=>load(true))}>Обновить</button>
       </div>
       <div class="filters"><button class:chosen={filter==='all'} onclick={()=>filter='all'}>Все</button><button class:chosen={filter==='text'} onclick={()=>filter='text'}>Книги</button><button class:chosen={filter==='audio'} onclick={()=>filter='audio'} disabled={!platform?.audio}>Аудиокниги</button></div>
@@ -633,7 +633,7 @@
               <button type="submit" class="primary" disabled={busy||audioBusy||draftChapters.length<2||!audiobookTitle.trim()}>Сохранить ({draftChapters.length} глав)</button>
             </form>
           {/if}
-          {#each audiobooks.filter(b=>b.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) as book (book.id)}
+          {#each audiobooks as book (book.id)}
             <div class="audiobook-entry"><div><strong>{book.title}</strong><small>Глава {book.current+1} из {book.chapters.length} · {book.chapters[book.current].title}</small></div>
               <button class="primary" disabled={busy||audioBusy} onclick={()=>openAudiobook(book)}>Продолжить</button>
             </div>
@@ -644,7 +644,7 @@
       <div class="section-title"><h2>Коллекция</h2><span>{visible.length+visibleMedia.length} показано</span></div>
       {#if !ready&&busy}<p role="status">Загрузка библиотеки…</p>
       {:else if !visible.length&&!visibleMedia.length}
-        <div class="empty"><div class="empty-icon">▤</div><h2>{query?'Ничего не найдено':'Здесь пока тихо'}</h2><p>{query?'Попробуйте другой запрос или загрузите следующую страницу.':'Добавьте первый текстовый файл и начните читать.'}</p>{#if !query}<button class="primary" disabled={busy} onclick={importBook}>Добавить книгу</button>{/if}</div>
+        <div class="empty"><div class="empty-icon">▤</div><h2>Здесь пока тихо</h2><p>Добавьте первый текстовый файл и начните читать.</p><button class="primary" disabled={busy} onclick={importBook}>Добавить книгу</button></div>
       {:else}
         <div class="grid">
           {#each visible as book (book.edition_id)}

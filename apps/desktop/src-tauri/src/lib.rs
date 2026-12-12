@@ -67,11 +67,11 @@ async fn blocking<T:Send+'static>(f:impl FnOnce()->CommandResult<T>+Send+'static
 fn err(e:impl std::fmt::Display)->String{e.to_string()}
 
 #[tauri::command]
-async fn catalog_page(app:AppHandle,after:Option<Cursor>)->CommandResult<Page>{
+async fn catalog_page(app:AppHandle,after:Option<Cursor>,query:Option<String>)->CommandResult<Page>{
     let h=handle(&app);
     blocking(move||{
         let after=after.map(|c|homelibrary_core::BookCursor{title:c.title,edition_id:c.edition_id});
-        let p=h.list_page(after,64).map_err(err)?.wait().map_err(err)?;
+        let p=match query{Some(q)=>h.search_txt_page(q,after,64),None=>h.list_page(after,64)}.map_err(err)?.wait().map_err(err)?;
         Ok(Page{books:p.books.into_iter().map(Into::into).collect(),next_after:p.next_after.map(|c|Cursor{title:c.title,edition_id:c.edition_id})})
     }).await
 }
@@ -116,10 +116,10 @@ impl From<homelibrary_core::local_media::LocalMedia> for MediaDto{
 #[derive(Serialize)]
 struct MediaPage{items:Vec<MediaDto>,next:Option<String>}
 #[tauri::command]
-async fn media_page(app:AppHandle,after:Option<String>)->CommandResult<MediaPage>{
+async fn media_page(app:AppHandle,after:Option<String>,query:Option<String>)->CommandResult<MediaPage>{
  let h=handle(&app);blocking(move||{
   let cursor=after.map(|s|uuid::Uuid::parse_str(&s).map_err(err)).transpose()?.unwrap_or(uuid::Uuid::nil());
-  let p=h.local_media_page(cursor,64).map_err(err)?.wait().map_err(err)?;
+  let p=match query{Some(q)=>h.search_media_page(q,cursor,64),None=>h.local_media_page(cursor,64)}.map_err(err)?.wait().map_err(err)?;
   Ok(MediaPage{items:p.items.into_iter().map(Into::into).collect(),next:p.next.map(|id|id.to_string())})
  }).await
 }
@@ -233,10 +233,10 @@ async fn audiobook_create(app:AppHandle,title:String,chapters:Vec<String>)->Comm
  }).await
 }
 #[tauri::command]
-async fn audiobook_page(app:AppHandle,after:Option<String>)->CommandResult<AudiobookPageDto>{
+async fn audiobook_page(app:AppHandle,after:Option<String>,query:Option<String>)->CommandResult<AudiobookPageDto>{
  let h=handle(&app);blocking(move||{
   let cursor=after.map(|s|uuid::Uuid::parse_str(&s).map_err(err)).transpose()?.unwrap_or(uuid::Uuid::nil());
-  let p=h.audiobook_page(cursor,8).map_err(err)?.wait().map_err(err)?;
+  let p=match query{Some(q)=>h.search_audiobook_page(q,cursor,8),None=>h.audiobook_page(cursor,8)}.map_err(err)?.wait().map_err(err)?;
   Ok(AudiobookPageDto{items:p.items.into_iter().map(Into::into).collect(),next:p.next.map(|id|id.to_string())})
  }).await
 }

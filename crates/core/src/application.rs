@@ -17,6 +17,7 @@ mod shared_progress;
 mod media_bookmark;
 pub use shared_progress::TxtBookmark;
 mod local_media;
+mod catalog_search;
 pub(crate) mod catalog_reading;
 pub(crate) mod reading;
 
