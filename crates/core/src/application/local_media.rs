@@ -34,7 +34,10 @@ impl Library{
  pub fn save_catalog_series(&self,kind:crate::local_media::SeriesKind,id:Uuid,series:crate::local_media::MediaSeries)->Result<crate::local_media::MediaSeries>{
   let series=series.checked()?;
   self.check_series_owner(kind,id)?;
-  if !self.root.join("local-media.db").try_exists()?&&series==crate::local_media::MediaSeries::default(){return Ok(series);}
+  if !self.root.join("local-media.db").try_exists()?{
+   if series.revision!=0{return Err(Error::Conflict{expected:series.revision as i64,actual:0});}
+   if series==crate::local_media::MediaSeries::default(){return Ok(series);}
+  }
   // TXT-only roots may not have a media store yet; create the same
   // durable directory layout required by portable media snapshots.
   MediaStore::open(&self.root,self.disk_policy)?;

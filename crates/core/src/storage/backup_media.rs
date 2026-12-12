@@ -38,6 +38,24 @@ fn has_archives(c:&Connection)->Result<bool>{
  Ok(count!=0)
 }
 pub(super) fn contains_archives(path:&Path)->Result<bool>{has_archives(&connect(path)?)}
+/// Narrow exception to the existing enrolled-media backup guard. A v8
+/// sidecar containing only local TXT series is still a TXT-only library.
+/// Any generic records, unknown tables or media files must fail closed.
+pub(super) fn txt_series_only(path:&Path)->Result<bool>{
+ let c=connect(path)?;
+ let v:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
+ if v!=8{return Ok(false);}
+ let allowed=["local_media","ebook_checkpoint","pdf_checkpoint","media_metadata","audiobook","audiobook_chapter","archive_object","archive_member","media_series","txt_series","audiobook_series"];
+ let mut q=c.prepare("SELECT name FROM sqlite_schema WHERE type IN ('table','view')")?;
+ let names=q.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+ if names.len()!=allowed.len()||names.iter().any(|name|!allowed.contains(&name.as_str())){return Ok(false);}
+ for table in allowed{
+  if table=="txt_series"{continue;}
+  let exists:bool=c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table})"),[],|r|r.get(0))?;
+  if exists{return Ok(false);}
+ }
+ Ok(true)
+}
 pub(super) fn estimate(path:&Path)->Result<u64>{
  let c=connect(path)?;
  let count=number(c.pragma_query_value(None,"page_count",|r|r.get(0))?)?;

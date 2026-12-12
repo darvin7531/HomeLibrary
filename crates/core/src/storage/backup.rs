@@ -30,6 +30,10 @@ impl Format{
 
 const MANIFEST: &str = "manifest.tsv";
 const BACKUP_MARKER: &str = ".backup";
+
+pub(crate) fn txt_series_only(root:&Path)->Result<bool>{
+ backup_media::txt_series_only(&root.join(backup_media::DB))
+}
 type Inventory = BTreeMap<String, (u64, String)>;
 
 fn regular(path: &Path) -> Result<()> {

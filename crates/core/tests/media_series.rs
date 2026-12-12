@@ -99,3 +99,33 @@ fn txt_only_series_backup_and_group_series_are_separate(){
  assert_eq!(copy.audiobook(book.id).unwrap(),book);
  assert_eq!(copy.catalog_series(SeriesKind::Txt,id).unwrap(),saved);
 }
+
+#[test]
+fn txt_series_does_not_block_preexisting_txt_only_backup_guard(){
+ use homelibrary_core::local_media::SeriesKind;
+ let dir=tempfile::tempdir().unwrap();
+ let root=dir.path().join("live");
+ let mut lib=Library::open(&root).unwrap();
+ let p=dir.path().join("Text.txt");std::fs::write(&p,b"text").unwrap();
+ let book=lib.import_txt(p).unwrap();
+ let id=Uuid::parse_str(&book.edition_id).unwrap();
+ // This fixture exercises the conservative marker-based guard, not a
+ // full enrollment protocol or restoration of device trust.
+ std::fs::write(root.join(".enrollment-initialized"),b"guard fixture").unwrap();
+ lib.backup(dir.path().join("before")).unwrap();
+ let s=lib.save_catalog_series(SeriesKind::Txt,id,MediaSeries{series:"Series".into(),volume:None,revision:0}).unwrap();
+ let snapshot=dir.path().join("after");
+ lib.backup(&snapshot).unwrap();
+ let restored=dir.path().join("restored");
+ Library::restore_backup(&snapshot,&restored).unwrap();
+ assert!(!restored.join(".enrollment-initialized").exists());
+ assert_eq!(Library::open(&restored).unwrap().catalog_series(SeriesKind::Txt,id).unwrap(),s);
+ // Do not turn the exception into an enrolled media export path.
+ let orphan=root.join("media/objects/untracked");
+ std::fs::write(&orphan,b"bytes").unwrap();
+ assert!(lib.backup(dir.path().join("blocked-by-object")).is_err());
+ std::fs::remove_file(orphan).unwrap();
+ let p=dir.path().join("Track.mp3");std::fs::write(&p,b"audio").unwrap();
+ lib.import_local_media(&p).unwrap();
+ assert!(lib.backup(dir.path().join("blocked-by-media")).is_err());
+}
