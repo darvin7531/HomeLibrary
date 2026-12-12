@@ -20,6 +20,7 @@ fn mixed_collection_membership_search_and_portable_restore(){
  }
  let group=lib.create_audiobook("Group".into(),ids.clone()).unwrap();
  let audio=lib.save_audio_checkpoint(ids[0],100,0).unwrap();
+ let group=lib.audiobook(group.id).unwrap(); // snapshot after the chapter checkpoint
  let c2=lib.set_collection_member(c.id,CollectionMember{kind:SeriesKind::Media,id:ids[0]},true,c1.revision).unwrap();
  let c3=lib.set_collection_member(c.id,CollectionMember{kind:SeriesKind::Audiobook,id:group.id},true,c2.revision).unwrap();
  let renamed=lib.rename_collection(c.id,"Read later",c3.revision).unwrap();
