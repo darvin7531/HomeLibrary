@@ -115,6 +115,7 @@ impl CatalogTags{
   self.tags.sort();self.tags.dedup();Ok(self)
  }
  pub(crate) fn decode(raw:String,revision:u64)->Result<Self>{
+  if raw.len()>32*128+31{return Err(Error::Integrity("stored catalog tags exceed bounds".into()));}
   let tags=if raw.is_empty(){Vec::new()}else{raw.split(',').map(str::to_owned).collect()};
   let value=Self{tags,revision};
   if revision==0||value.clone().checked()?!=value{return Err(Error::Integrity("noncanonical catalog tags".into()));}

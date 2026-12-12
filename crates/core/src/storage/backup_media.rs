@@ -40,8 +40,8 @@ fn has_archives(c:&Connection)->Result<bool>{
  Ok(count!=0)
 }
 pub(super) fn contains_archives(path:&Path)->Result<bool>{has_archives(&connect(path)?)}
-/// Narrow exception to the existing enrolled-media backup guard. A v8
-/// sidecar containing only local TXT series is still a TXT-only library.
+/// Narrow exception to the existing enrolled-media backup guard. A v8/v9
+/// sidecar containing only local TXT organization is still a TXT-only library.
 /// Any generic records, unknown tables or media files must fail closed.
 pub(super) fn txt_series_only(path:&Path)->Result<bool>{
  let c=connect(path)?;

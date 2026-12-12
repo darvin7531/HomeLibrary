@@ -64,3 +64,31 @@ fn txt_tags_only_preserve_existing_portable_export(){
  lib.import_local_media(&p).unwrap();
  assert!(lib.backup(dir.path().join("blocked")).is_err());
 }
+
+#[test]
+fn legacy_v8_snapshot_preserves_series_and_migrates_tags(){
+ let dir=tempfile::tempdir().unwrap();
+ let root=dir.path().join("live");
+ let mut lib=Library::open(&root).unwrap();
+ let p=dir.path().join("Text.txt");std::fs::write(&p,b"legacy").unwrap();
+ let txt=lib.import_txt(p).unwrap();let id=Uuid::parse_str(&txt.edition_id).unwrap();
+ let series=lib.save_catalog_series(SeriesKind::Txt,id,MediaSeries{series:"Old cycle".into(),volume:Some(3),revision:0}).unwrap();
+ drop(lib);
+ let c=rusqlite::Connection::open(root.join("local-media.db")).unwrap();
+ c.execute_batch("DROP TABLE catalog_tags; PRAGMA user_version=8;").unwrap();drop(c);
+ let lib=Library::open(&root).unwrap();
+ let backup=dir.path().join("legacy");let restored=dir.path().join("restored");
+ lib.backup(&backup).unwrap();Library::restore_backup(&backup,&restored).unwrap();
+ let copy=Library::open(&restored).unwrap();
+ assert_eq!(copy.catalog_tags(SeriesKind::Txt,id).unwrap(),CatalogTags::default());
+ assert_eq!(copy.catalog_series(SeriesKind::Txt,id).unwrap(),series);
+ let tags=copy.save_catalog_tags(SeriesKind::Txt,id,CatalogTags{tags:vec!["new".into()],revision:0}).unwrap();
+ assert_eq!(tags.revision,1);
+ assert_eq!(copy.catalog_series(SeriesKind::Txt,id).unwrap(),series);
+ drop(copy);
+ let c=rusqlite::Connection::open(restored.join("local-media.db")).unwrap();
+ c.execute("UPDATE catalog_tags SET tags='BAD'",[]).unwrap();drop(c);
+ let copy=Library::open(&restored).unwrap();
+ assert!(copy.catalog_tags(SeriesKind::Txt,id).is_err());
+ assert!(copy.backup(dir.path().join("corrupt")).is_err());
+}
