@@ -54,6 +54,7 @@ impl Library{
  /// One audio producer, independent of TXT and of the durable checkpoint.
  pub fn start_audio_activity(&mut self,edition:Uuid,group:Option<Uuid>,position_ms:u64,duration_ms:u64)->Result<AudioActivity>{
   self.active_audio_activity=None;
+  if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(edition.to_string()));}
   let index=LocalIndex::open(&self.root)?;
   let item=index.get(edition)?;
   if !item.format.is_audio(){return Err(Error::Invalid("not an audio edition".into()));}

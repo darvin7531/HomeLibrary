@@ -55,6 +55,16 @@ mod tests{
   assert!(a.apply("current",4,11000,10000).is_err());
   assert_eq!(a.sequence,3);
   a.apply("current",4,1500,10000).unwrap();
+  use homelibrary_core::activity::PlayedInterval;
+  let span=PlayedInterval{start:1000,end:1500,elapsed_ms:500,speed_percent:100};
+  assert!(a.observe("obsolete",1,10000,span).is_err());
+  a.observe("current",1,10000,span).unwrap();
+  a.observe("current",1,10000,span).unwrap();
+  let history=a.handle.audio_activity_page(None,32).unwrap().wait().unwrap();
+  assert_eq!(history.entries.len(),1);
+  assert_eq!(history.entries[0].activity.covered_ms(),500);
+  assert_eq!(history.entries[0].activity.session.active_ms,500);
+  assert_eq!(a.item.position_ms,1500);
   let rev=a.item.revision;drop(a);runtime.shutdown().unwrap();
   let runtime=Runtime::start(root.path(),RuntimeConfig::default()).unwrap();let h=runtime.handle();
   let (restored,_)=h.local_audio_source(id).unwrap().wait().unwrap();

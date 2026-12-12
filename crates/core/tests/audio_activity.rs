@@ -5,7 +5,10 @@ fn actual_audio_intervals_preserve_gaps_replays_and_checkpoint(){
  let dir=tempfile::tempdir().unwrap();let root=dir.path().join("live");
  let mut lib=Library::open(&root).unwrap();let p=dir.path().join("Audio.mp3");std::fs::write(&p,b"audio fixture").unwrap();
  let item=lib.import_local_media(&p).unwrap();
- let group=lib.create_audiobook("Group".into(),vec![item.id]).unwrap();
+ let p2=dir.path().join("Chapter2.mp3");std::fs::write(&p2,b"second chapter fixture").unwrap();
+ let second_item=lib.import_local_media(&p2).unwrap();
+ let group=lib.create_audiobook("Group".into(),vec![item.id,second_item.id]).unwrap();
+ assert!(lib.start_audio_activity(second_item.id,Some(group.id),0,20000).is_err());
  let before=lib.save_audio_checkpoint(item.id,1000,0).unwrap();
  let a=lib.start_audio_activity(item.id,Some(group.id),1000,20000).unwrap();assert_eq!(a.covered_ms(),0);
  let a=lib.record_audio_activity(a.session.id,0,interval(1000,2000,1000,100)).unwrap();
@@ -27,4 +30,29 @@ fn actual_audio_intervals_preserve_gaps_replays_and_checkpoint(){
  assert!(page.entries.iter().any(|e|e.activity==second));
  assert!(copy.record_audio_activity(second.session.id,0,interval(1000,2000,1000,100)).is_err());
  assert_eq!(copy.local_audio_source(item.id).unwrap().0,before);
+}
+
+#[test]
+fn legacy_v11_activity_migration_and_audio_backup_validation(){
+ let dir=tempfile::tempdir().unwrap();let root=dir.path().join("live");
+ let mut lib=Library::open(&root).unwrap();
+ let p=dir.path().join("Book.txt");std::fs::write(&p,b"txt").unwrap();
+ let b=lib.import_txt(p).unwrap();let id=uuid::Uuid::parse_str(&b.edition_id).unwrap();
+ let txt=lib.start_txt_activity(id,0,0).unwrap();
+ let p=dir.path().join("Audio.mp3");std::fs::write(&p,b"audio").unwrap();
+ let item=lib.import_local_media(&p).unwrap();drop(lib);
+ let db=rusqlite::Connection::open(root.join("local-media.db")).unwrap();
+ db.execute_batch("DROP TABLE audio_activity; PRAGMA user_version=11;").unwrap();drop(db);
+ let lib=Library::open(&root).unwrap();let backup=dir.path().join("legacy");let restored=dir.path().join("restored");
+ lib.backup(&backup).unwrap();Library::restore_backup(&backup,&restored).unwrap();
+ let mut copy=Library::open(&restored).unwrap();
+ assert!(copy.audio_activity_page(None,32).unwrap().entries.is_empty());
+ assert_eq!(copy.txt_activity_page(None,32).unwrap().entries[0].session,txt);
+ let a=copy.start_audio_activity(item.id,None,0,10000).unwrap();
+ copy.record_audio_activity(a.session.id,0,interval(0,1000,1000,100)).unwrap();
+ drop(copy);
+ let db=rusqlite::Connection::open(restored.join("local-media.db")).unwrap();
+ db.execute("UPDATE audio_activity SET spans='0:10001'",[]).unwrap();drop(db);
+ let copy=Library::open(&restored).unwrap();
+ assert!(copy.backup(dir.path().join("invalid")).is_err());
 }
