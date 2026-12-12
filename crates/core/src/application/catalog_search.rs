@@ -13,12 +13,12 @@ fn needle(query: &str) -> Result<String> {
 }
 
 fn contains(value: &str, query: &str) -> bool {
-    // #tag is an explicit exact label filter, not a title substring.
-    !query.starts_with('#') && value.to_lowercase().contains(query)
+    // tag: is an explicit exact label filter, not a title substring.
+    !query.starts_with("tag:") && value.to_lowercase().contains(query)
 }
 fn matches_tags(index:&LocalIndex,kind:SeriesKind,id:Uuid,q:&str)->Result<bool>{
  let tags=index.catalog_tags(kind,id)?;
- Ok(if let Some(tag)=q.strip_prefix('#'){tags.tags.iter().any(|t|t==tag)}else{tags.tags.iter().any(|t|t.contains(q))})
+ Ok(if let Some(tag)=q.strip_prefix("tag:"){tags.tags.iter().any(|t|t==tag)}else{tags.tags.iter().any(|t|t.contains(q))})
 }
 
 impl Library {
