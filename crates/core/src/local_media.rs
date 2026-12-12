@@ -72,3 +72,25 @@ pub(crate) fn check_audiobook(title:&str,ids:&[Uuid])->Result<()>{
  if unique.len()!=ids.len(){return Err(Error::Invalid("duplicate audiobook chapter".into()));}
  Ok(())
 }
+
+ 
+/// Local bibliographic grouping, independent from signed metadata and playback.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MediaSeries {
+    pub series: String,
+    pub volume: Option<u32>,
+    pub revision: u64,
+}
+impl MediaSeries {
+    pub(crate) fn checked(mut self) -> Result<Self> {
+        self.series = self.series.trim().to_owned();
+        if self.series.len() > 1024 || self.series.chars().any(char::is_control)
+            || self.volume.is_some_and(|v| v == 0 || v > 100_000)
+            || (self.series.is_empty() && self.volume.is_some())
+            || self.revision >= i64::MAX as u64
+        {
+            return Err(Error::Invalid("invalid media series or volume".into()));
+        }
+        Ok(self)
+    }
+}

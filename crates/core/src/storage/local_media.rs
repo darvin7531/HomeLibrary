@@ -1,5 +1,5 @@
 //! Local media index is deliberately distinct from signed shared manifests.
-use crate::{Error,Result,local_media::{LocalMedia,LocalMediaPage,EbookCheckpoint,check_ebook,PdfCheckpoint,check_pdf,MediaMetadata,validate_item,Audiobook,AudiobookPage,check_audiobook,MAX_AUDIOBOOK_PAGE},media::MediaFormat};
+use crate::{Error,Result,local_media::{LocalMedia,LocalMediaPage,EbookCheckpoint,check_ebook,PdfCheckpoint,check_pdf,MediaMetadata,MediaSeries,validate_item,Audiobook,AudiobookPage,check_audiobook,MAX_AUDIOBOOK_PAGE},media::MediaFormat};
 use rusqlite::{Connection,OptionalExtension,params};
 use std::path::Path;
 use uuid::Uuid;
@@ -27,7 +27,7 @@ impl LocalIndex{
       position_ms INTEGER NOT NULL DEFAULT 0 CHECK(position_ms>=0),revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
       UNIQUE(hash,format)) STRICT, WITHOUT ROWID;
       PRAGMA user_version=1; COMMIT;")?,
-   1|2|3|4|5|6=>{},_=>return Err(Error::Schema("local media index version".into()))
+   1|2|3|4|5|6|7=>{},_=>return Err(Error::Schema("local media index version".into()))
   }
   if version<2{
    c.execute_batch("BEGIN IMMEDIATE;
@@ -68,6 +68,13 @@ impl LocalIndex{
       CREATE INDEX archive_member_edition ON archive_member(edition,format,archive_hash,ordinal);
       PRAGMA user_version=6; COMMIT;")?;
   }
+  if version<7{
+   c.execute_batch("BEGIN IMMEDIATE;
+      CREATE TABLE media_series(id BLOB PRIMARY KEY REFERENCES local_media(id),series TEXT NOT NULL,
+      volume INTEGER CHECK(volume BETWEEN 1 AND 100000),revision INTEGER NOT NULL CHECK(revision>0),
+      CHECK(series<>'' OR volume IS NULL)) STRICT, WITHOUT ROWID;
+      PRAGMA user_version=7; COMMIT;")?;
+  }
   c.pragma_update(None,"foreign_keys","ON")?;
   crate::storage::sync_dir(root)?;Ok(Self(c))
  }
@@ -100,6 +107,28 @@ impl LocalIndex{
   let mut items=stmt.query_map(params![after.as_bytes().as_slice(),(limit+1) as i64],row)?.collect::<rusqlite::Result<Vec<_>>>()?;
   let more=items.len()>limit;if more{items.pop();}
   let next=if more{items.last().map(|m|m.id)}else{None};Ok(LocalMediaPage{items,next})
+ }
+ pub(crate) fn series(&self,id:Uuid)->Result<MediaSeries>{
+  self.get(id)?;
+  let old=self.0.query_row("SELECT series,volume,revision FROM media_series WHERE id=?1",[id.as_bytes().as_slice()],|r|
+   Ok(MediaSeries{series:r.get(0)?,volume:r.get(1)?,revision:r.get(2)?})).optional()?;
+  match old{
+   None=>Ok(MediaSeries::default()),
+   Some(value)=>{
+    if value.revision==0||value.clone().checked()?!=value{return Err(Error::Integrity("stored series is not canonical".into()));}
+    Ok(value)
+   }
+  }
+ }
+ pub(crate) fn save_series(&self,id:Uuid,desired:MediaSeries)->Result<MediaSeries>{
+  let desired=desired.checked()?;let old=self.series(id)?;
+  if old.revision!=desired.revision{return Err(Error::Conflict{expected:desired.revision as i64,actual:old.revision as i64});}
+  if old==desired{return Ok(old);}
+  let n=self.0.execute("INSERT INTO media_series(id,series,volume,revision) VALUES(?1,?2,?3,1)
+   ON CONFLICT(id) DO UPDATE SET series=excluded.series,volume=excluded.volume,revision=media_series.revision+1
+   WHERE media_series.revision=?4",params![id.as_bytes().as_slice(),desired.series,desired.volume,desired.revision as i64])?;
+  if n!=1{return Err(Error::Integrity("media series changed".into()));}
+  self.series(id)
  }
  pub(crate) fn metadata(&self,id:Uuid)->Result<MediaMetadata>{
   let m=self.get(id)?;
@@ -306,7 +335,7 @@ mod audiobook_tests{
   let a=item("01",1,MediaFormat::Mp3);let b=item("02",2,MediaFormat::M4b);let pdf=item("PDF",3,MediaFormat::Pdf);
   index.insert(&a).unwrap();index.insert(&b).unwrap();index.insert(&pdf).unwrap();
   let saved=index.checkpoint(b.id,3456,0).unwrap();
-  index.0.execute_batch("DROP TABLE archive_member; DROP TABLE archive_object; DROP TABLE audiobook_chapter; DROP TABLE audiobook; PRAGMA user_version=4;").unwrap();drop(index);
+  index.0.execute_batch("DROP TABLE media_series; DROP TABLE archive_member; DROP TABLE archive_object; DROP TABLE audiobook_chapter; DROP TABLE audiobook; PRAGMA user_version=4;").unwrap();drop(index);
   let mut index=LocalIndex::open(root.path()).unwrap();
   assert_eq!(index.get(b.id).unwrap(),saved);
   assert!(index.create_audiobook("Book".into(),vec![a.id,a.id]).is_err());
