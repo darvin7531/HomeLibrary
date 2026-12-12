@@ -66,7 +66,7 @@ fn legacy_v9_snapshot_preserves_tags_and_migrates_collections(){
  let tags=lib.save_catalog_tags(SeriesKind::Txt,id,CatalogTags{tags:vec!["legacy".into()],revision:0}).unwrap();
  drop(lib);
  let c=rusqlite::Connection::open(root.join("local-media.db")).unwrap();
- c.execute_batch("DROP TABLE audio_activity; DROP TABLE txt_activity; DROP TABLE collection_member; DROP TABLE user_collection; PRAGMA user_version=9;").unwrap();drop(c);
+ c.execute_batch("DROP TABLE document_activity; DROP TABLE audio_activity; DROP TABLE txt_activity; DROP TABLE collection_member; DROP TABLE user_collection; PRAGMA user_version=9;").unwrap();drop(c);
  let lib=Library::open(&root).unwrap();
  let backup=dir.path().join("legacy");let restored=dir.path().join("restored");
  lib.backup(&backup).unwrap();Library::restore_backup(&backup,&restored).unwrap();

@@ -42,7 +42,7 @@ fn legacy_v11_activity_migration_and_audio_backup_validation(){
  let p=dir.path().join("Audio.mp3");std::fs::write(&p,b"audio").unwrap();
  let item=lib.import_local_media(&p).unwrap();drop(lib);
  let db=rusqlite::Connection::open(root.join("local-media.db")).unwrap();
- db.execute_batch("DROP TABLE audio_activity; PRAGMA user_version=11;").unwrap();drop(db);
+ db.execute_batch("DROP TABLE document_activity; DROP TABLE audio_activity; PRAGMA user_version=11;").unwrap();drop(db);
  let lib=Library::open(&root).unwrap();let backup=dir.path().join("legacy");let restored=dir.path().join("restored");
  lib.backup(&backup).unwrap();Library::restore_backup(&backup,&restored).unwrap();
  let mut copy=Library::open(&restored).unwrap();

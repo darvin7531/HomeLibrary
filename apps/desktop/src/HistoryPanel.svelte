@@ -2,6 +2,7 @@
  import {onMount,onDestroy} from 'svelte';
  import LocalActivityPanel from './LocalActivityPanel.svelte';
  import AudioActivityPanel from './AudioActivityPanel.svelte';
+ import DocumentActivityPanel from './DocumentActivityPanel.svelte';
  import {client,type Book,type HistoryScope,type HistoryRun,type HistoryOp} from './client';
  let {busy,onBook}:{busy:boolean;onBook:(book:Book)=>void}=$props();
  let scopes=$state<HistoryScope[]>([]);
@@ -50,8 +51,9 @@
  onDestroy(()=>{generation++;});
  function percent(offset:number,total:number){return total>0?Math.floor(offset/total*100):0;}
 </script>
-<section class="hero"><div><p class="eyebrow">СОХРАНЁННЫЙ ЖУРНАЛ</p><h1>История чтения</h1><p>Локальные наблюдения чтения TXT и прослушивания аудио. Принятые события канонического журнала показаны отдельно.</p></div><button class="secondary" disabled={busy||pending} onclick={()=>void refresh()}>Обновить</button></section>
+<section class="hero"><div><p class="eyebrow">СОХРАНЁННЫЙ ЖУРНАЛ</p><h1>История чтения</h1><p>Локальные наблюдения чтения TXT, EPUB, FB2, PDF и прослушивания аудио. Принятые события канонического журнала показаны отдельно.</p></div><button class="secondary" disabled={busy||pending} onclick={()=>void refresh()}>Обновить</button></section>
 <LocalActivityPanel {busy} {onBook}/>
+<DocumentActivityPanel {busy}/>
 <AudioActivityPanel {busy}/>
 <section class="details-panel">
  <h2>Канонический журнал</h2>
