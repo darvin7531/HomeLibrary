@@ -10,12 +10,15 @@ use std::path::{Path,PathBuf};
 use std::{fs::{self,File},process::{Command,Stdio},time::{Duration,Instant},thread};
 use tauri::{AppHandle,Manager};
 use uuid::Uuid;
+use crate::reading_activity::{ActivityDto,SpanDto,document_sample};
+use homelibrary_core::activity::DocumentSpace;
+use std::collections::HashSet;
 const MAX_IMAGE:u64=12*1024*1024;
 #[cfg(not(target_os="android"))]
 const MAX_INFO:u64=1024*1024;
-pub(super) struct Session{id:Uuid,path:PathBuf,pages:u32}
+pub(super) struct Session{id:Uuid,path:PathBuf,pages:u32,activity:Option<Uuid>,rendered:HashSet<u32>}
 #[derive(Serialize)]
-pub(super) struct PdfPage{page:u32,pages:u32,revision:u64,png:String}
+pub(super) struct PdfPage{page:u32,pages:u32,revision:u64,png:String,activity:Option<ActivityDto>,activity_error:Option<String>}
 #[cfg(not(target_os="android"))]
 fn run(mut command:Command,dir:&Path,watched:Option<&Path>)->CommandResult<Vec<u8>>{
  let stdout=dir.join("stdout");let stderr=dir.join("stderr");
@@ -104,24 +107,30 @@ fn platform_render(app:&AppHandle,path:&Path,page:u32)->CommandResult<String>{
   validate_native_png(&r.png)?;Ok(r.png)
  }
 }
-fn response(p:PdfCheckpoint,png:String)->PdfPage{PdfPage{page:p.page,pages:p.pages,revision:p.revision,png}}
+fn response(p:PdfCheckpoint,png:String)->PdfPage{PdfPage{page:p.page,pages:p.pages,revision:p.revision,png,activity:None,activity_error:None}}
 #[tauri::command]
 pub(super) async fn open_pdf(app:AppHandle,id:String)->CommandResult<PdfPage>{
  let h=handle(&app);blocking(move||{
   let id=Uuid::parse_str(&id).map_err(err)?;
   let state=app.state::<Desktop>();let mut slot=state.pdf.lock().map_err(|_|"PDF session unavailable")?;
-  let (_,path)=crate::archive_import::pdf_source(&h,id)?;
+  let (m,path)=crate::archive_import::pdf_source(&h,id)?;
   let pages=platform_page_count(&app,&path)?;
   let p=h.pdf_checkpoint(id,pages).map_err(err)?.wait().map_err(err)?;
-  let image=platform_render(&app,&path,p.page)?;*slot=Some(Session{id,path,pages});Ok(response(p,image))
+  let image=platform_render(&app,&path,p.page)?;
+  let started=h.start_document_activity(id,m.hash,DocumentSpace::Pdf{pages},(p.page-1) as u64,p.revision).map_err(err).and_then(|t|t.wait().map_err(err));
+  let (activity,activity_error)=match started{Ok(a)=>(Some(a.session),None),Err(e)=>(None,Some(e))};
+  let token=activity.as_ref().map(|s|s.id);
+  let mut answer=response(p,image);
+  answer.activity=activity.map(Into::into);answer.activity_error=activity_error;
+  *slot=Some(Session{id,path,pages,activity:token,rendered:HashSet::from([answer.page])});Ok(answer)
  }).await
 }
 #[tauri::command]
 pub(super) async fn pdf_page(app:AppHandle,id:String,page:u32,expected_revision:u64)->CommandResult<PdfPage>{
  let h=handle(&app);blocking(move||{
   let id=Uuid::parse_str(&id).map_err(err)?;
-  let state=app.state::<Desktop>();let slot=state.pdf.lock().map_err(|_|"PDF session unavailable")?;
-  let s=slot.as_ref().filter(|s|s.id==id).ok_or("PDF session changed")?;
+  let state=app.state::<Desktop>();let mut slot=state.pdf.lock().map_err(|_|"PDF session unavailable")?;
+  let s=slot.as_mut().filter(|s|s.id==id).ok_or("PDF session changed")?;
   if !(1..=s.pages).contains(&page){return Err("page outside document".into());}
   let image=platform_render(&app,&s.path,page)?;
   let p=h.save_pdf_checkpoint(id,PdfCheckpoint{page,pages:s.pages,revision:expected_revision}).map_err(err)?.wait().map_err(err)?;
@@ -130,6 +139,7 @@ pub(super) async fn pdf_page(app:AppHandle,id:String,page:u32,expected_revision:
    use homelibrary_core::{ProgressIntent,media_bookmark::{MediaPosition,MediaCoordinate}};
    state.progress.enqueue(id,ProgressIntent::Media(MediaPosition{coordinate:MediaCoordinate::Pdf{page:p.page,pages:p.pages},revision:p.revision}));
   }
+  s.rendered.insert(page);
   Ok(response(p,image))
  }).await
 }
@@ -178,4 +188,19 @@ mod tests{
   assert_eq!(reopened.page,2);assert_eq!(reopened.revision,saved.revision);
   runtime.shutdown().unwrap();
  }
+}
+
+#[tauri::command]
+pub(super) async fn record_pdf_activity(app:AppHandle,id:String,expected_revision:u64,active_ms:u64,spans:Vec<SpanDto>)->CommandResult<ActivityDto>{
+ let h=handle(&app);blocking(move||{
+  let token=Uuid::parse_str(&id).map_err(err)?;
+  let state=app.state::<Desktop>();let slot=state.pdf.lock().map_err(|_|"PDF session unavailable")?;
+  let s=slot.as_ref().filter(|s|s.activity==Some(token)).ok_or("PDF observation retired")?;
+  if spans.len()>64{return Err("too many PDF observation spans".into());}
+  for span in &spans{
+   if span.start>=span.end||span.end>s.pages as u64||!(span.start..span.end).all(|p|s.rendered.contains(&((p+1) as u32))){return Err("PDF page not rendered in this session".into());}
+  }
+  let sample=document_sample(expected_revision,active_ms,spans)?;
+  Ok(h.record_document_activity(token,sample).map_err(err)?.wait().map_err(err)?.session.into())
+ }).await
 }

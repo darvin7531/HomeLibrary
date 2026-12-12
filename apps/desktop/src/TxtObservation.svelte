@@ -2,7 +2,7 @@
  import {onMount} from 'svelte';
  import {client,type TxtActivity} from './client';
  import {splitBlocks,observe,normalizeSpans,IDLE_MS,type Span,type ObservationState} from './reader-observation';
- let {session,text,offset,paused,onError}:{session:TxtActivity;text:string;offset:number;paused:boolean;onError:(message:string)=>void}=$props();
+ let {session,kind,text,offset,paused,onError}:{session:TxtActivity;kind:'txt'|'ebook';text:string;offset:number;paused:boolean;onError:(message:string)=>void}=$props();
  let blocks=$derived(splitBlocks(text,offset));
  let container=$state<HTMLSpanElement|null>(null);
  const observation:ObservationState={visible:new Map()};
@@ -31,7 +31,7 @@
   const batchMs=elapsed,batchSpans=spans;
   elapsed=0;spans=[];
   try{
-   const result=await client.activityRecord(session.id,revision,batchMs,batchSpans);
+   const result=await (kind==='ebook'?client.recordEbookActivity:client.activityRecord)(session.id,revision,batchMs,batchSpans);
    revision=result.revision;
   }catch(e){
    failed=true;elapsed=0;spans=[];

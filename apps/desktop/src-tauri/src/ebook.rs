@@ -4,10 +4,12 @@ use homelibrary_core::local_media::EbookCheckpoint;
 use serde::Serialize;
 use tauri::{AppHandle,Manager};
 use uuid::Uuid;
+use crate::reading_activity::{ActivityDto,SpanDto,document_sample};
+use homelibrary_core::activity::DocumentSpace;
 
-pub(super) struct Session{pub id:Uuid,pub document:Ebook}
+pub(super) struct Session{pub id:Uuid,pub document:Ebook,activity:Option<Uuid>}
 #[derive(Serialize)]
-pub(super) struct OpenEbook{text:String,chapters:Vec<Chapter>,position:Position}
+pub(super) struct OpenEbook{text:String,chapters:Vec<Chapter>,position:Position,activity:Option<ActivityDto>,activity_error:Option<String>}
 fn position(p:EbookCheckpoint)->Position{Position{byte_offset:p.byte_offset as i64,revision:p.revision as i64}}
 
 #[tauri::command]
@@ -20,8 +22,11 @@ pub(super) async fn open_ebook(app:AppHandle,id:String)->CommandResult<OpenEbook
   let doc=ebook_format::read(&path,m.format,m.hash)?;
   let p=h.ebook_checkpoint(id,doc.fingerprint,doc.text.len() as u64).map_err(err)?.wait().map_err(err)?;
   if !doc.text.is_char_boundary(p.byte_offset as usize){return Err("saved ebook coordinate is not a UTF-8 boundary".into());}
-  let answer=OpenEbook{text:doc.text.clone(),chapters:doc.chapters.clone(),position:position(p)};
-  *slot=Some(Session{id,document:doc});Ok(answer)
+  let activity=h.start_document_activity(id,m.hash,DocumentSpace::Ebook{fingerprint:doc.fingerprint,text_len:doc.text.len() as u64},p.byte_offset,p.revision).map_err(err).and_then(|t|t.wait().map_err(err));
+  let (activity,activity_error)=match activity{Ok(a)=>(Some(a.session),None),Err(e)=>(None,Some(e))};
+  let token=activity.as_ref().map(|s|s.id);
+  let answer=OpenEbook{text:doc.text.clone(),chapters:doc.chapters.clone(),position:position(p),activity:activity.map(Into::into),activity_error};
+  *slot=Some(Session{id,document:doc,activity:token});Ok(answer)
  }).await
 }
 #[tauri::command]
@@ -49,5 +54,20 @@ pub(super) async fn close_ebook(app:AppHandle,id:String)->CommandResult<()>{
   let state=app.state::<Desktop>();let mut slot=state.ebook.lock().map_err(|_|"ebook session unavailable")?;
   if slot.as_ref().is_some_and(|s|s.id==id){slot.take();}
   Ok(())
+ }).await
+}
+
+#[tauri::command]
+pub(super) async fn record_ebook_activity(app:AppHandle,id:String,expected_revision:u64,active_ms:u64,spans:Vec<SpanDto>)->CommandResult<ActivityDto>{
+ let h=handle(&app);blocking(move||{
+  let token=Uuid::parse_str(&id).map_err(err)?;
+  let state=app.state::<Desktop>();let slot=state.ebook.lock().map_err(|_|"ebook session unavailable")?;
+  let s=slot.as_ref().filter(|s|s.activity==Some(token)).ok_or("ebook observation retired")?;
+  for span in &spans{
+   let start=usize::try_from(span.start).map_err(err)?;let end=usize::try_from(span.end).map_err(err)?;
+   if !s.document.text.is_char_boundary(start)||!s.document.text.is_char_boundary(end){return Err("invalid ebook observation UTF-8 boundary".into());}
+  }
+  let sample=document_sample(expected_revision,active_ms,spans)?;
+  Ok(h.record_document_activity(token,sample).map_err(err)?.wait().map_err(err)?.session.into())
  }).await
 }

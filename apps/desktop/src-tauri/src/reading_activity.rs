@@ -3,7 +3,7 @@ use homelibrary_core::{activity::{TxtActivity,ActivitySample,ActivityCursor},his
 use serde::{Serialize,Deserialize};
 use uuid::Uuid;
 #[derive(Serialize,Deserialize)]
-pub(super) struct SpanDto{start:u64,end:u64}
+pub(super) struct SpanDto{pub(super) start:u64,pub(super) end:u64}
 #[derive(Serialize)]
 pub(super) struct ActivityDto{
  id:String,edition:String,opened_at:u64,opened_offset:u64,active_ms:u64,revision:u64,covered_bytes:u64
@@ -56,5 +56,22 @@ pub(super) async fn audio_activity_page(app:AppHandle,after:Option<CursorDto>)->
    opened_at:e.activity.session.opened_at,opened_offset:e.activity.session.opened_offset,
    duration_ms:e.activity.duration_ms,active_ms:e.activity.session.active_ms,covered_ms:e.activity.covered_ms()
   }).collect(),next:p.next.map(|a|CursorDto{opened_at:a.opened_at,id:a.id.to_string()})})
+ }).await
+}
+
+pub(super) fn document_sample(expected_revision:u64,active_ms:u64,spans:Vec<SpanDto>)->CommandResult<ActivitySample>{
+ if spans.len()>64{return Err("Too many observed spans".into());}
+ Ok(ActivitySample{expected_revision,active_ms,spans:spans.into_iter().map(|s|Interval{start:s.start,end:s.end}).collect()})
+}
+#[derive(Serialize)]
+struct DocumentEntryDto{session:ActivityDto,title:String,format:String,total:u64}
+#[derive(Serialize)]
+pub(super) struct DocumentPageDto{entries:Vec<DocumentEntryDto>,next:Option<CursorDto>}
+#[tauri::command]
+pub(super) async fn document_activity_page(app:AppHandle,after:Option<CursorDto>)->CommandResult<DocumentPageDto>{
+ let h=handle(&app);blocking(move||{
+  let after=after.map(|a|Uuid::parse_str(&a.id).map(|id|ActivityCursor{opened_at:a.opened_at,id})).transpose().map_err(err)?;
+  let p=h.document_activity_page(after,32).map_err(err)?.wait().map_err(err)?;
+  Ok(DocumentPageDto{entries:p.entries.into_iter().map(|e|DocumentEntryDto{session:e.activity.session.into(),title:e.item.title,format:e.item.format.extension().into(),total:e.activity.space.total()}).collect(),next:p.next.map(|a|CursorDto{opened_at:a.opened_at,id:a.id.to_string()})})
  }).await
 }
