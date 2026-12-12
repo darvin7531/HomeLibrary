@@ -43,7 +43,7 @@ fn legacy_v6_backup_restores_and_migrates_without_losing_metadata(){
  let metadata=lib.save_local_media_metadata(m.id,metadata).unwrap();
  drop(lib);
  let c=rusqlite::Connection::open(root.join("local-media.db")).unwrap();
- c.execute_batch("DROP TABLE txt_series; DROP TABLE audiobook_series; DROP TABLE media_series; PRAGMA user_version=6;").unwrap();drop(c);
+ c.execute_batch("DROP TABLE catalog_tags; DROP TABLE txt_series; DROP TABLE audiobook_series; DROP TABLE media_series; PRAGMA user_version=6;").unwrap();drop(c);
  let lib=Library::open(&root).unwrap();
  let backup=dir.path().join("legacy");let restored=dir.path().join("restored");
  lib.backup(&backup).unwrap();Library::restore_backup(&backup,&restored).unwrap();

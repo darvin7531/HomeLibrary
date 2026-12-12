@@ -1,6 +1,6 @@
 //! Portable local-media snapshot validation. No live database migration,
 //! trust-state restoration or materialization into a live root is implicit here.
-use crate::{Error,Result,local_media::{LocalMedia,MediaMetadata,MediaSeries,EbookCheckpoint,PdfCheckpoint,validate_item,check_ebook,check_pdf,check_audiobook},media::MediaFormat};
+use crate::{Error,Result,local_media::{LocalMedia,MediaMetadata,MediaSeries,CatalogTags,EbookCheckpoint,PdfCheckpoint,validate_item,check_ebook,check_pdf,check_audiobook},media::MediaFormat};
 use rusqlite::{Connection,OpenFlags};
 use std::{path::Path,collections::{BTreeMap,HashSet},fs::File};
 use crate::{Book,archive::{ArchiveObject,ArchiveMember,MAX_ARCHIVE_MEMBERS},archive_zip::VerifiedZip};
@@ -18,13 +18,15 @@ fn connect(path:&Path)->Result<Connection>{
  let c=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
  c.pragma_update(None,"trusted_schema","OFF")?;
  let v:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
- if !matches!(v,5|6|7|8){return Err(Error::Schema("portable media backup requires local index v5 through v8".into()));}
+ if !matches!(v,5|6|7|8|9){return Err(Error::Schema("portable media backup requires local index v5 through v9".into()));}
  let series_tables:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name='media_series'",[],|r|r.get(0))?;
  if series_tables!=i64::from(v>=7){return Err(bad("series table/schema mismatch"));}
  for name in ["txt_series","audiobook_series"]{
   let n:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name=?1",[name],|r|r.get(0))?;
-  if n!=i64::from(v==8){return Err(bad("catalog series table/schema mismatch"));}
+  if n!=i64::from(v>=8){return Err(bad("catalog series table/schema mismatch"));}
  }
+ let tags:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name='catalog_tags'",[],|r|r.get(0))?;
+ if tags!=i64::from(v>=9){return Err(bad("tags table/schema mismatch"));}
  Ok(c)
 }
 fn has_archives(c:&Connection)->Result<bool>{
@@ -44,13 +46,18 @@ pub(super) fn contains_archives(path:&Path)->Result<bool>{has_archives(&connect(
 pub(super) fn txt_series_only(path:&Path)->Result<bool>{
  let c=connect(path)?;
  let v:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
- if v!=8{return Ok(false);}
- let allowed=["local_media","ebook_checkpoint","pdf_checkpoint","media_metadata","audiobook","audiobook_chapter","archive_object","archive_member","media_series","txt_series","audiobook_series"];
+ if v<8{return Ok(false);}
+ let mut allowed=vec!["local_media","ebook_checkpoint","pdf_checkpoint","media_metadata","audiobook","audiobook_chapter","archive_object","archive_member","media_series","txt_series","audiobook_series"];
+ if v>=9{allowed.push("catalog_tags");}
  let mut q=c.prepare("SELECT name FROM sqlite_schema WHERE type IN ('table','view')")?;
  let names=q.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
  if names.len()!=allowed.len()||names.iter().any(|name|!allowed.contains(&name.as_str())){return Ok(false);}
  for table in allowed{
   if table=="txt_series"{continue;}
+  if table=="catalog_tags"{
+   let exists:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM catalog_tags WHERE kind!='txt')",[],|r|r.get(0))?;
+   if exists{return Ok(false);}continue;
+  }
   let exists:bool=c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table})"),[],|r|r.get(0))?;
   if exists{return Ok(false);}
  }
@@ -135,7 +142,7 @@ pub(super) fn validate(path:&Path,entries:&Inventory,books:&[Book],allow_archive
  }
  {
   let version:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
-  if version==8{
+  if version>=8{
    let txt:HashSet<&str>=books.iter().map(|b|b.edition_id.as_str()).collect();
    for (table,group) in [("txt_series",false),("audiobook_series",true)]{
     let mut q=c.prepare(&format!("SELECT id,series,volume,revision FROM {table}"))?;
@@ -150,6 +157,25 @@ pub(super) fn validate(path:&Path,entries:&Inventory,books:&[Book],allow_archive
      let value=MediaSeries{series:r.get(1)?,volume:r.get(2)?,revision:number(r.get(3)?)?};
      if value.revision==0||value.clone().checked()?!=value{return Err(bad("noncanonical catalogue series"));}
     }
+   }
+  }
+ }
+ {
+  let version:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
+  if version>=9{
+   let txt:HashSet<&str>=books.iter().map(|b|b.edition_id.as_str()).collect();
+   let mut q=c.prepare("SELECT kind,id,tags,revision FROM catalog_tags")?;
+   let mut rows=q.query([])?;
+   while let Some(r)=rows.next()?{
+    bounded(&mut count)?;
+    let owner=id(r.get(1)?)?;
+    let kind:String=r.get(0)?;
+    let table=match kind.as_str(){"txt"=>None,"media"=>Some("local_media"),"audiobook"=>Some("audiobook"),_=>return Err(bad("unknown tag owner kind"))};
+    if let Some(table)=table{
+     let exists:i64=c.query_row(&format!("SELECT count(*) FROM {table} WHERE id=?1"),[owner.as_bytes().as_slice()],|r|r.get(0))?;
+     if exists!=1{return Err(bad("orphaned catalog tags"));}
+    }else if !txt.contains(owner.to_string().as_str()){return Err(bad("orphaned TXT tags"));}
+    CatalogTags::decode(r.get(2)?,number(r.get(3)?)?)?;
    }
   }
  }

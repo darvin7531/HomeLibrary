@@ -26,6 +26,21 @@ impl Library{
    SeriesKind::Audiobook=>{self.audiobook(id)?;},
   }Ok(())
  }
+ pub fn catalog_tags(&self,kind:crate::local_media::SeriesKind,id:Uuid)->Result<crate::local_media::CatalogTags>{
+  self.check_series_owner(kind,id)?;
+  if !self.root.join("local-media.db").try_exists()?{return Ok(crate::local_media::CatalogTags::default());}
+  LocalIndex::open(&self.root)?.catalog_tags(kind,id)
+ }
+ pub fn save_catalog_tags(&self,kind:crate::local_media::SeriesKind,id:Uuid,tags:crate::local_media::CatalogTags)->Result<crate::local_media::CatalogTags>{
+  let tags=tags.checked()?;
+  self.check_series_owner(kind,id)?;
+  if !self.root.join("local-media.db").try_exists()?{
+   if tags.revision!=0{return Err(Error::Conflict{expected:tags.revision as i64,actual:0});}
+   if tags==crate::local_media::CatalogTags::default(){return Ok(tags);}
+  }
+  MediaStore::open(&self.root,self.disk_policy)?;
+  LocalIndex::open(&self.root)?.save_catalog_tags(kind,id,tags)
+ }
  pub fn catalog_series(&self,kind:crate::local_media::SeriesKind,id:Uuid)->Result<crate::local_media::MediaSeries>{
   self.check_series_owner(kind,id)?;
   if !self.root.join("local-media.db").try_exists()?{return Ok(crate::local_media::MediaSeries::default());}

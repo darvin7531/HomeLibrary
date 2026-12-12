@@ -13,7 +13,12 @@ fn needle(query: &str) -> Result<String> {
 }
 
 fn contains(value: &str, query: &str) -> bool {
-    value.to_lowercase().contains(query)
+    // #tag is an explicit exact label filter, not a title substring.
+    !query.starts_with('#') && value.to_lowercase().contains(query)
+}
+fn matches_tags(index:&LocalIndex,kind:SeriesKind,id:Uuid,q:&str)->Result<bool>{
+ let tags=index.catalog_tags(kind,id)?;
+ Ok(if let Some(tag)=q.strip_prefix('#'){tags.tags.iter().any(|t|t==tag)}else{tags.tags.iter().any(|t|t.contains(q))})
 }
 
 impl Library {
@@ -29,7 +34,7 @@ impl Library {
             let mut matches = Vec::new();
             for book in page.books {
                 let id = Uuid::parse_str(&book.edition_id).map_err(|_|Error::Integrity("invalid TXT edition ID".into()))?;
-                if contains(&book.title,&q) || contains(&index.catalog_series(SeriesKind::Txt,id)?.series,&q) { matches.push(book); }
+                if contains(&book.title,&q) || contains(&index.catalog_series(SeriesKind::Txt,id)?.series,&q) || matches_tags(&index,SeriesKind::Txt,id,&q)? { matches.push(book); }
             }
             page.books=matches;
         }
@@ -45,7 +50,7 @@ impl Library {
         let mut page = index.page(after, limit)?;
         let mut matches = Vec::new();
         for item in page.items {
-            if contains(&item.title, &q) || contains(&index.metadata(item.id)?.author, &q) || contains(&index.series(item.id)?.series, &q) {
+            if contains(&item.title, &q) || contains(&index.metadata(item.id)?.author, &q) || contains(&index.series(item.id)?.series, &q) || matches_tags(&index,SeriesKind::Media,item.id,&q)? {
                 matches.push(item);
             }
         }
@@ -60,7 +65,7 @@ impl Library {
         let index=LocalIndex::open(&self.root)?;
         let mut matches=Vec::new();
         for book in page.items {
-            if contains(&book.title,&q) || contains(&index.catalog_series(SeriesKind::Audiobook,book.id)?.series,&q) { matches.push(book); }
+            if contains(&book.title,&q) || contains(&index.catalog_series(SeriesKind::Audiobook,book.id)?.series,&q) || matches_tags(&index,SeriesKind::Audiobook,book.id,&q)? { matches.push(book); }
         }
         page.items=matches;
         Ok(page)

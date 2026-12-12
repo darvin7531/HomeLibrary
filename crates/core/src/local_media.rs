@@ -98,3 +98,26 @@ impl MediaSeries {
 /// The three independent local catalogue identity namespaces.
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum SeriesKind { Media, Txt, Audiobook }
+
+/// Local user labels. Canonical lowercase, sorted, unique, independently
+/// revisioned; empty sets retain their revision to prevent stale revival.
+#[derive(Debug,Clone,PartialEq,Eq,Default)]
+pub struct CatalogTags {pub tags:Vec<String>,pub revision:u64}
+impl CatalogTags{
+ pub(crate) fn checked(mut self)->Result<Self>{
+  if self.tags.len()>32||self.revision>=i64::MAX as u64{return Err(Error::Invalid("catalog tags bounds".into()));}
+  for tag in &mut self.tags{
+   *tag=tag.trim().to_lowercase();
+   if tag.is_empty()||tag.len()>128||tag.chars().any(|c|c.is_control()||c==',' ){
+    return Err(Error::Invalid("invalid tag".into()));
+   }
+  }
+  self.tags.sort();self.tags.dedup();Ok(self)
+ }
+ pub(crate) fn decode(raw:String,revision:u64)->Result<Self>{
+  let tags=if raw.is_empty(){Vec::new()}else{raw.split(',').map(str::to_owned).collect()};
+  let value=Self{tags,revision};
+  if revision==0||value.clone().checked()?!=value{return Err(Error::Integrity("noncanonical catalog tags".into()));}
+  Ok(value)
+ }
+}
