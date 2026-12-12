@@ -36,7 +36,15 @@ export interface HistoryOp {origin:string;seq:string}
 export interface HistoryCandidate {id:HistoryOp;session:string;offset:number;kind:'opened'|'active';conflicting_lineage:boolean}
 export interface HistoryRun {start:HistoryOp;run:string;profile:string;kind:'initial'|'reread';edition:string;book:Book|null;byte_len:number;covered_bytes:number;coverage_events:number;opened_events:number;active_events:number;candidates:HistoryCandidate[];candidate_count:number;recommendation:'none'|'incomplete'|'auto'|'ambiguous';unpublished_draft:boolean}
 export interface HistoryPage {active_scope:boolean;complete:boolean;runs:HistoryRun[];next:HistoryOp|null}
+export interface ActivitySpan {start:number;end:number}
+export interface TxtActivity {id:string;edition:string;opened_at:number;opened_offset:number;active_ms:number;revision:number;covered_bytes:number}
+export interface ActivityCursor {opened_at:number;id:string}
+export interface ActivityEntry {session:TxtActivity;book:Book}
+export interface ActivityPage {entries:ActivityEntry[];next:ActivityCursor|null}
 export interface ClientPort {
+  activityStart(edition:string,openedOffset:number,expectedRevision:number):Promise<TxtActivity>;
+  activityRecord(id:string,expectedRevision:number,activeMs:number,spans:ActivitySpan[]):Promise<TxtActivity>;
+  activityPage(after:ActivityCursor|null):Promise<ActivityPage>;
   historyScopes():Promise<HistoryScope[]>;
   historyPage(scope:HistoryScope,after:HistoryOp|null):Promise<HistoryPage>;
   backupExport():Promise<BackupReport|null>;
@@ -86,6 +94,9 @@ export interface ClientPort {
   savePosition(editionId:string,byteOffset:number,expectedRevision:number):Promise<Position>;
 }
 export const client:ClientPort={
+  activityStart:(edition,openedOffset,expectedRevision)=>invoke('activity_start',{edition,openedOffset,expectedRevision}),
+  activityRecord:(id,expectedRevision,activeMs,spans)=>invoke('activity_record',{id,expectedRevision,activeMs,spans}),
+  activityPage:after=>invoke('activity_page',{after}),
   historyScopes:()=>invoke('history_scopes'),
   historyPage:(scope,after)=>invoke('history_page',{scope,after}),
   backupExport:()=>invoke('backup_export'),

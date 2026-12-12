@@ -75,7 +75,7 @@ fn legacy_v8_snapshot_preserves_series_and_migrates_tags(){
  let series=lib.save_catalog_series(SeriesKind::Txt,id,MediaSeries{series:"Old cycle".into(),volume:Some(3),revision:0}).unwrap();
  drop(lib);
  let c=rusqlite::Connection::open(root.join("local-media.db")).unwrap();
- c.execute_batch("DROP TABLE collection_member; DROP TABLE user_collection; DROP TABLE catalog_tags; PRAGMA user_version=8;").unwrap();drop(c);
+ c.execute_batch("DROP TABLE txt_activity; DROP TABLE collection_member; DROP TABLE user_collection; DROP TABLE catalog_tags; PRAGMA user_version=8;").unwrap();drop(c);
  let lib=Library::open(&root).unwrap();
  let backup=dir.path().join("legacy");let restored=dir.path().join("restored");
  lib.backup(&backup).unwrap();Library::restore_backup(&backup,&restored).unwrap();

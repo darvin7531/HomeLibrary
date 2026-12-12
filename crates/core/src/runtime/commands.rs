@@ -4,6 +4,17 @@ use std::path::Path;
 use crate::history::{TextSpace,Scope,JournalScope,JournalReceipt,Replay,LocalHistoryCommand,Operation,DraftWrite,ProgressDraft,FreezeDraft,ProducerClaim,ProducerLease,check_batch};
 
 impl RuntimeHandle {
+    pub fn start_txt_activity(&self,edition:uuid::Uuid,opened_offset:i64,expected_revision:i64)->Result<Ticket<crate::activity::TxtActivity>>{
+        self.submit(Lane::Control,move|lib|lib.start_txt_activity(edition,opened_offset,expected_revision))
+    }
+    pub fn record_txt_activity(&self,id:uuid::Uuid,sample:crate::activity::ActivitySample)->Result<Ticket<crate::activity::TxtActivity>>{
+        sample.check()?;
+        self.submit(Lane::Control,move|lib|lib.record_txt_activity(id,sample))
+    }
+    pub fn txt_activity_page(&self,after:Option<crate::activity::ActivityCursor>,limit:usize)->Result<Ticket<crate::activity::ActivityPage>>{
+        self.submit(Lane::Control,move|lib|lib.txt_activity_page(after,limit))
+    }
+
     pub fn local_history_page(&self,scope:Scope,after:Option<crate::history::OpId>,limit:usize)->Result<Ticket<crate::LocalHistoryPage>>{
         self.submit(Lane::Bulk,move|lib|lib.local_history_page(scope,after,limit))
     }
