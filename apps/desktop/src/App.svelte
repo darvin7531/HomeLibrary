@@ -5,7 +5,7 @@
   import NetworkPanel from './NetworkPanel.svelte';
   import PairingPanel from './PairingPanel.svelte';
   import SharedCatalogPanel from './SharedCatalogPanel.svelte';
-  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioImportBatch,type ArchiveImport,type ArchivePreview,type Audiobook,type AudioStatus,type EmbeddedChapters,type AudioAction,type Chapter,type PdfPage,type Metadata,type MediaSeries,type SeriesKind,type LocalIdentity,type PlatformCapabilities,type BackupLibraries,type BackupReport} from './client';
+  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioImportBatch,type ArchiveImport,type ArchivePreview,type Audiobook,type AudioStatus,type EmbeddedChapters,type AudioAction,type Chapter,type PdfPage,type Metadata,type MediaSeries,type SeriesKind,type CatalogTags,type LocalIdentity,type PlatformCapabilities,type BackupLibraries,type BackupReport} from './client';
   import {pageStarts,PAGE_CHARS,type PageStart} from './reader';
   import {readRecent,writeRecent,touchRecent,recentKey,type Recent} from './recent';
   import {DEFAULT_READER_SETTINGS,READER_FONTS,READER_WIDTHS,READER_SIZES,READER_SPACINGS,normalizeReaderSettings,readReaderSettings,writeReaderSettings,type ReaderSettings} from './reader-settings';
@@ -187,14 +187,15 @@
   function resetReaderSettings(){changeReaderSettings({...DEFAULT_READER_SETTINGS});}
   let pdf=$state<{id:string;title:string;data:PdfPage}|null>(null);
   let pdfJump=$state(1);
-  let edit=$state<{id:string;kind:SeriesKind;title:string;data:Metadata|null;series:MediaSeries}|null>(null);
+  let edit=$state<{id:string;kind:SeriesKind;title:string;data:Metadata|null;series:MediaSeries;tags:CatalogTags;tagDraft:string}|null>(null);
   let identity=$state<LocalIdentity|null>(null);
   function editMedia(item:MediaItem){void action(async()=>{
-    const [data,series]=await Promise.all([client.mediaMetadata(item.id),client.mediaSeries(item.id)]);
-    edit={id:item.id,kind:'media',title:item.title,data,series};
+    const [data,series,tags]=await Promise.all([client.mediaMetadata(item.id),client.mediaSeries(item.id),client.catalogTags('media',item.id)]);
+    edit={id:item.id,kind:'media',title:item.title,data,series,tags,tagDraft:tags.tags.join(', ')};
   });}
   function editSeries(kind:'txt'|'audiobook',id:string,title:string){void action(async()=>{
-    edit={id,kind,title,data:null,series:await client.catalogSeries(kind,id)};
+    const [series,tags]=await Promise.all([client.catalogSeries(kind,id),client.catalogTags(kind,id)]);
+    edit={id,kind,title,data:null,series,tags,tagDraft:tags.tags.join(', ')};
   });}
   function saveMetadata(){void action(async()=>{
     if(!edit||!edit.data)return;
@@ -210,6 +211,13 @@
     if(!series.series.trim()&&series.volume!==null)throw new Error('Для номера тома укажите серию.');
     edit.series=await client.saveCatalogSeries(edit.kind,edit.id,series);
     notice='Серия сохранена на этом устройстве. Повторите поиск для обновления выдачи.';
+  });}
+  function saveTags(){void action(async()=>{
+    if(!edit)return;
+    const tags=edit.tagDraft.split(',').map(t=>t.trim()).filter(Boolean);
+    const saved=await client.saveCatalogTags(edit.kind,edit.id,{tags,revision:edit.tags.revision});
+    edit.tags=saved;edit.tagDraft=saved.tags.join(', ');
+    notice='Теги сохранены на этом устройстве. Для точного поиска введите tag:тег.';
   });}
   let backupLibraries=$state<BackupLibraries|null>(null);
   let backupReport=$state<BackupReport|null>(null);
@@ -552,7 +560,14 @@
             <p>Локальные сведения, пока не передаются на другие устройства.</p>
             <label>Серия <input maxlength="1024" bind:value={edit.series.series} disabled={busy}/></label>
             <label>Номер тома <input type="number" min="1" max="100000" step="1" value={edit.series.volume??''} disabled={busy} oninput={e=>{if(edit)edit.series.volume=e.currentTarget.value===''?null:e.currentTarget.valueAsNumber;}}/></label>
-            <div class="import-actions"><button class="primary" type="submit" disabled={busy}>Сохранить серию</button><button class="secondary" type="button" disabled={busy} onclick={()=>edit=null}>Закрыть</button></div>
+            <div class="import-actions"><button class="primary" type="submit" disabled={busy}>Сохранить серию</button></div>
+          </form>
+          <form onsubmit={(e)=>{e.preventDefault();saveTags();}}>
+            <h3>Теги</h3>
+            <label>Теги через запятую <input maxlength="4160" bind:value={edit.tagDraft} disabled={busy} placeholder="фэнтези, любимое, прочитать"/></label>
+            <p>До 32 тегов, каждый до 128 байт UTF-8. Очистите поле для удаления всех тегов. Локальные сведения.</p>
+            {#if edit.tags.tags.length}<p>Сохранено: {edit.tags.tags.map(t=>'#'+t).join(' · ')}</p>{/if}
+            <div class="import-actions"><button class="primary" type="submit" disabled={busy}>Сохранить теги</button><button class="secondary" type="button" disabled={busy} onclick={()=>edit=null}>Закрыть</button></div>
           </form>
         </section>
       {/if}
@@ -656,7 +671,7 @@
           {/if}
           {#each audiobooks as book (book.id)}
             <div class="audiobook-entry"><div><strong>{book.title}</strong><small>Глава {book.current+1} из {book.chapters.length} · {book.chapters[book.current].title}</small></div>
-              <div><button class="primary" disabled={busy||audioBusy} onclick={()=>openAudiobook(book)}>Продолжить</button><button class="secondary" disabled={busy} onclick={()=>editSeries('audiobook',book.id,book.title)}>Серия</button></div>
+              <div><button class="primary" disabled={busy||audioBusy} onclick={()=>openAudiobook(book)}>Продолжить</button><button class="secondary" disabled={busy} onclick={()=>editSeries('audiobook',book.id,book.title)}>Сведения</button></div>
             </div>
           {:else}<p>Сгруппируйте несколько аудиофайлов в одну книгу.</p>{/each}
           {#if audiobookCursor}<button class="secondary" disabled={busy} onclick={moreAudiobooks}>Ещё аудиокниги</button>{/if}
@@ -672,7 +687,7 @@
             <div class="media-card"><button class="book" disabled={busy} onclick={()=>openBook(book)}>
               <div class="cover"><div class="cover-lines">▤</div><span>TXT</span></div>
               <div class="book-title">{book.title}</div><div class="book-meta">Текст · {size(book.bytes)}</div>
-            </button><button class="secondary media-edit" disabled={busy} onclick={()=>editSeries('txt',book.edition_id,book.title)}>Серия</button></div>
+            </button><button class="secondary media-edit" disabled={busy} onclick={()=>editSeries('txt',book.edition_id,book.title)}>Сведения</button></div>
           {/each}
           {#each visibleMedia as item (item.id)}
             <div class="media-card">

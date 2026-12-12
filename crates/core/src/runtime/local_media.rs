@@ -3,6 +3,10 @@ use crate::{Result,local_media::{LocalMedia,LocalMediaPage}};
 use std::path::PathBuf;
 use uuid::Uuid;
 impl RuntimeHandle{
+ pub fn catalog_tags(&self,kind:crate::local_media::SeriesKind,id:Uuid)->Result<Ticket<crate::local_media::CatalogTags>>{self.submit(Lane::Control,move|lib|lib.catalog_tags(kind,id))}
+ pub fn save_catalog_tags(&self,kind:crate::local_media::SeriesKind,id:Uuid,tags:crate::local_media::CatalogTags)->Result<Ticket<crate::local_media::CatalogTags>>{
+  let tags=tags.checked()?;self.submit(Lane::Control,move|lib|lib.save_catalog_tags(kind,id,tags))
+ }
  pub fn catalog_series(&self,kind:crate::local_media::SeriesKind,id:Uuid)->Result<Ticket<crate::local_media::MediaSeries>>{self.submit(Lane::Control,move|lib|lib.catalog_series(kind,id))}
  pub fn save_catalog_series(&self,kind:crate::local_media::SeriesKind,id:Uuid,series:crate::local_media::MediaSeries)->Result<Ticket<crate::local_media::MediaSeries>>{
   let series=series.checked()?;self.submit(Lane::Control,move|lib|lib.save_catalog_series(kind,id,series))

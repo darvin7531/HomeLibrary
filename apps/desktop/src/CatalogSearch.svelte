@@ -49,17 +49,18 @@
 
 <section class="details-panel" aria-label="Поиск по библиотеке">
   <form class="import-actions" onsubmit={e=>{e.preventDefault();search();}}>
-    <label class="search"><span>⌕</span><input bind:value={query} maxlength="1024" placeholder="Название, автор или серия" aria-label="Поиск по всей локальной библиотеке"/></label>
+    <label class="search"><span>⌕</span><input bind:value={query} maxlength="1024" placeholder="Название, автор, серия или тег" aria-label="Поиск по всей локальной библиотеке"/></label>
     <button class="primary" type="submit" disabled={busy||!platform||!query.trim()}>Найти</button>
     {#if applied||query}<button class="secondary" type="button" onclick={()=>{clear();query='';}}>Очистить</button>{/if}
   </form>
+  <p>Для точного поиска по тегу: tag:фэнтези.</p>
   {#if error}<p role="alert">{error}</p>{/if}
   {#if applied}
     <div class="section-title"><h2>Результаты: {applied}</h2><span>{books.length+media.length+groups.length}</span></div>
     {#if loading}<p role="status">Поиск по библиотеке…</p>{/if}
     {#if !loading&&!error&&!books.length&&!media.length&&!groups.length&&!txtNext&&!mediaNext&&!groupNext}<p>Ничего не найдено.</p>{/if}
     {#each books as book (book.edition_id)}
-      <div class="audiobook-entry"><strong>{book.title} · TXT</strong><button class="secondary" disabled={busy} onclick={()=>onBook(book)}>Открыть</button><button class="secondary" disabled={busy} onclick={()=>onEditSeries('txt',book.edition_id,book.title)}>Серия</button></div>
+      <div class="audiobook-entry"><strong>{book.title} · TXT</strong><button class="secondary" disabled={busy} onclick={()=>onBook(book)}>Открыть</button><button class="secondary" disabled={busy} onclick={()=>onEditSeries('txt',book.edition_id,book.title)}>Сведения</button></div>
     {/each}
     {#if txtNext}<button class="secondary" disabled={busy||loading} onclick={()=>void load('txt')}>Ещё TXT</button>{/if}
     {#each media as item (item.id)}
@@ -67,7 +68,7 @@
     {/each}
     {#if mediaNext}<button class="secondary" disabled={busy||loading} onclick={()=>void load('media')}>Ещё книги и аудиофайлы</button>{/if}
     {#each groups as book (book.id)}
-      <div class="audiobook-entry"><strong>{book.title} · {book.chapters.length} глав</strong><button class="secondary" disabled={busy||audioBusy||!platform?.audio} onclick={()=>onAudiobook(book)}>Продолжить</button><button class="secondary" disabled={busy} onclick={()=>onEditSeries('audiobook',book.id,book.title)}>Серия</button></div>
+      <div class="audiobook-entry"><strong>{book.title} · {book.chapters.length} глав</strong><button class="secondary" disabled={busy||audioBusy||!platform?.audio} onclick={()=>onAudiobook(book)}>Продолжить</button><button class="secondary" disabled={busy} onclick={()=>onEditSeries('audiobook',book.id,book.title)}>Сведения</button></div>
     {/each}
     {#if groupNext}<button class="secondary" disabled={busy||loading} onclick={()=>void load('groups')}>Ещё аудиокниги</button>{/if}
     {#if error}<button class="secondary" disabled={busy||loading} onclick={search}>Повторить поиск</button>{/if}
