@@ -20,6 +20,7 @@ export type AudioAction='play'|'pause'|'seek'|'status'|'speed'|'sleep';
 export interface Chapter {title:string;byte_offset:number}
 export interface OpenEbook extends OpenBook {chapters:Chapter[]}
 export interface PdfPage {page:number;pages:number;revision:number;png:string}
+export interface MediaSeries {series:string;volume:number|null;revision:number}
 export interface Metadata {title:string;author:string;description:string;revision:number}
 export interface LocalIdentity {library_id:string;profile_id:string;origin_id:string}
 export interface PlatformCapabilities {android:boolean;audio:boolean;pdf:boolean;sharing:boolean}
@@ -32,6 +33,8 @@ export interface ClientPort {
   backupLibraries():Promise<BackupLibraries>;
   backupSelectLibrary(name:string):Promise<void>;
   platformCapabilities():Promise<PlatformCapabilities>;
+  mediaSeries(id:string):Promise<MediaSeries>;
+  saveMediaSeries(id:string,series:MediaSeries):Promise<MediaSeries>;
   mediaMetadata(id:string):Promise<Metadata>;
   saveMediaMetadata(id:string,metadata:Metadata):Promise<Metadata>;
   localIdentity():Promise<LocalIdentity>;
@@ -68,6 +71,8 @@ export const client:ClientPort={
   backupLibraries:()=>invoke('backup_libraries'),
   backupSelectLibrary:name=>invoke('backup_select_library',{name}),
   platformCapabilities:()=>invoke('platform_capabilities'),
+  mediaSeries:id=>invoke('media_series',{id}),
+  saveMediaSeries:(id,series)=>invoke('save_media_series',{id,series}),
   mediaMetadata:id=>invoke('media_metadata',{id}),
   saveMediaMetadata:(id,metadata)=>invoke('save_media_metadata',{id,metadata}),
   localIdentity:()=>invoke('local_identity'),
