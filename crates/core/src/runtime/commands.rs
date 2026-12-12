@@ -4,6 +4,17 @@ use std::path::Path;
 use crate::history::{TextSpace,Scope,JournalScope,JournalReceipt,Replay,LocalHistoryCommand,Operation,DraftWrite,ProgressDraft,FreezeDraft,ProducerClaim,ProducerLease,check_batch};
 
 impl RuntimeHandle {
+    pub fn start_audio_activity(&self,edition:uuid::Uuid,group:Option<uuid::Uuid>,position_ms:u64,duration_ms:u64)->Result<Ticket<crate::activity::AudioActivity>>{
+        self.submit(Lane::Control,move|lib|lib.start_audio_activity(edition,group,position_ms,duration_ms))
+    }
+    pub fn record_audio_activity(&self,id:uuid::Uuid,expected_revision:u64,interval:crate::activity::PlayedInterval)->Result<Ticket<crate::activity::AudioActivity>>{
+        interval.check()?;
+        self.submit(Lane::Control,move|lib|lib.record_audio_activity(id,expected_revision,interval))
+    }
+    pub fn audio_activity_page(&self,after:Option<crate::activity::ActivityCursor>,limit:usize)->Result<Ticket<crate::activity::AudioActivityPage>>{
+        self.submit(Lane::Control,move|lib|lib.audio_activity_page(after,limit))
+    }
+
     pub fn start_txt_activity(&self,edition:uuid::Uuid,opened_offset:i64,expected_revision:i64)->Result<Ticket<crate::activity::TxtActivity>>{
         self.submit(Lane::Control,move|lib|lib.start_txt_activity(edition,opened_offset,expected_revision))
     }

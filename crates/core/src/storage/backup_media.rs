@@ -18,7 +18,7 @@ fn connect(path:&Path)->Result<Connection>{
  let c=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
  c.pragma_update(None,"trusted_schema","OFF")?;
  let v:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
- if !matches!(v,5|6|7|8|9|10|11){return Err(Error::Schema("portable media backup requires local index v5 through v11".into()));}
+ if !matches!(v,5|6|7|8|9|10|11|12){return Err(Error::Schema("portable media backup requires local index v5 through v12".into()));}
  let series_tables:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name='media_series'",[],|r|r.get(0))?;
  if series_tables!=i64::from(v>=7){return Err(bad("series table/schema mismatch"));}
  for name in ["txt_series","audiobook_series"]{
@@ -33,6 +33,8 @@ fn connect(path:&Path)->Result<Connection>{
  }
  let activity:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name='txt_activity'",[],|r|r.get(0))?;
  if activity!=i64::from(v>=11){return Err(bad("activity table/schema mismatch"));}
+ let audio:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name='audio_activity'",[],|r|r.get(0))?;
+ if audio!=i64::from(v>=12){return Err(bad("audio activity table/schema mismatch"));}
  Ok(c)
 }
 fn has_archives(c:&Connection)->Result<bool>{
@@ -57,6 +59,7 @@ pub(super) fn txt_series_only(path:&Path)->Result<bool>{
  if v>=9{allowed.push("catalog_tags");}
  if v>=10{allowed.extend(["user_collection","collection_member"]);}
  if v>=11{allowed.push("txt_activity");}
+ if v>=12{allowed.push("audio_activity");}
  let mut q=c.prepare("SELECT name FROM sqlite_schema WHERE type IN ('table','view')")?;
  let names=q.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
  if names.len()!=allowed.len()||names.iter().any(|name|!allowed.contains(&name.as_str())){return Ok(false);}
@@ -277,6 +280,25 @@ pub(super) fn validate(path:&Path,entries:&Inventory,books:&[Book],allow_archive
    }
    check_audiobook(&title,&ids)?;
    if current>=ids.len() as u64{return Err(bad("audiobook cursor out of bounds"));}
+  }
+ }
+ {
+  let version:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
+  if version>=12{
+   use crate::{activity::MAX_AUDIO_SESSIONS,storage::local_media::activity::{audio_activity_row,AUDIO_ACTIVITY_COLS}};
+   let mut q=c.prepare(&format!("SELECT {AUDIO_ACTIVITY_COLS} FROM audio_activity"))?;
+   let mut rows=q.query([])?;let mut sessions=0;
+   while let Some(r)=rows.next()?{
+    bounded(&mut count)?;sessions+=1;
+    if sessions>MAX_AUDIO_SESSIONS{return Err(bad("audio session limit"));}
+    let a=audio_activity_row(r)?;
+    let format:String=c.query_row("SELECT format FROM local_media WHERE id=?1",[a.session.edition.as_bytes().as_slice()],|r|r.get(0))?;
+    if !MediaFormat::from_extension(&format)?.is_audio(){return Err(bad("audio activity owner format"));}
+    if let Some(group)=a.group{
+     let exists:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM audiobook_chapter WHERE book_id=?1 AND media_id=?2)",rusqlite::params![group.as_bytes().as_slice(),a.session.edition.as_bytes().as_slice()],|r|r.get(0))?;
+     if !exists{return Err(bad("audio activity group membership"));}
+    }
+   }
   }
  }
  if archived{
