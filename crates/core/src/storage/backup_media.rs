@@ -1,6 +1,6 @@
 //! Portable local-media snapshot validation. No live database migration,
 //! trust-state restoration or materialization into a live root is implicit here.
-use crate::{Error,Result,local_media::{LocalMedia,MediaMetadata,EbookCheckpoint,PdfCheckpoint,validate_item,check_ebook,check_pdf,check_audiobook},media::MediaFormat};
+use crate::{Error,Result,local_media::{LocalMedia,MediaMetadata,MediaSeries,EbookCheckpoint,PdfCheckpoint,validate_item,check_ebook,check_pdf,check_audiobook},media::MediaFormat};
 use rusqlite::{Connection,OpenFlags};
 use std::{path::Path,collections::{BTreeMap,HashSet},fs::File};
 use crate::{Book,archive::{ArchiveObject,ArchiveMember,MAX_ARCHIVE_MEMBERS},archive_zip::VerifiedZip};
@@ -18,7 +18,9 @@ fn connect(path:&Path)->Result<Connection>{
  let c=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
  c.pragma_update(None,"trusted_schema","OFF")?;
  let v:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
- if !matches!(v,5|6){return Err(Error::Schema("portable media backup requires local index v5 or v6".into()));}
+ if !matches!(v,5|6|7){return Err(Error::Schema("portable media backup requires local index v5, v6 or v7".into()));}
+ let series_tables:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name='media_series'",[],|r|r.get(0))?;
+ if series_tables!=i64::from(v==7){return Err(bad("series table/schema mismatch"));}
  Ok(c)
 }
 fn has_archives(c:&Connection)->Result<bool>{
@@ -93,6 +95,20 @@ pub(super) fn validate(path:&Path,entries:&Inventory,books:&[Book],allow_archive
    bounded(&mut count)?;
    let m=MediaMetadata{title:r.get(0)?,author:r.get(1)?,description:r.get(2)?,revision:number(r.get(3)?)?};
    if m.revision==0||m.clone().checked()?!=m{return Err(bad("noncanonical metadata"));}
+  }
+ }
+ {
+  let version:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
+  if version==7{
+   let mut q=c.prepare("SELECT x.series,x.volume,x.revision,m.id FROM media_series x LEFT JOIN local_media m ON m.id=x.id")?;
+   let mut rows=q.query([])?;
+   while let Some(r)=rows.next()?{
+    bounded(&mut count)?;
+    let owner:Option<Vec<u8>>=r.get(3)?;
+    if owner.is_none(){return Err(bad("orphaned series"));}
+    let value=MediaSeries{series:r.get(0)?,volume:r.get(1)?,revision:number(r.get(2)?)?};
+    if value.revision==0||value.clone().checked()?!=value{return Err(bad("noncanonical series"));}
+   }
   }
  }
  {

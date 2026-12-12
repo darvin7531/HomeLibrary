@@ -256,6 +256,26 @@ async fn audiobook_select(app:AppHandle,id:String,current:u32,expected_revision:
 }
 
 #[derive(Serialize,Deserialize)]
+struct SeriesDto{series:String,volume:Option<u32>,revision:u64}
+impl From<homelibrary_core::local_media::MediaSeries> for SeriesDto{
+ fn from(s:homelibrary_core::local_media::MediaSeries)->Self{Self{series:s.series,volume:s.volume,revision:s.revision}}
+}
+#[tauri::command]
+async fn media_series(app:AppHandle,id:String)->CommandResult<SeriesDto>{
+ let h=handle(&app);blocking(move||{
+  let id=uuid::Uuid::parse_str(&id).map_err(err)?;
+  Ok(h.local_media_series(id).map_err(err)?.wait().map_err(err)?.into())
+ }).await
+}
+#[tauri::command]
+async fn save_media_series(app:AppHandle,id:String,series:SeriesDto)->CommandResult<SeriesDto>{
+ let h=handle(&app);blocking(move||{
+  let id=uuid::Uuid::parse_str(&id).map_err(err)?;
+  let s=homelibrary_core::local_media::MediaSeries{series:series.series,volume:series.volume,revision:series.revision};
+  Ok(h.save_local_media_series(id,s).map_err(err)?.wait().map_err(err)?.into())
+ }).await
+}
+#[derive(Serialize,Deserialize)]
 struct MetadataDto{title:String,author:String,description:String,revision:u64}
 impl From<homelibrary_core::local_media::MediaMetadata> for MetadataDto{
  fn from(m:homelibrary_core::local_media::MediaMetadata)->Self{Self{title:m.title,author:m.author,description:m.description,revision:m.revision}}
@@ -322,7 +342,7 @@ pub fn run(){
             *app.state::<Desktop>().audio_worker.lock().unwrap_or_else(|e|e.into_inner())=Some(worker);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![backup_file::backup_export,backup_file::backup_restore,backup_file::backup_libraries,backup_file::backup_select_library,platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,import_audio_batch,preview_zip_archive,commit_zip_archive,cancel_zip_archive,audio_chapters,audiobook_create,audiobook_page,audiobook_get,audiobook_select,audio::audio_open,audio::audio_open_group,audio::audio_control,audio::audio_close,audio::audio_current,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity,network::network_status,network::network_load,network::network_listen,network::network_sync,network::network_stop,network::network_tls_offer,network::network_listen_auto,network::network_sync_auto,pairing::pairing_status,pairing::pairing_owner,pairing::pairing_guest,pairing::pairing_approve,pairing::pairing_join,pairing::pairing_connect,pairing::shared_publish,pairing::shared_catalog,pairing::shared_attach,pairing::shared_publish_txt,pairing::shared_attach_txt,pairing::shared_txt_bookmarks,pairing::shared_publish_bookmark,pairing::shared_apply_bookmark,pairing::shared_media_review,pairing::shared_media_publish_bookmark,pairing::shared_media_apply_bookmark,pairing::shared_metadata_review,pairing::shared_metadata_save,pairing::shared_metadata_apply,auto_progress::auto_progress_status,auto_progress::auto_progress_set])
+        .invoke_handler(tauri::generate_handler![backup_file::backup_export,backup_file::backup_restore,backup_file::backup_libraries,backup_file::backup_select_library,platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,import_audio_batch,preview_zip_archive,commit_zip_archive,cancel_zip_archive,audio_chapters,audiobook_create,audiobook_page,audiobook_get,audiobook_select,audio::audio_open,audio::audio_open_group,audio::audio_control,audio::audio_close,audio::audio_current,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,media_series,save_media_series,local_identity,network::network_status,network::network_load,network::network_listen,network::network_sync,network::network_stop,network::network_tls_offer,network::network_listen_auto,network::network_sync_auto,pairing::pairing_status,pairing::pairing_owner,pairing::pairing_guest,pairing::pairing_approve,pairing::pairing_join,pairing::pairing_connect,pairing::shared_publish,pairing::shared_catalog,pairing::shared_attach,pairing::shared_publish_txt,pairing::shared_attach_txt,pairing::shared_txt_bookmarks,pairing::shared_publish_bookmark,pairing::shared_apply_bookmark,pairing::shared_media_review,pairing::shared_media_publish_bookmark,pairing::shared_media_apply_bookmark,pairing::shared_metadata_review,pairing::shared_metadata_save,pairing::shared_metadata_apply,auto_progress::auto_progress_status,auto_progress::auto_progress_set])
         .build(tauri::generate_context!()).expect("HomeLibrary startup failed");
     app.run(|app,event|{
         if let tauri::RunEvent::Exit=event{
@@ -358,7 +378,7 @@ pub fn run(){
             app.manage(Desktop{root,backup:Mutex::new(()),archive:Mutex::new(None),owner:Mutex::new(Some(owner)),handle,ebook:Mutex::new(None),pdf:Mutex::new(None),network:Mutex::new(network::Network::default()),pairing:Mutex::new(()),progress});
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![backup_file::backup_export,backup_file::backup_restore,backup_file::backup_libraries,backup_file::backup_select_library,platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,import_audio_batch,preview_zip_archive,commit_zip_archive,cancel_zip_archive,audio_chapters,audiobook_create,audiobook_page,audiobook_get,audiobook_select,audio::audio_open,audio::audio_open_group,audio::audio_control,audio::audio_close,audio::audio_current,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,local_identity,network::network_status,network::network_tls_offer,network::network_listen_auto,network::network_sync_auto,network::network_stop,pairing::pairing_status,pairing::pairing_owner,pairing::pairing_guest,pairing::pairing_approve,pairing::pairing_join,pairing::pairing_connect,pairing::shared_publish,pairing::shared_catalog,pairing::shared_attach,pairing::shared_publish_txt,pairing::shared_attach_txt,pairing::shared_txt_bookmarks,pairing::shared_publish_bookmark,pairing::shared_apply_bookmark,pairing::shared_media_review,pairing::shared_media_publish_bookmark,pairing::shared_media_apply_bookmark,pairing::shared_metadata_review,pairing::shared_metadata_save,pairing::shared_metadata_apply,auto_progress::auto_progress_status,auto_progress::auto_progress_set])
+        .invoke_handler(tauri::generate_handler![backup_file::backup_export,backup_file::backup_restore,backup_file::backup_libraries,backup_file::backup_select_library,platform_capabilities,catalog_page,import_txt,open_txt,save_position,media_page,import_media,import_audio_batch,preview_zip_archive,commit_zip_archive,cancel_zip_archive,audio_chapters,audiobook_create,audiobook_page,audiobook_get,audiobook_select,audio::audio_open,audio::audio_open_group,audio::audio_control,audio::audio_close,audio::audio_current,ebook::open_ebook,ebook::save_ebook_position,ebook::close_ebook,pdf::open_pdf,pdf::pdf_page,pdf::close_pdf,media_metadata,save_media_metadata,media_series,save_media_series,local_identity,network::network_status,network::network_tls_offer,network::network_listen_auto,network::network_sync_auto,network::network_stop,pairing::pairing_status,pairing::pairing_owner,pairing::pairing_guest,pairing::pairing_approve,pairing::pairing_join,pairing::pairing_connect,pairing::shared_publish,pairing::shared_catalog,pairing::shared_attach,pairing::shared_publish_txt,pairing::shared_attach_txt,pairing::shared_txt_bookmarks,pairing::shared_publish_bookmark,pairing::shared_apply_bookmark,pairing::shared_media_review,pairing::shared_media_publish_bookmark,pairing::shared_media_apply_bookmark,pairing::shared_metadata_review,pairing::shared_metadata_save,pairing::shared_metadata_apply,auto_progress::auto_progress_status,auto_progress::auto_progress_set])
         .build(tauri::generate_context!()).expect("HomeLibrary Android startup failed");
     app.run(|app,event|{
         // Activity recreation is not an explicit application Exit. The

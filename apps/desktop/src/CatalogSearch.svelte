@@ -49,7 +49,7 @@
 
 <section class="details-panel" aria-label="Поиск по библиотеке">
   <form class="import-actions" onsubmit={e=>{e.preventDefault();search();}}>
-    <label class="search"><span>⌕</span><input bind:value={query} maxlength="1024" placeholder="Название или автор" aria-label="Поиск по всей локальной библиотеке"/></label>
+    <label class="search"><span>⌕</span><input bind:value={query} maxlength="1024" placeholder="Название, автор или серия" aria-label="Поиск по всей локальной библиотеке"/></label>
     <button class="primary" type="submit" disabled={busy||!platform||!query.trim()}>Найти</button>
     {#if applied||query}<button class="secondary" type="button" onclick={()=>{clear();query='';}}>Очистить</button>{/if}
   </form>

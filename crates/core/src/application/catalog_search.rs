@@ -35,7 +35,7 @@ impl Library {
         let mut page = index.page(after, limit)?;
         let mut matches = Vec::new();
         for item in page.items {
-            if contains(&item.title, &q) || contains(&index.metadata(item.id)?.author, &q) {
+            if contains(&item.title, &q) || contains(&index.metadata(item.id)?.author, &q) || contains(&index.series(item.id)?.series, &q) {
                 matches.push(item);
             }
         }

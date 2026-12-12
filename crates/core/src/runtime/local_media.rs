@@ -3,6 +3,10 @@ use crate::{Result,local_media::{LocalMedia,LocalMediaPage}};
 use std::path::PathBuf;
 use uuid::Uuid;
 impl RuntimeHandle{
+ pub fn local_media_series(&self,id:Uuid)->Result<Ticket<crate::local_media::MediaSeries>>{self.submit(Lane::Control,move|lib|lib.local_media_series(id))}
+ pub fn save_local_media_series(&self,id:Uuid,series:crate::local_media::MediaSeries)->Result<Ticket<crate::local_media::MediaSeries>>{
+  let series=series.checked()?;self.submit(Lane::Control,move|lib|lib.save_local_media_series(id,series))
+ }
  pub fn search_txt_page(&self,query:String,after:Option<crate::BookCursor>,limit:usize)->Result<Ticket<crate::BookPage>>{self.submit(Lane::Control,move|lib|lib.search_txt_page(&query,after.as_ref(),limit))}
  pub fn search_media_page(&self,query:String,after:Uuid,limit:usize)->Result<Ticket<LocalMediaPage>>{self.submit(Lane::Control,move|lib|lib.search_media_page(&query,after,limit))}
  pub fn search_audiobook_page(&self,query:String,after:Uuid,limit:usize)->Result<Ticket<crate::local_media::AudiobookPage>>{self.submit(Lane::Control,move|lib|lib.search_audiobook_page(&query,after,limit))}

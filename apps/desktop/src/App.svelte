@@ -5,7 +5,7 @@
   import NetworkPanel from './NetworkPanel.svelte';
   import PairingPanel from './PairingPanel.svelte';
   import SharedCatalogPanel from './SharedCatalogPanel.svelte';
-  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioImportBatch,type ArchiveImport,type ArchivePreview,type Audiobook,type AudioStatus,type EmbeddedChapters,type AudioAction,type Chapter,type PdfPage,type Metadata,type LocalIdentity,type PlatformCapabilities,type BackupLibraries,type BackupReport} from './client';
+  import {client,type Book,type Cursor,type Position,type MediaItem,type AudioImportBatch,type ArchiveImport,type ArchivePreview,type Audiobook,type AudioStatus,type EmbeddedChapters,type AudioAction,type Chapter,type PdfPage,type Metadata,type MediaSeries,type LocalIdentity,type PlatformCapabilities,type BackupLibraries,type BackupReport} from './client';
   import {pageStarts,PAGE_CHARS,type PageStart} from './reader';
   import {readRecent,writeRecent,touchRecent,recentKey,type Recent} from './recent';
   import {DEFAULT_READER_SETTINGS,READER_FONTS,READER_WIDTHS,READER_SIZES,READER_SPACINGS,normalizeReaderSettings,readReaderSettings,writeReaderSettings,type ReaderSettings} from './reader-settings';
@@ -187,17 +187,26 @@
   function resetReaderSettings(){changeReaderSettings({...DEFAULT_READER_SETTINGS});}
   let pdf=$state<{id:string;title:string;data:PdfPage}|null>(null);
   let pdfJump=$state(1);
-  let edit=$state<{id:string;data:Metadata}|null>(null);
+  let edit=$state<{id:string;data:Metadata;series:MediaSeries}|null>(null);
   let identity=$state<LocalIdentity|null>(null);
   function editMedia(item:MediaItem){void action(async()=>{
-    edit={id:item.id,data:await client.mediaMetadata(item.id)};
+    const [data,series]=await Promise.all([client.mediaMetadata(item.id),client.mediaSeries(item.id)]);
+    edit={id:item.id,data,series};
   });}
   function saveMetadata(){void action(async()=>{
     if(!edit)return;
     const id=edit.id;const data=await client.saveMediaMetadata(id,$state.snapshot(edit.data));
     media=media.map(m=>m.id===id?{...m,title:data.title}:m);
     recents=recents.map(r=>r.kind==='media'&&r.item.id===id?{kind:'media',item:{...r.item,title:data.title}}:r);
-    writeRecent(recents,recentScope);edit=null;notice='Метаданные сохранены.';
+    writeRecent(recents,recentScope);edit.data=data;notice='Метаданные сохранены.';
+  });}
+  function saveSeries(){void action(async()=>{
+    if(!edit)return;
+    const series=$state.snapshot(edit.series);
+    if(series.volume!==null&&(!Number.isInteger(series.volume)||series.volume<1||series.volume>100000))throw new Error('Номер тома: целое число от 1 до 100000.');
+    if(!series.series.trim()&&series.volume!==null)throw new Error('Для номера тома укажите серию.');
+    edit.series=await client.saveMediaSeries(edit.id,series);
+    notice='Серия сохранена на этом устройстве. Повторите поиск для обновления выдачи.';
   });}
   let backupLibraries=$state<BackupLibraries|null>(null);
   let backupReport=$state<BackupReport|null>(null);
@@ -531,7 +540,14 @@
             <label>Название <input required maxlength="1024" bind:value={edit.data.title} disabled={busy}/></label>
             <label>Автор <input maxlength="1024" bind:value={edit.data.author} disabled={busy}/></label>
             <label>Описание <textarea rows="5" maxlength="16384" bind:value={edit.data.description} disabled={busy}></textarea></label>
-            <div class="import-actions"><button class="primary" type="submit" disabled={busy}>Сохранить</button><button class="secondary" type="button" disabled={busy} onclick={()=>edit=null}>Отмена</button></div>
+            <div class="import-actions"><button class="primary" type="submit" disabled={busy}>Сохранить сведения</button></div>
+          </form>
+          <form onsubmit={(e)=>{e.preventDefault();saveSeries();}}>
+            <h3>Серия и том</h3>
+            <p>Локальные сведения, пока не передаются на другие устройства.</p>
+            <label>Серия <input maxlength="1024" bind:value={edit.series.series} disabled={busy}/></label>
+            <label>Номер тома <input type="number" min="1" max="100000" step="1" value={edit.series.volume??''} disabled={busy} oninput={e=>{if(edit)edit.series.volume=e.currentTarget.value===''?null:e.currentTarget.valueAsNumber;}}/></label>
+            <div class="import-actions"><button class="primary" type="submit" disabled={busy}>Сохранить серию</button><button class="secondary" type="button" disabled={busy} onclick={()=>edit=null}>Закрыть</button></div>
           </form>
         </section>
       {/if}
