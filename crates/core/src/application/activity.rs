@@ -7,7 +7,10 @@ impl Library{
  /// Record an opening separately from observed reading. No signed journal,
  /// checkpoint mutation or inferred coverage. New start retires old producer.
  pub fn start_txt_activity(&mut self,edition:Uuid,opened_offset:i64,expected_revision:i64)->Result<TxtActivity>{
-  self.active_txt_activity=None;
+  self.start_txt_pass(edition,opened_offset,expected_revision,false)
+ }
+ pub fn start_txt_pass(&mut self,edition:Uuid,opened_offset:i64,expected_revision:i64,repeat:bool)->Result<TxtActivity>{
+  if repeat&&opened_offset!=0{return Err(Error::Invalid("repeat starts at beginning".into()));}
   let book=self.lookup_book(&edition.to_string())?;
   let current=self.resume(&book.edition_id)?;
   if current.revision!=expected_revision{return Err(Error::Conflict{expected:expected_revision,actual:current.revision});}
@@ -17,7 +20,7 @@ impl Library{
   let opened_at=u64::try_from(now.as_millis()).map_err(|_|Error::Invalid("clock out of range".into()))?;
   let session=TxtActivity{id:Uuid::new_v4(),edition,opened_at,opened_offset:opened_offset as u64,active_ms:0,revision:0,spans:Vec::new()};
   MediaStore::open(&self.root,self.disk_policy)?;
-  LocalIndex::open(&self.root)?.start_activity(&session)?;
+  LocalIndex::open(&self.root)?.start_activity(&session,repeat)?;
   self.active_txt_activity=Some(session.id);
   Ok(session)
  }
@@ -37,14 +40,16 @@ impl Library{
  pub fn txt_activity_page(&self,after:Option<ActivityCursor>,limit:usize)->Result<ActivityPage>{
   if !(1..=32).contains(&limit)||after.is_some_and(|a|a.id.is_nil()||a.opened_at>i64::MAX as u64){return Err(Error::Invalid("invalid activity page".into()));}
   if !self.root.join("local-media.db").try_exists()?{return Ok(ActivityPage{entries:Vec::new(),next:None});}
-  let mut sessions=LocalIndex::open(&self.root)?.activity_page(after,limit)?;
+  let index=LocalIndex::open(&self.root)?;
+  let mut sessions=index.activity_page(after,limit)?;
   let more=sessions.len()>limit;sessions.truncate(limit);
   let next=if more{sessions.last().map(|s|ActivityCursor{opened_at:s.opened_at,id:s.id})}else{None};
   let mut entries=Vec::new();
   for session in sessions{
    let book=self.lookup_book(&session.edition.to_string())?;
    if session.opened_offset>book.bytes as u64||session.spans.iter().any(|s|s.end>book.bytes as u64){return Err(Error::Integrity("activity coordinate out of bounds".into()));}
-   entries.push(ActivityEntry{session,book});
+   let pass_no=index.reading_pass("txt",&session)?;
+   entries.push(ActivityEntry{session,book,pass_no});
   }Ok(ActivityPage{entries,next})
  }
 }
@@ -95,7 +100,10 @@ impl Library{
  /// verified parser/renderer session; the core checks exact source identity,
  /// checkpoint, bounds and producer lifetime without re-parsing documents.
  pub fn start_document_activity(&mut self,edition:Uuid,source_hash:[u8;32],space:DocumentSpace,opened_offset:u64,expected_revision:u64)->Result<DocumentActivity>{
-  self.active_document_activity=None;
+  self.start_document_pass(edition,source_hash,space,opened_offset,expected_revision,false)
+ }
+ pub fn start_document_pass(&mut self,edition:Uuid,source_hash:[u8;32],space:DocumentSpace,opened_offset:u64,expected_revision:u64,repeat:bool)->Result<DocumentActivity>{
+  if repeat&&opened_offset!=0{return Err(Error::Invalid("repeat starts at beginning".into()));}
   space.check()?;
   if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(edition.to_string()));}
   let index=LocalIndex::open(&self.root)?;let item=index.get(edition)?;
@@ -107,7 +115,7 @@ impl Library{
   if revision!=expected_revision||offset!=opened_offset{return Err(Error::Invalid("document opening checkpoint changed".into()));}
   let now=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|Error::Invalid("clock before epoch".into()))?;
   let a=DocumentActivity{session:TxtActivity{id:Uuid::new_v4(),edition,opened_at:u64::try_from(now.as_millis()).map_err(|_|Error::Invalid("clock out of range".into()))?,opened_offset,active_ms:0,revision:0,spans:Vec::new()},source_hash,space};
-  a.check()?;index.start_document_activity(&a)?;
+  a.check()?;index.start_document_activity(&a,repeat)?;
   self.active_document_activity=Some(a.session.id);Ok(a)
  }
  pub fn record_document_activity(&mut self,id:Uuid,sample:ActivitySample)->Result<DocumentActivity>{
@@ -129,7 +137,8 @@ impl Library{
   for activity in sessions{
    let item=index.get(activity.session.edition)?;
    if item.hash!=activity.source_hash||!activity.space.matches_format(item.format){return Err(Error::Integrity("document activity owner mismatch".into()));}
-   entries.push(DocumentActivityEntry{activity,item});
+   let pass_no=index.reading_pass("document",&activity.session)?;
+   entries.push(DocumentActivityEntry{activity,item,pass_no});
   }Ok(DocumentActivityPage{entries,next})
  }
 }

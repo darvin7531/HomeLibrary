@@ -18,7 +18,7 @@ fn connect(path:&Path)->Result<Connection>{
  let c=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
  c.pragma_update(None,"trusted_schema","OFF")?;
  let v:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
- if !matches!(v,5|6|7|8|9|10|11|12|13){return Err(Error::Schema("portable media backup requires local index v5 through v13".into()));}
+ if !matches!(v,5|6|7|8|9|10|11|12|13|14){return Err(Error::Schema("portable media backup requires local index v5 through v14".into()));}
  let series_tables:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name='media_series'",[],|r|r.get(0))?;
  if series_tables!=i64::from(v>=7){return Err(bad("series table/schema mismatch"));}
  for name in ["txt_series","audiobook_series"]{
@@ -37,6 +37,8 @@ fn connect(path:&Path)->Result<Connection>{
  if audio!=i64::from(v>=12){return Err(bad("audio activity table/schema mismatch"));}
  let document:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name='document_activity'",[],|r|r.get(0))?;
  if document!=i64::from(v>=13){return Err(bad("document activity table/schema mismatch"));}
+ let passes:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE name='reading_pass_session'",[],|r|r.get(0))?;
+ if passes!=i64::from(v>=14){return Err(bad("reading pass table/schema mismatch"));}
  Ok(c)
 }
 fn has_archives(c:&Connection)->Result<bool>{
@@ -63,6 +65,7 @@ pub(super) fn txt_series_only(path:&Path)->Result<bool>{
  if v>=11{allowed.push("txt_activity");}
  if v>=12{allowed.push("audio_activity");}
  if v>=13{allowed.push("document_activity");}
+ if v>=14{allowed.push("reading_pass_session");}
  let mut q=c.prepare("SELECT name FROM sqlite_schema WHERE type IN ('table','view')")?;
  let names=q.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
  if names.len()!=allowed.len()||names.iter().any(|name|!allowed.contains(&name.as_str())){return Ok(false);}
@@ -70,6 +73,10 @@ pub(super) fn txt_series_only(path:&Path)->Result<bool>{
   if table=="txt_series"||table=="user_collection"||table=="txt_activity"{continue;}
   if table=="collection_member"{
    let exists:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM collection_member WHERE kind!=\'txt\')",[],|r|r.get(0))?;
+   if exists{return Ok(false);}continue;
+  }
+  if table=="reading_pass_session"{
+   let exists:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM reading_pass_session WHERE kind!='txt')",[],|r|r.get(0))?;
    if exists{return Ok(false);}continue;
   }
   if table=="catalog_tags"{
@@ -316,6 +323,28 @@ pub(super) fn validate(path:&Path,entries:&Inventory,books:&[Book],allow_archive
     let a=document_activity_row(r)?;
     let (format,digest):(String,Vec<u8>)=c.query_row("SELECT format,hash FROM local_media WHERE id=?1",[a.session.edition.as_bytes().as_slice()],|r|Ok((r.get(0)?,r.get(1)?)))?;
     if !a.space.matches_format(MediaFormat::from_extension(&format)?)||hash(digest)?!=a.source_hash{return Err(bad("document activity owner mismatch"));}
+   }
+  }
+ }
+ {
+  let version:i64=c.pragma_query_value(None,"user_version",|r|r.get(0))?;
+  if version>=14{
+   let mut q=c.prepare("SELECT kind,session_id,edition,pass_no,first FROM reading_pass_session ORDER BY kind,edition,pass_no,first DESC,session_id")?;
+   let mut rows=q.query([])?;let mut previous:Option<(String,Uuid,i64)>=None;let mut seen=HashSet::new();
+   while let Some(r)=rows.next()?{
+    bounded(&mut count)?;
+    let kind:String=r.get(0)?;let session=id(r.get(1)?)?;let edition=id(r.get(2)?)?;let pass:i64=r.get(3)?;let first:i64=r.get(4)?;
+    let table=match kind.as_str(){"txt"=>"txt_activity","document"=>"document_activity",_=>return Err(bad("unknown reading pass kind"))};
+    if !(1..=4096).contains(&pass)||!(0..=1).contains(&first)||!seen.insert((kind.clone(),session)){return Err(bad("invalid reading pass association"));}
+    let (owner,offset):(Vec<u8>,i64)=c.query_row(&format!("SELECT edition,opened_offset FROM {table} WHERE id=?1"),[session.as_bytes().as_slice()],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    if id(owner)?!=edition||(first==1&&offset!=0){return Err(bad("reading pass owner or start mismatch"));}
+    let same=previous.as_ref().is_some_and(|(k,e,n)|k==&kind&&*e==edition&&*n==pass);
+    if same{if first!=0{return Err(bad("duplicate reading pass start"));}}
+    else{
+     let expected=previous.as_ref().filter(|(k,e,_)|k==&kind&&*e==edition).map_or(1,|(_,_,n)|n+1);
+     if first!=1||pass!=expected{return Err(bad("missing or noncontiguous reading pass start"));}
+    }
+    previous=Some((kind,edition,pass));
    }
   }
  }

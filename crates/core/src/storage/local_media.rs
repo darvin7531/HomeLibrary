@@ -29,7 +29,7 @@ impl LocalIndex{
       position_ms INTEGER NOT NULL DEFAULT 0 CHECK(position_ms>=0),revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
       UNIQUE(hash,format)) STRICT, WITHOUT ROWID;
       PRAGMA user_version=1; COMMIT;")?,
-   1|2|3|4|5|6|7|8|9|10|11|12|13=>{},_=>return Err(Error::Schema("local media index version".into()))
+   1|2|3|4|5|6|7|8|9|10|11|12|13|14=>{},_=>return Err(Error::Schema("local media index version".into()))
   }
   if version<2{
    c.execute_batch("BEGIN IMMEDIATE;
@@ -129,6 +129,15 @@ impl LocalIndex{
       CHECK((kind='ebook' AND fingerprint IS NOT NULL AND length(fingerprint)=32) OR (kind='pdf' AND fingerprint IS NULL))) STRICT, WITHOUT ROWID;
       CREATE INDEX document_activity_order ON document_activity(opened_at DESC,id DESC);
       PRAGMA user_version=13; COMMIT;")?;
+  }
+  if version<14{
+   c.execute_batch("BEGIN IMMEDIATE;
+      CREATE TABLE reading_pass_session(kind TEXT NOT NULL CHECK(kind IN ('txt','document')),session_id BLOB NOT NULL CHECK(length(session_id)=16),
+      edition BLOB NOT NULL CHECK(length(edition)=16),pass_no INTEGER NOT NULL CHECK(pass_no BETWEEN 1 AND 4096),
+      first INTEGER NOT NULL CHECK(first IN (0,1)),PRIMARY KEY(kind,session_id)) STRICT, WITHOUT ROWID;
+      CREATE INDEX reading_pass_lookup ON reading_pass_session(kind,edition,pass_no);
+      CREATE UNIQUE INDEX reading_pass_start ON reading_pass_session(kind,edition,pass_no) WHERE first=1;
+      PRAGMA user_version=14; COMMIT;")?;
   }
   c.pragma_update(None,"foreign_keys","ON")?;
   crate::storage::sync_dir(root)?;Ok(Self(c))
@@ -418,7 +427,7 @@ mod audiobook_tests{
   let a=item("01",1,MediaFormat::Mp3);let b=item("02",2,MediaFormat::M4b);let pdf=item("PDF",3,MediaFormat::Pdf);
   index.insert(&a).unwrap();index.insert(&b).unwrap();index.insert(&pdf).unwrap();
   let saved=index.checkpoint(b.id,3456,0).unwrap();
-  index.0.execute_batch("DROP TABLE document_activity; DROP TABLE audio_activity; DROP TABLE txt_activity; DROP TABLE collection_member; DROP TABLE user_collection; DROP TABLE catalog_tags; DROP TABLE txt_series; DROP TABLE audiobook_series; DROP TABLE media_series; DROP TABLE archive_member; DROP TABLE archive_object; DROP TABLE audiobook_chapter; DROP TABLE audiobook; PRAGMA user_version=4;").unwrap();drop(index);
+  index.0.execute_batch("DROP TABLE reading_pass_session; DROP TABLE document_activity; DROP TABLE audio_activity; DROP TABLE txt_activity; DROP TABLE collection_member; DROP TABLE user_collection; DROP TABLE catalog_tags; DROP TABLE txt_series; DROP TABLE audiobook_series; DROP TABLE media_series; DROP TABLE archive_member; DROP TABLE archive_object; DROP TABLE audiobook_chapter; DROP TABLE audiobook; PRAGMA user_version=4;").unwrap();drop(index);
   let mut index=LocalIndex::open(root.path()).unwrap();
   assert_eq!(index.get(b.id).unwrap(),saved);
   assert!(index.create_audiobook("Book".into(),vec![a.id,a.id]).is_err());

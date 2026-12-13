@@ -4,6 +4,13 @@ use std::path::Path;
 use crate::history::{TextSpace,Scope,JournalScope,JournalReceipt,Replay,LocalHistoryCommand,Operation,DraftWrite,ProgressDraft,FreezeDraft,ProducerClaim,ProducerLease,check_batch};
 
 impl RuntimeHandle {
+    pub fn start_txt_pass(&self,edition:uuid::Uuid,opened_offset:i64,expected_revision:i64,repeat:bool)->Result<Ticket<crate::activity::TxtActivity>>{
+        self.submit(Lane::Control,move|lib|lib.start_txt_pass(edition,opened_offset,expected_revision,repeat))
+    }
+    pub fn start_document_pass(&self,edition:uuid::Uuid,source_hash:[u8;32],space:crate::activity::DocumentSpace,opened_offset:u64,expected_revision:u64,repeat:bool)->Result<Ticket<crate::activity::DocumentActivity>>{
+        self.submit(Lane::Control,move|lib|lib.start_document_pass(edition,source_hash,space,opened_offset,expected_revision,repeat))
+    }
+
     pub fn start_document_activity(&self,edition:uuid::Uuid,source_hash:[u8;32],space:crate::activity::DocumentSpace,opened_offset:u64,expected_revision:u64)->Result<Ticket<crate::activity::DocumentActivity>>{
         self.submit(Lane::Control,move|lib|lib.start_document_activity(edition,source_hash,space,opened_offset,expected_revision))
     }
