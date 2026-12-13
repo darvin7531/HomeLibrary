@@ -16,7 +16,7 @@ use std::collections::HashSet;
 const MAX_IMAGE:u64=12*1024*1024;
 #[cfg(not(target_os="android"))]
 const MAX_INFO:u64=1024*1024;
-pub(super) struct Session{id:Uuid,path:PathBuf,pages:u32,activity:Option<Uuid>,rendered:HashSet<u32>}
+pub(super) struct Session{id:Uuid,path:PathBuf,pages:u32,activity:Option<Uuid>,rendered:HashSet<u32>,source_hash:[u8;32]}
 #[derive(Serialize)]
 pub(super) struct PdfPage{page:u32,pages:u32,revision:u64,png:String,activity:Option<ActivityDto>,activity_error:Option<String>}
 #[cfg(not(target_os="android"))]
@@ -122,7 +122,7 @@ pub(super) async fn open_pdf(app:AppHandle,id:String)->CommandResult<PdfPage>{
   let token=activity.as_ref().map(|s|s.id);
   let mut answer=response(p,image);
   answer.activity=activity.map(Into::into);answer.activity_error=activity_error;
-  *slot=Some(Session{id,path,pages,activity:token,rendered:HashSet::from([answer.page])});Ok(answer)
+  *slot=Some(Session{id,path,pages,activity:token,rendered:HashSet::from([answer.page]),source_hash:m.hash});Ok(answer)
  }).await
 }
 #[tauri::command]
@@ -217,4 +217,16 @@ mod activity_tests{
   assert!(validate_observed_pages(4,&rendered,&[SpanDto{start:0,end:3}]).is_err());
   assert!(validate_observed_pages(4,&rendered,&[SpanDto{start:4,end:5}]).is_err());
  }
+}
+
+#[tauri::command]
+pub(super) async fn restart_pdf_activity(app:AppHandle,id:String,expected_revision:u64)->CommandResult<ActivityDto>{
+ let h=handle(&app);blocking(move||{
+  let id=Uuid::parse_str(&id).map_err(err)?;
+  let state=app.state::<Desktop>();let mut slot=state.pdf.lock().map_err(|_|"PDF session unavailable")?;
+  let s=slot.as_mut().filter(|s|s.id==id).ok_or("PDF session changed")?;
+  if !s.rendered.contains(&1){return Err("first PDF page not rendered".into());}
+  let a=h.start_document_pass(id,s.source_hash,DocumentSpace::Pdf{pages:s.pages},0,expected_revision,true).map_err(err)?.wait().map_err(err)?;
+  s.activity=Some(a.session.id);s.rendered=HashSet::from([1]);Ok(a.session.into())
+ }).await
 }

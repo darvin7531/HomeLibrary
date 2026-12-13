@@ -32,6 +32,7 @@
  {#each entries as e (e.session.id)}
   <section class="details-panel">
    <h3>{e.book.title}</h3>
+   <p>{e.pass_no?'Повторное чтение №'+e.pass_no:'До первого явного повторного чтения'}</p>
    <p>{new Date(e.session.opened_at).toLocaleString()} · открыто на {percent(e.session.opened_offset,e.book.bytes)}%</p>
    <p>Наблюдаемое время: {duration(e.session.active_ms)} · покрытие сеанса: {percent(e.session.covered_bytes,e.book.bytes)}%</p>
    <progress value={e.session.covered_bytes} max={e.book.bytes} aria-label="Покрытие текста сеанса"></progress>

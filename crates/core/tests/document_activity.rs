@@ -44,7 +44,7 @@ fn legacy_v12_migration_retains_audio_and_rejects_mismatched_document_hash(){
  let p=dir.path().join("Book.fb2");std::fs::write(&p,b"fb2 fixture").unwrap();
  let book=lib.import_local_media(&p).unwrap();drop(lib);
  let db=rusqlite::Connection::open(root.join("local-media.db")).unwrap();
- db.execute_batch("DROP TABLE document_activity; PRAGMA user_version=12;").unwrap();drop(db);
+ db.execute_batch("DROP TABLE reading_pass_session; DROP TABLE document_activity; PRAGMA user_version=12;").unwrap();drop(db);
  let lib=Library::open(&root).unwrap();let backup=dir.path().join("legacy");let restored=dir.path().join("restored");
  lib.backup(&backup).unwrap();Library::restore_backup(&backup,&restored).unwrap();
  let mut copy=Library::open(&restored).unwrap();

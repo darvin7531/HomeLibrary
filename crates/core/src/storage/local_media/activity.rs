@@ -11,12 +11,14 @@ pub(crate) fn activity_row(r:&rusqlite::Row<'_>)->Result<TxtActivity>{
  s.check()?;Ok(s)
 }
 impl LocalIndex{
- pub(crate) fn start_activity(&self,s:&TxtActivity)->Result<()>{
+ pub(crate) fn start_activity(&self,s:&TxtActivity,repeat:bool)->Result<()>{
   s.check()?;
   let n:i64=self.0.query_row("SELECT count(*) FROM txt_activity",[],|r|r.get(0))?;
   if n>=MAX_TXT_SESSIONS as i64{return Err(Error::Invalid("local TXT activity capacity reached; existing sessions preserved".into()));}
-  self.0.execute("INSERT INTO txt_activity VALUES(?1,?2,?3,?4,0,0,'')",params![s.id.as_bytes().as_slice(),s.edition.as_bytes().as_slice(),s.opened_at as i64,s.opened_offset as i64])?;
-  Ok(())
+  let tx=self.0.unchecked_transaction()?;
+  tx.execute("INSERT INTO txt_activity VALUES(?1,?2,?3,?4,0,0,'')",params![s.id.as_bytes().as_slice(),s.edition.as_bytes().as_slice(),s.opened_at as i64,s.opened_offset as i64])?;
+  attach_pass(&tx,"txt",s,repeat)?;
+  tx.commit()?;Ok(())
  }
  pub(crate) fn activity(&self,id:Uuid)->Result<TxtActivity>{
   let mut q=self.0.prepare(&format!("SELECT {ACTIVITY_COLS} FROM txt_activity WHERE id=?1"))?;
@@ -89,13 +91,15 @@ pub(crate) fn document_activity_row(r:&rusqlite::Row<'_>)->Result<DocumentActivi
  let a=DocumentActivity{session:activity_row(r)?,source_hash:digest(r.get(7)?)?,space};a.check()?;Ok(a)
 }
 impl LocalIndex{
- pub(crate) fn start_document_activity(&self,a:&DocumentActivity)->Result<()>{
+ pub(crate) fn start_document_activity(&self,a:&DocumentActivity,repeat:bool)->Result<()>{
   a.check()?;let s=&a.session;
   let n:i64=self.0.query_row("SELECT count(*) FROM document_activity",[],|r|r.get(0))?;
   if n>=MAX_DOCUMENT_SESSIONS as i64{return Err(Error::Invalid("document activity capacity reached; existing sessions preserved".into()));}
   let (kind,fp)=match a.space{DocumentSpace::Ebook{fingerprint,..}=>("ebook",Some(fingerprint.to_vec())),DocumentSpace::Pdf{..}=>("pdf",None)};
-  self.0.execute("INSERT INTO document_activity VALUES(?1,?2,?3,?4,0,0,'',?5,?6,?7,?8)",params![s.id.as_bytes().as_slice(),s.edition.as_bytes().as_slice(),s.opened_at as i64,s.opened_offset as i64,&a.source_hash[..],kind,fp,a.space.total() as i64])?;
-  Ok(())
+  let tx=self.0.unchecked_transaction()?;
+  tx.execute("INSERT INTO document_activity VALUES(?1,?2,?3,?4,0,0,'',?5,?6,?7,?8)",params![s.id.as_bytes().as_slice(),s.edition.as_bytes().as_slice(),s.opened_at as i64,s.opened_offset as i64,&a.source_hash[..],kind,fp,a.space.total() as i64])?;
+  attach_pass(&tx,"document",s,repeat)?;
+  tx.commit()?;Ok(())
  }
  pub(crate) fn document_activity(&self,id:Uuid)->Result<DocumentActivity>{
   let mut q=self.0.prepare(&format!("SELECT {DOCUMENT_ACTIVITY_COLS} FROM document_activity WHERE id=?1"))?;
@@ -113,5 +117,30 @@ impl LocalIndex{
   let mut q=self.0.prepare(&format!("SELECT {DOCUMENT_ACTIVITY_COLS} FROM document_activity WHERE ?1 IS NULL OR opened_at<?1 OR (opened_at=?1 AND id<?2) ORDER BY opened_at DESC,id DESC LIMIT ?3"))?;
   let mut rows=q.query(params![after.map(|a|a.opened_at as i64),after.map(|a|a.id.as_bytes().to_vec()),(limit+1) as i64])?;
   let mut items=Vec::new();while let Some(r)=rows.next()?{items.push(document_activity_row(r)?);}Ok(items)
+ }
+}
+
+fn attach_pass(tx:&rusqlite::Transaction<'_>,kind:&str,s:&TxtActivity,repeat:bool)->Result<()>{
+ if repeat&&s.opened_offset!=0{return Err(Error::Invalid("repeat starts at beginning".into()));}
+ let latest:i64=tx.query_row("SELECT COALESCE(MAX(pass_no),0) FROM reading_pass_session WHERE kind=?1 AND edition=?2 AND first=1",params![kind,s.edition.as_bytes().as_slice()],|r|r.get(0))?;
+ let pass=latest.checked_add(i64::from(repeat)).ok_or_else(||Error::Invalid("reading pass limit".into()))?;
+ if pass==0{return Ok(());}
+ if !(1..=4096).contains(&pass){return Err(Error::Invalid("reading pass limit".into()));}
+ tx.execute("INSERT INTO reading_pass_session VALUES(?1,?2,?3,?4,?5)",params![kind,s.id.as_bytes().as_slice(),s.edition.as_bytes().as_slice(),pass,i64::from(repeat)])?;
+ Ok(())
+}
+impl LocalIndex{
+ pub(crate) fn reading_pass(&self,kind:&str,s:&TxtActivity)->Result<u32>{
+  use rusqlite::OptionalExtension;
+  let row:Option<(Vec<u8>,i64,i64)>=self.0.query_row("SELECT edition,pass_no,first FROM reading_pass_session WHERE kind=?1 AND session_id=?2",params![kind,s.id.as_bytes().as_slice()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+  match row{
+   None=>Ok(0),
+   Some((edition,n,first))=>{
+    if edition.as_slice()!=s.edition.as_bytes()||!(1..=4096).contains(&n)||!(0..=1).contains(&first)||(first==1&&s.opened_offset!=0){return Err(Error::Integrity("invalid reading pass association".into()));}
+    let start:i64=self.0.query_row("SELECT count(*) FROM reading_pass_session WHERE kind=?1 AND edition=?2 AND pass_no=?3 AND first=1",params![kind,edition,n],|r|r.get(0))?;
+    if start!=1{return Err(Error::Integrity("missing reading pass start".into()));}
+    Ok(n as u32)
+   }
+  }
  }
 }

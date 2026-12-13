@@ -14,12 +14,12 @@ impl From<TxtActivity> for ActivityDto{
 #[derive(Serialize,Deserialize)]
 pub(super) struct CursorDto{opened_at:u64,id:String}
 #[derive(Serialize)]
-struct EntryDto{session:ActivityDto,book:BookDto}
+struct EntryDto{session:ActivityDto,book:BookDto,pass_no:u32}
 #[derive(Serialize)]
 pub(super) struct PageDto{entries:Vec<EntryDto>,next:Option<CursorDto>}
 #[tauri::command]
-pub(super) async fn activity_start(app:AppHandle,edition:String,opened_offset:i64,expected_revision:i64)->CommandResult<ActivityDto>{
- let h=handle(&app);blocking(move||Ok(h.start_txt_activity(Uuid::parse_str(&edition).map_err(err)?,opened_offset,expected_revision).map_err(err)?.wait().map_err(err)?.into())).await
+pub(super) async fn activity_start(app:AppHandle,edition:String,opened_offset:i64,expected_revision:i64,repeat:Option<bool>)->CommandResult<ActivityDto>{
+ let h=handle(&app);blocking(move||Ok(h.start_txt_pass(Uuid::parse_str(&edition).map_err(err)?,opened_offset,expected_revision,repeat.unwrap_or(false)).map_err(err)?.wait().map_err(err)?.into())).await
 }
 #[tauri::command]
 pub(super) async fn activity_record(app:AppHandle,id:String,expected_revision:u64,active_ms:u64,spans:Vec<SpanDto>)->CommandResult<ActivityDto>{
@@ -34,7 +34,7 @@ pub(super) async fn activity_page(app:AppHandle,after:Option<CursorDto>)->Comman
  let h=handle(&app);blocking(move||{
   let after=after.map(|a|Uuid::parse_str(&a.id).map(|id|ActivityCursor{opened_at:a.opened_at,id})).transpose().map_err(err)?;
   let p=h.txt_activity_page(after,32).map_err(err)?.wait().map_err(err)?;
-  Ok(PageDto{entries:p.entries.into_iter().map(|e|EntryDto{session:e.session.into(),book:e.book.into()}).collect(),next:p.next.map(|a|CursorDto{opened_at:a.opened_at,id:a.id.to_string()})})
+  Ok(PageDto{entries:p.entries.into_iter().map(|e|EntryDto{session:e.session.into(),book:e.book.into(),pass_no:e.pass_no}).collect(),next:p.next.map(|a|CursorDto{opened_at:a.opened_at,id:a.id.to_string()})})
  }).await
 }
 
@@ -64,7 +64,7 @@ pub(super) fn document_sample(expected_revision:u64,active_ms:u64,spans:Vec<Span
  Ok(ActivitySample{expected_revision,active_ms,spans:spans.into_iter().map(|s|Interval{start:s.start,end:s.end}).collect()})
 }
 #[derive(Serialize)]
-struct DocumentEntryDto{session:ActivityDto,title:String,format:String,total:u64}
+struct DocumentEntryDto{session:ActivityDto,title:String,format:String,total:u64,pass_no:u32}
 #[derive(Serialize)]
 pub(super) struct DocumentPageDto{entries:Vec<DocumentEntryDto>,next:Option<CursorDto>}
 #[tauri::command]
@@ -72,6 +72,6 @@ pub(super) async fn document_activity_page(app:AppHandle,after:Option<CursorDto>
  let h=handle(&app);blocking(move||{
   let after=after.map(|a|Uuid::parse_str(&a.id).map(|id|ActivityCursor{opened_at:a.opened_at,id})).transpose().map_err(err)?;
   let p=h.document_activity_page(after,32).map_err(err)?.wait().map_err(err)?;
-  Ok(DocumentPageDto{entries:p.entries.into_iter().map(|e|DocumentEntryDto{session:e.activity.session.into(),title:e.item.title,format:e.item.format.extension().into(),total:e.activity.space.total()}).collect(),next:p.next.map(|a|CursorDto{opened_at:a.opened_at,id:a.id.to_string()})})
+  Ok(DocumentPageDto{entries:p.entries.into_iter().map(|e|DocumentEntryDto{session:e.activity.session.into(),title:e.item.title,format:e.item.format.extension().into(),total:e.activity.space.total(),pass_no:e.pass_no}).collect(),next:p.next.map(|a|CursorDto{opened_at:a.opened_at,id:a.id.to_string()})})
  }).await
 }

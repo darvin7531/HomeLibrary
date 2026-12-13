@@ -39,18 +39,20 @@ export interface HistoryPage {active_scope:boolean;complete:boolean;runs:History
 export interface ActivitySpan {start:number;end:number}
 export interface TxtActivity {id:string;edition:string;opened_at:number;opened_offset:number;active_ms:number;revision:number;covered_bytes:number}
 export interface ActivityCursor {opened_at:number;id:string}
-export interface ActivityEntry {session:TxtActivity;book:Book}
+export interface ActivityEntry {session:TxtActivity;book:Book;pass_no:number}
 export interface ActivityPage {entries:ActivityEntry[];next:ActivityCursor|null}
 export interface AudioActivityEntry {id:string;edition:string;title:string;group_id:string|null;group_title:string|null;opened_at:number;opened_offset:number;duration_ms:number;active_ms:number;covered_ms:number}
 export interface AudioActivityPage {entries:AudioActivityEntry[];next:ActivityCursor|null}
-export interface DocumentActivityEntry {session:TxtActivity;title:string;format:string;total:number}
+export interface DocumentActivityEntry {session:TxtActivity;title:string;format:string;total:number;pass_no:number}
 export interface DocumentActivityPage {entries:DocumentActivityEntry[];next:ActivityCursor|null}
 export interface ClientPort {
   documentActivityPage(after:ActivityCursor|null):Promise<DocumentActivityPage>;
   recordEbookActivity(id:string,expectedRevision:number,activeMs:number,spans:ActivitySpan[]):Promise<TxtActivity>;
   recordPdfActivity(id:string,expectedRevision:number,activeMs:number,spans:ActivitySpan[]):Promise<TxtActivity>;
   audioActivityPage(after:ActivityCursor|null):Promise<AudioActivityPage>;
-  activityStart(edition:string,openedOffset:number,expectedRevision:number):Promise<TxtActivity>;
+  activityStart(edition:string,openedOffset:number,expectedRevision:number,repeat?:boolean):Promise<TxtActivity>;
+  restartEbookActivity(id:string,expectedRevision:number):Promise<TxtActivity>;
+  restartPdfActivity(id:string,expectedRevision:number):Promise<TxtActivity>;
   activityRecord(id:string,expectedRevision:number,activeMs:number,spans:ActivitySpan[]):Promise<TxtActivity>;
   activityPage(after:ActivityCursor|null):Promise<ActivityPage>;
   historyScopes():Promise<HistoryScope[]>;
@@ -106,7 +108,9 @@ export const client:ClientPort={
   recordEbookActivity:(id,expectedRevision,activeMs,spans)=>invoke('record_ebook_activity',{id,expectedRevision,activeMs,spans}),
   recordPdfActivity:(id,expectedRevision,activeMs,spans)=>invoke('record_pdf_activity',{id,expectedRevision,activeMs,spans}),
   audioActivityPage:after=>invoke('audio_activity_page',{after}),
-  activityStart:(edition,openedOffset,expectedRevision)=>invoke('activity_start',{edition,openedOffset,expectedRevision}),
+  activityStart:(edition,openedOffset,expectedRevision,repeat=false)=>invoke('activity_start',{edition,openedOffset,expectedRevision,repeat}),
+  restartEbookActivity:(id,expectedRevision)=>invoke('restart_ebook_activity',{id,expectedRevision}),
+  restartPdfActivity:(id,expectedRevision)=>invoke('restart_pdf_activity',{id,expectedRevision}),
   activityRecord:(id,expectedRevision,activeMs,spans)=>invoke('activity_record',{id,expectedRevision,activeMs,spans}),
   activityPage:after=>invoke('activity_page',{after}),
   historyScopes:()=>invoke('history_scopes'),

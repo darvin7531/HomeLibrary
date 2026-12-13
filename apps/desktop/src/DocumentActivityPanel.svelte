@@ -30,6 +30,7 @@
  {#each entries as e (e.session.id)}
   <section class="details-panel">
    <h3>{e.title} · {e.format.toUpperCase()}</h3>
+   <p>{e.pass_no?'Повторное чтение №'+e.pass_no:'До первого явного повторного чтения'}</p>
    <p>{new Date(e.session.opened_at).toLocaleString()} · {e.format==='pdf'?'открыта страница '+(e.session.opened_offset+1):'открыто на '+percent(e.session.opened_offset,e.total)+'%'}</p>
    <p>Наблюдаемое время: {duration(e.session.active_ms)} · {e.format==='pdf'?'просмотрено страниц: '+e.session.covered_bytes+' из '+e.total:'покрытие текста: '+percent(e.session.covered_bytes,e.total)+'%'}</p>
    <progress value={e.session.covered_bytes} max={e.total} aria-label="Наблюдаемое покрытие"></progress>

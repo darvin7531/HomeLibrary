@@ -16,7 +16,7 @@ pub struct ActivitySample{pub expected_revision:u64,pub active_ms:u64,pub spans:
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub struct ActivityCursor{pub opened_at:u64,pub id:Uuid}
 #[derive(Debug,Clone)]
-pub struct ActivityEntry{pub session:TxtActivity,pub book:Book}
+pub struct ActivityEntry{pub session:TxtActivity,pub book:Book,pub pass_no:u32}
 #[derive(Debug,Clone)]
 pub struct ActivityPage{pub entries:Vec<ActivityEntry>,pub next:Option<ActivityCursor>}
 fn invalid(reason:&str)->Error{Error::Invalid(reason.into())}
@@ -148,6 +148,6 @@ impl DocumentActivity{
  pub fn covered_units(&self)->u64{self.session.covered_bytes()}
 }
 #[derive(Debug,Clone)]
-pub struct DocumentActivityEntry{pub activity:DocumentActivity,pub item:crate::local_media::LocalMedia}
+pub struct DocumentActivityEntry{pub activity:DocumentActivity,pub item:crate::local_media::LocalMedia,pub pass_no:u32}
 #[derive(Debug,Clone)]
 pub struct DocumentActivityPage{pub entries:Vec<DocumentActivityEntry>,pub next:Option<ActivityCursor>}
