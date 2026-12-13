@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::reading_activity::{ActivityDto,SpanDto,document_sample};
 use homelibrary_core::activity::DocumentSpace;
 
-pub(super) struct Session{pub id:Uuid,pub document:Ebook,activity:Option<Uuid>}
+pub(super) struct Session{pub id:Uuid,pub document:Ebook,activity:Option<Uuid>,source_hash:[u8;32]}
 #[derive(Serialize)]
 pub(super) struct OpenEbook{text:String,chapters:Vec<Chapter>,position:Position,activity:Option<ActivityDto>,activity_error:Option<String>}
 fn position(p:EbookCheckpoint)->Position{Position{byte_offset:p.byte_offset as i64,revision:p.revision as i64}}
@@ -26,7 +26,7 @@ pub(super) async fn open_ebook(app:AppHandle,id:String)->CommandResult<OpenEbook
   let (activity,activity_error)=match activity{Ok(a)=>(Some(a.session),None),Err(e)=>(None,Some(e))};
   let token=activity.as_ref().map(|s|s.id);
   let answer=OpenEbook{text:doc.text.clone(),chapters:doc.chapters.clone(),position:position(p),activity:activity.map(Into::into),activity_error};
-  *slot=Some(Session{id,document:doc,activity:token});Ok(answer)
+  *slot=Some(Session{id,document:doc,activity:token,source_hash:m.hash});Ok(answer)
  }).await
 }
 #[tauri::command]
@@ -85,4 +85,15 @@ mod activity_tests{
   assert!(validate_observed_text(text,&[SpanDto{start:2,end:3}]).is_err());
   assert!(validate_observed_text(text,&[SpanDto{start:3,end:9}]).is_err());
  }
+}
+
+#[tauri::command]
+pub(super) async fn restart_ebook_activity(app:AppHandle,id:String,expected_revision:u64)->CommandResult<ActivityDto>{
+ let h=handle(&app);blocking(move||{
+  let id=Uuid::parse_str(&id).map_err(err)?;
+  let state=app.state::<Desktop>();let mut slot=state.ebook.lock().map_err(|_|"ebook session unavailable")?;
+  let s=slot.as_mut().filter(|s|s.id==id).ok_or("ebook session changed")?;
+  let a=h.start_document_pass(id,s.source_hash,DocumentSpace::Ebook{fingerprint:s.document.fingerprint,text_len:s.document.text.len() as u64},0,expected_revision,true).map_err(err)?.wait().map_err(err)?;
+  s.activity=Some(a.session.id);Ok(a.session.into())
+ }).await
 }

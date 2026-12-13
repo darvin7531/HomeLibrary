@@ -181,6 +181,7 @@
   let filter=$state<'all'|'text'|'audio'>('all');
   let visibleMedia=$derived(media.filter(m=>(filter==='all'||(filter==='audio'?m.audio:!m.audio))));
   let reader=$state<Reader|null>(null);
+  let repeatConfirm=$state(false);
   let textObserver=$state<{flushPending:()=>Promise<void>}|null>(null);
   let pdfObserver=$state<{flushPending:()=>Promise<void>}|null>(null);
   async function flushReadingHistory(){await textObserver?.flushPending();await pdfObserver?.flushPending();}
@@ -259,6 +260,7 @@
     notice='Выбранная библиотека откроется после полного перезапуска приложения.';
   });}
   function openDevices(){void action(async()=>{
+    repeatConfirm=false;
     await flushReadingHistory();
     if(reader?.kind==='ebook')await client.closeEbook(reader.id);
     if(pdf)await client.closePdf(pdf.id);
@@ -329,6 +331,7 @@
   function closeAudio(){if(audioBusy)return;audioBusy=true;audioError='';
     void client.audioClose().then(()=>{audio=null;activeAudiobook=null;resetEmbedded('');}).catch(e=>{audioError=String(e);}).finally(()=>{audioBusy=false;});}
   function openMedia(item:MediaItem){
+    repeatConfirm=false;
     if(!platform||(item.audio&&!platform.audio)||(item.format==='pdf'&&!platform.pdf)){notice='Этот формат пока не поддерживается на данной платформе.';return;}
     if(!item.audio){
       if(item.format==='epub'||item.format==='fb2'){
@@ -372,6 +375,7 @@
     if(b){await load(true);notice='Книга добавлена: '+b.title;}
   });}
   function openBook(book:Book){void action(async()=>{
+    repeatConfirm=false;
     const data=await client.openTxt(book.edition_id);
     const pages=pageStarts(data.text,data.position.byte_offset);
     const page=pages.findIndex(p=>p.offset===data.position.byte_offset);
@@ -381,6 +385,25 @@
     catch(e){notice='Книга доступна, но запись истории не началась: '+String(e);}
     reader={id:book.edition_id,title:book.title,kind:'txt',bytes:new TextEncoder().encode(data.text).length,chapters:[],text:data.text,pages,page,position:data.position,activity};
     remember({kind:'txt',book});
+  });}
+  function restartReading(){void action(async()=>{
+    if(!repeatConfirm||(!reader&&!pdf))return;
+    repeatConfirm=false;
+    await flushReadingHistory();
+    if(reader){
+      const r=reader;
+      const saved=await (r.kind==='ebook'?client.saveEbookPosition(r.id,0,r.position.revision):client.savePosition(r.id,0,r.position.revision));
+      r.position=saved;r.pages=pageStarts(r.text,0,PAGE_CHARS,r.chapters.map(c=>c.byte_offset));r.page=0;r.activity=undefined;
+      try{r.activity=await (r.kind==='ebook'?client.restartEbookActivity(r.id,saved.revision):client.activityStart(r.id,0,saved.revision,true));notice='Начат новый проход. Прежняя история сохранена.';}
+      catch(e){notice='Позиция возвращена к началу, но новый проход не записан: '+String(e)+'. Можно повторить запуск прохода.';}
+      document.getElementById('reading-text')?.scrollIntoView({block:'start'});
+    }else if(pdf){
+      const r=pdf;const data=await client.pdfPage(r.id,1,r.data.revision);
+      r.data=data;r.activity=null;pdfJump=1;
+      try{r.activity=await client.restartPdfActivity(r.id,data.revision);notice='Начат новый проход. Прежняя история сохранена.';}
+      catch(e){notice='Позиция возвращена к началу, но новый проход не записан: '+String(e)+'. Можно повторить запуск прохода.';}
+      document.getElementById('pdf-image')?.scrollIntoView({block:'start'});
+    }
   });}
   function move(delta:number){if(reader)goTo(reader.page+delta);}
   function goTo(target:number){void action(async()=>{
@@ -398,6 +421,7 @@
     notice='Позиция сохранена. Книга дочитана.';
   });}
   function closeReader(next?:'home'|'library'|'history'){void action(async()=>{
+    repeatConfirm=false;
     await flushReadingHistory();
     if(reader?.kind==='ebook')await client.closeEbook(reader.id);
     if(pdf)await client.closePdf(pdf.id);
@@ -442,6 +466,14 @@
           <button class="primary" disabled={busy||pdf.data.page>=pdf.data.pages} onclick={()=>goPdf(pdf!.data.page+1)}>Далее →</button>
         </div>
         <progress value={pdf.data.page} max={pdf.data.pages} aria-label="Страница PDF"></progress>
+        <div class="import-actions">
+          <button class="secondary" disabled={busy} onclick={()=>repeatConfirm=true}>Перечитать с начала</button>
+          {#if repeatConfirm}
+            <p>Текущая позиция будет возвращена к началу. При включённой публикации прогресса это изменение может передаться другим устройствам. Прежние сеансы истории сохраняются.</p>
+            <button class="primary" disabled={busy} onclick={restartReading}>Начать новый проход</button>
+            <button class="secondary" disabled={busy} onclick={()=>repeatConfirm=false}>Отмена</button>
+          {/if}
+        </div>
         {#key pdf.data.page}<img class="pdf-image" id="pdf-image" data-observed-page={pdf.data.page} src={'data:image/png;base64,'+pdf.data.png} alt={'Страница '+pdf.data.page}/>{/key}
         {#if pdf.activity}{#key pdf.activity.id}<PdfObservation bind:this={pdfObserver} session={pdf.activity} page={pdf.data.page} paused={busy} onError={message=>notice=message}/>{/key}{/if}
       </section>
@@ -460,6 +492,14 @@
           </label>
         {/if}
         <progress value={reader.position.byte_offset} max={reader.bytes} aria-label="Прогресс чтения"></progress>
+        <div class="import-actions">
+          <button class="secondary" disabled={busy} onclick={()=>repeatConfirm=true}>Перечитать с начала</button>
+          {#if repeatConfirm}
+            <p>Текущая позиция будет возвращена к началу. При включённой публикации прогресса это изменение может передаться другим устройствам. Прежние сеансы истории сохраняются.</p>
+            <button class="primary" disabled={busy} onclick={restartReading}>Начать новый проход</button>
+            <button class="secondary" disabled={busy} onclick={()=>repeatConfirm=false}>Отмена</button>
+          {/if}
+        </div>
         <details class="reader-settings">
           <summary>Настройки чтения</summary>
           <div class="reader-options">
