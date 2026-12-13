@@ -18,8 +18,8 @@ export interface AudioGroup {id:string;current:number;revision:number;count:numb
 export interface AudioStatus {id:string;title:string;position_ms:number;duration_ms:number|null;playing:boolean;ended:boolean;speed_percent:number;sleep_remaining_ms:number|null;group:AudioGroup|null}
 export type AudioAction='play'|'pause'|'seek'|'status'|'speed'|'sleep';
 export interface Chapter {title:string;byte_offset:number}
-export interface OpenEbook extends OpenBook {chapters:Chapter[]}
-export interface PdfPage {page:number;pages:number;revision:number;png:string}
+export interface OpenEbook extends OpenBook {chapters:Chapter[];activity:TxtActivity|null;activity_error:string|null}
+export interface PdfPage {page:number;pages:number;revision:number;png:string;activity:TxtActivity|null;activity_error:string|null}
 export type SeriesKind='media'|'txt'|'audiobook';
 export interface CollectionMember {kind:SeriesKind;id:string}
 export interface UserCollection {id:string;name:string;revision:number;members:CollectionMember[]}
@@ -43,7 +43,12 @@ export interface ActivityEntry {session:TxtActivity;book:Book}
 export interface ActivityPage {entries:ActivityEntry[];next:ActivityCursor|null}
 export interface AudioActivityEntry {id:string;edition:string;title:string;group_id:string|null;group_title:string|null;opened_at:number;opened_offset:number;duration_ms:number;active_ms:number;covered_ms:number}
 export interface AudioActivityPage {entries:AudioActivityEntry[];next:ActivityCursor|null}
+export interface DocumentActivityEntry {session:TxtActivity;title:string;format:string;total:number}
+export interface DocumentActivityPage {entries:DocumentActivityEntry[];next:ActivityCursor|null}
 export interface ClientPort {
+  documentActivityPage(after:ActivityCursor|null):Promise<DocumentActivityPage>;
+  recordEbookActivity(id:string,expectedRevision:number,activeMs:number,spans:ActivitySpan[]):Promise<TxtActivity>;
+  recordPdfActivity(id:string,expectedRevision:number,activeMs:number,spans:ActivitySpan[]):Promise<TxtActivity>;
   audioActivityPage(after:ActivityCursor|null):Promise<AudioActivityPage>;
   activityStart(edition:string,openedOffset:number,expectedRevision:number):Promise<TxtActivity>;
   activityRecord(id:string,expectedRevision:number,activeMs:number,spans:ActivitySpan[]):Promise<TxtActivity>;
@@ -97,6 +102,9 @@ export interface ClientPort {
   savePosition(editionId:string,byteOffset:number,expectedRevision:number):Promise<Position>;
 }
 export const client:ClientPort={
+  documentActivityPage:after=>invoke('document_activity_page',{after}),
+  recordEbookActivity:(id,expectedRevision,activeMs,spans)=>invoke('record_ebook_activity',{id,expectedRevision,activeMs,spans}),
+  recordPdfActivity:(id,expectedRevision,activeMs,spans)=>invoke('record_pdf_activity',{id,expectedRevision,activeMs,spans}),
   audioActivityPage:after=>invoke('audio_activity_page',{after}),
   activityStart:(edition,openedOffset,expectedRevision)=>invoke('activity_start',{edition,openedOffset,expectedRevision}),
   activityRecord:(id,expectedRevision,activeMs,spans)=>invoke('activity_record',{id,expectedRevision,activeMs,spans}),

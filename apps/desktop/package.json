@@ -8,7 +8,7 @@
     "dev": "npm run icons && vite --host 127.0.0.1 --port 1420 --strictPort",
     "build": "npm run icons && vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test": "node --experimental-strip-types --test tests/reader.test.ts tests/catalog-search.test.ts tests/reader-observation.test.ts",
+    "test": "node --experimental-strip-types --test tests/reader.test.ts tests/catalog-search.test.ts tests/reader-observation.test.ts tests/pdf-observation.test.ts",
     "tauri": "tauri"
   },
   "dependencies": {

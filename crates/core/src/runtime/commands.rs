@@ -4,6 +4,16 @@ use std::path::Path;
 use crate::history::{TextSpace,Scope,JournalScope,JournalReceipt,Replay,LocalHistoryCommand,Operation,DraftWrite,ProgressDraft,FreezeDraft,ProducerClaim,ProducerLease,check_batch};
 
 impl RuntimeHandle {
+    pub fn start_document_activity(&self,edition:uuid::Uuid,source_hash:[u8;32],space:crate::activity::DocumentSpace,opened_offset:u64,expected_revision:u64)->Result<Ticket<crate::activity::DocumentActivity>>{
+        self.submit(Lane::Control,move|lib|lib.start_document_activity(edition,source_hash,space,opened_offset,expected_revision))
+    }
+    pub fn record_document_activity(&self,id:uuid::Uuid,sample:crate::activity::ActivitySample)->Result<Ticket<crate::activity::DocumentActivity>>{
+        sample.check()?;self.submit(Lane::Control,move|lib|lib.record_document_activity(id,sample))
+    }
+    pub fn document_activity_page(&self,after:Option<crate::activity::ActivityCursor>,limit:usize)->Result<Ticket<crate::activity::DocumentActivityPage>>{
+        self.submit(Lane::Control,move|lib|lib.document_activity_page(after,limit))
+    }
+
     pub fn start_audio_activity(&self,edition:uuid::Uuid,group:Option<uuid::Uuid>,position_ms:u64,duration_ms:u64)->Result<Ticket<crate::activity::AudioActivity>>{
         self.submit(Lane::Control,move|lib|lib.start_audio_activity(edition,group,position_ms,duration_ms))
     }

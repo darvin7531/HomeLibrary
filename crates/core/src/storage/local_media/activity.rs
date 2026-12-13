@@ -74,3 +74,44 @@ impl LocalIndex{
   let mut items=Vec::new();while let Some(r)=rows.next()?{items.push(audio_activity_row(r)?);}Ok(items)
  }
 }
+
+use crate::activity::{DocumentActivity,DocumentSpace,MAX_DOCUMENT_SESSIONS};
+pub(crate) const DOCUMENT_ACTIVITY_COLS:&str="id,edition,opened_at,opened_offset,active_ms,revision,spans,source_hash,kind,fingerprint,total";
+pub(crate) fn document_activity_row(r:&rusqlite::Row<'_>)->Result<DocumentActivity>{
+ let digest=|raw:Vec<u8>|<[u8;32]>::try_from(raw).map_err(|_|Error::Integrity("invalid document activity digest".into()));
+ let kind:String=r.get(8)?;let fingerprint:Option<Vec<u8>>=r.get(9)?;
+ let total=u64::try_from(r.get::<_,i64>(10)?).map_err(|_|Error::Integrity("invalid document activity length".into()))?;
+ let space=match (kind.as_str(),fingerprint){
+  ("ebook",Some(fp))=>DocumentSpace::Ebook{fingerprint:digest(fp)?,text_len:total},
+  ("pdf",None)=>DocumentSpace::Pdf{pages:u32::try_from(total).map_err(|_|Error::Integrity("invalid PDF activity pages".into()))?},
+  _=>return Err(Error::Integrity("invalid document activity kind".into()))
+ };
+ let a=DocumentActivity{session:activity_row(r)?,source_hash:digest(r.get(7)?)?,space};a.check()?;Ok(a)
+}
+impl LocalIndex{
+ pub(crate) fn start_document_activity(&self,a:&DocumentActivity)->Result<()>{
+  a.check()?;let s=&a.session;
+  let n:i64=self.0.query_row("SELECT count(*) FROM document_activity",[],|r|r.get(0))?;
+  if n>=MAX_DOCUMENT_SESSIONS as i64{return Err(Error::Invalid("document activity capacity reached; existing sessions preserved".into()));}
+  let (kind,fp)=match a.space{DocumentSpace::Ebook{fingerprint,..}=>("ebook",Some(fingerprint.to_vec())),DocumentSpace::Pdf{..}=>("pdf",None)};
+  self.0.execute("INSERT INTO document_activity VALUES(?1,?2,?3,?4,0,0,'',?5,?6,?7,?8)",params![s.id.as_bytes().as_slice(),s.edition.as_bytes().as_slice(),s.opened_at as i64,s.opened_offset as i64,&a.source_hash[..],kind,fp,a.space.total() as i64])?;
+  Ok(())
+ }
+ pub(crate) fn document_activity(&self,id:Uuid)->Result<DocumentActivity>{
+  let mut q=self.0.prepare(&format!("SELECT {DOCUMENT_ACTIVITY_COLS} FROM document_activity WHERE id=?1"))?;
+  let mut rows=q.query([id.as_bytes().as_slice()])?;
+  document_activity_row(rows.next()?.ok_or_else(||Error::NotFound(id.to_string()))?)
+ }
+ pub(crate) fn update_document_activity(&self,mut a:DocumentActivity,sample:ActivitySample)->Result<DocumentActivity>{
+  let expected=sample.expected_revision;
+  a.session=a.session.apply(sample)?;a.check()?;
+  let s=&a.session;
+  let n=self.0.execute("UPDATE document_activity SET active_ms=?1,revision=?2,spans=?3 WHERE id=?4 AND revision=?5",params![s.active_ms as i64,s.revision as i64,s.encode_spans(),s.id.as_bytes().as_slice(),expected as i64])?;
+  if n!=1{return Err(Error::Integrity("document activity revision changed".into()));}Ok(a)
+ }
+ pub(crate) fn document_activity_page(&self,after:Option<ActivityCursor>,limit:usize)->Result<Vec<DocumentActivity>>{
+  let mut q=self.0.prepare(&format!("SELECT {DOCUMENT_ACTIVITY_COLS} FROM document_activity WHERE ?1 IS NULL OR opened_at<?1 OR (opened_at=?1 AND id<?2) ORDER BY opened_at DESC,id DESC LIMIT ?3"))?;
+  let mut rows=q.query(params![after.map(|a|a.opened_at as i64),after.map(|a|a.id.as_bytes().to_vec()),(limit+1) as i64])?;
+  let mut items=Vec::new();while let Some(r)=rows.next()?{items.push(document_activity_row(r)?);}Ok(items)
+ }
+}

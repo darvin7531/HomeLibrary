@@ -5,6 +5,7 @@
   import CollectionsPanel from './CollectionsPanel.svelte';
   import HistoryPanel from './HistoryPanel.svelte';
   import TxtObservation from './TxtObservation.svelte';
+  import PdfObservation from './PdfObservation.svelte';
   import NetworkPanel from './NetworkPanel.svelte';
   import PairingPanel from './PairingPanel.svelte';
   import SharedCatalogPanel from './SharedCatalogPanel.svelte';
@@ -180,6 +181,9 @@
   let filter=$state<'all'|'text'|'audio'>('all');
   let visibleMedia=$derived(media.filter(m=>(filter==='all'||(filter==='audio'?m.audio:!m.audio))));
   let reader=$state<Reader|null>(null);
+  let textObserver=$state<{flushPending:()=>Promise<void>}|null>(null);
+  let pdfObserver=$state<{flushPending:()=>Promise<void>}|null>(null);
+  async function flushReadingHistory(){await textObserver?.flushPending();await pdfObserver?.flushPending();}
   let readerSettings=$state<ReaderSettings>({...DEFAULT_READER_SETTINGS});
   let readerSettingsWarning=$state('');
   function changeReaderSettings(patch:Partial<ReaderSettings>){
@@ -188,7 +192,7 @@
     readerSettingsWarning=writeReaderSettings(next)?'':'Настройки применены только для текущего запуска: не удалось сохранить их на устройстве.';
   }
   function resetReaderSettings(){changeReaderSettings({...DEFAULT_READER_SETTINGS});}
-  let pdf=$state<{id:string;title:string;data:PdfPage}|null>(null);
+  let pdf=$state<{id:string;title:string;data:PdfPage;activity:TxtActivity|null}|null>(null);
   let pdfJump=$state(1);
   let edit=$state<{id:string;kind:SeriesKind;title:string;data:Metadata|null;series:MediaSeries;tags:CatalogTags;tagDraft:string}|null>(null);
   let identity=$state<LocalIdentity|null>(null);
@@ -255,6 +259,7 @@
     notice='Выбранная библиотека откроется после полного перезапуска приложения.';
   });}
   function openDevices(){void action(async()=>{
+    await flushReadingHistory();
     if(reader?.kind==='ebook')await client.closeEbook(reader.id);
     if(pdf)await client.closePdf(pdf.id);
     reader=null;pdf=null;edit=null;route='devices';
@@ -332,13 +337,14 @@
           const pages=pageStarts(data.text,data.position.byte_offset,PAGE_CHARS,data.chapters.map(c=>c.byte_offset));
           const page=pages.findIndex(p=>p.offset===data.position.byte_offset);
           if(page<0)throw new Error('Не удалось восстановить позицию');
-          reader={id:item.id,title:item.title,kind:'ebook',bytes:new TextEncoder().encode(data.text).length,chapters:data.chapters,text:data.text,pages,page,position:data.position};
+          reader={id:item.id,title:item.title,kind:'ebook',bytes:new TextEncoder().encode(data.text).length,chapters:data.chapters,text:data.text,pages,page,position:data.position,activity:data.activity??undefined};
+          if(data.activity_error)notice='Книга открыта, история недоступна: '+data.activity_error;
           remember({kind:'media',item});
         });
       }else if(item.format==='pdf'){
         void action(async()=>{
           const data=await client.openPdf(item.id);
-          pdf={id:item.id,title:item.title,data};pdfJump=data.page;remember({kind:'media',item});
+          pdf={id:item.id,title:item.title,data,activity:data.activity};if(data.activity_error)notice='PDF открыт, история недоступна: '+data.activity_error;pdfJump=data.page;remember({kind:'media',item});
         });
       }else{notice='Файл сохранён. Просмотр '+item.format.toUpperCase()+' будет добавлен отдельно.';}
       return;
@@ -392,6 +398,7 @@
     notice='Позиция сохранена. Книга дочитана.';
   });}
   function closeReader(next?:'home'|'library'|'history'){void action(async()=>{
+    await flushReadingHistory();
     if(reader?.kind==='ebook')await client.closeEbook(reader.id);
     if(pdf)await client.closePdf(pdf.id);
     reader=null;pdf=null;edit=null;if(next){route=next;if(next!=='history')await load(true);}
@@ -435,7 +442,8 @@
           <button class="primary" disabled={busy||pdf.data.page>=pdf.data.pages} onclick={()=>goPdf(pdf!.data.page+1)}>Далее →</button>
         </div>
         <progress value={pdf.data.page} max={pdf.data.pages} aria-label="Страница PDF"></progress>
-        <img class="pdf-image" id="pdf-image" src={'data:image/png;base64,'+pdf.data.png} alt={'Страница '+pdf.data.page}/>
+        {#key pdf.data.page}<img class="pdf-image" id="pdf-image" data-observed-page={pdf.data.page} src={'data:image/png;base64,'+pdf.data.png} alt={'Страница '+pdf.data.page}/>{/key}
+        {#if pdf.activity}{#key pdf.activity.id}<PdfObservation bind:this={pdfObserver} session={pdf.activity} page={pdf.data.page} paused={busy} onError={message=>notice=message}/>{/key}{/if}
       </section>
     {:else if reader}
       <section class="reader">
@@ -488,7 +496,7 @@
           style:font-family={READER_FONTS[readerSettings.font]}
           style:font-size={readerSettings.size+'px'}
           style:line-height={String(readerSettings.spacing)}
-          style:max-width={READER_WIDTHS[readerSettings.width]}>{#if reader.activity}{#key reader.activity.id}<TxtObservation session={reader.activity} text={currentText} offset={reader.pages[reader.page].offset} paused={busy} onError={message=>notice=message}/>{/key}{:else}{currentText || 'Конец книги'}{/if}</article>
+          style:max-width={READER_WIDTHS[readerSettings.width]}>{#if reader.activity}{#key reader.activity.id}<TxtObservation bind:this={textObserver} session={reader.activity} kind={reader.kind} text={currentText} offset={reader.pages[reader.page].offset} paused={busy} onError={message=>notice=message}/>{/key}{:else}{currentText || 'Конец книги'}{/if}</article>
         <div class="reader-controls">
           <button class="secondary" disabled={busy||reader.page===0} onclick={()=>move(-1)}>← Назад</button>
           {#if reader.page+1<reader.pages.length}

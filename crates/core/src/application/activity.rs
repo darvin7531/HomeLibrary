@@ -88,3 +88,48 @@ impl Library{
   }Ok(AudioActivityPage{entries,next})
  }
 }
+
+use crate::activity::{DocumentActivity,DocumentSpace,DocumentActivityEntry,DocumentActivityPage};
+impl Library{
+ /// Native adapters obtain and validate the coordinate using the already
+ /// verified parser/renderer session; the core checks exact source identity,
+ /// checkpoint, bounds and producer lifetime without re-parsing documents.
+ pub fn start_document_activity(&mut self,edition:Uuid,source_hash:[u8;32],space:DocumentSpace,opened_offset:u64,expected_revision:u64)->Result<DocumentActivity>{
+  self.active_document_activity=None;
+  space.check()?;
+  if !self.root.join("local-media.db").try_exists()?{return Err(Error::NotFound(edition.to_string()));}
+  let index=LocalIndex::open(&self.root)?;let item=index.get(edition)?;
+  if item.hash!=source_hash||!space.matches_format(item.format){return Err(Error::Invalid("document activity identity changed".into()));}
+  let (offset,revision)=match space{
+   DocumentSpace::Ebook{fingerprint,text_len}=>{let p=index.ebook_checkpoint(edition,fingerprint,text_len)?;(p.byte_offset,p.revision)}
+   DocumentSpace::Pdf{pages}=>{let p=index.pdf_checkpoint(edition,pages)?;((p.page-1) as u64,p.revision)}
+  };
+  if revision!=expected_revision||offset!=opened_offset{return Err(Error::Invalid("document opening checkpoint changed".into()));}
+  let now=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|Error::Invalid("clock before epoch".into()))?;
+  let a=DocumentActivity{session:TxtActivity{id:Uuid::new_v4(),edition,opened_at:u64::try_from(now.as_millis()).map_err(|_|Error::Invalid("clock out of range".into()))?,opened_offset,active_ms:0,revision:0,spans:Vec::new()},source_hash,space};
+  a.check()?;index.start_document_activity(&a)?;
+  self.active_document_activity=Some(a.session.id);Ok(a)
+ }
+ pub fn record_document_activity(&mut self,id:Uuid,sample:ActivitySample)->Result<DocumentActivity>{
+  sample.check()?;
+  if self.active_document_activity!=Some(id){return Err(Error::Invalid("retired document observation producer".into()));}
+  let index=LocalIndex::open(&self.root)?;let a=index.document_activity(id)?;
+  let item=index.get(a.session.edition)?;
+  if item.hash!=a.source_hash||!a.space.matches_format(item.format){return Err(Error::Integrity("document activity identity changed".into()));}
+  index.update_document_activity(a,sample)
+ }
+ pub fn document_activity_page(&self,after:Option<ActivityCursor>,limit:usize)->Result<DocumentActivityPage>{
+  if !(1..=32).contains(&limit)||after.is_some_and(|a|a.id.is_nil()||a.opened_at>i64::MAX as u64){return Err(Error::Invalid("invalid activity page".into()));}
+  if !self.root.join("local-media.db").try_exists()?{return Ok(DocumentActivityPage{entries:Vec::new(),next:None});}
+  let index=LocalIndex::open(&self.root)?;
+  let mut sessions=index.document_activity_page(after,limit)?;
+  let more=sessions.len()>limit;sessions.truncate(limit);
+  let next=if more{sessions.last().map(|s|ActivityCursor{opened_at:s.session.opened_at,id:s.session.id})}else{None};
+  let mut entries=Vec::new();
+  for activity in sessions{
+   let item=index.get(activity.session.edition)?;
+   if item.hash!=activity.source_hash||!activity.space.matches_format(item.format){return Err(Error::Integrity("document activity owner mismatch".into()));}
+   entries.push(DocumentActivityEntry{activity,item});
+  }Ok(DocumentActivityPage{entries,next})
+ }
+}
